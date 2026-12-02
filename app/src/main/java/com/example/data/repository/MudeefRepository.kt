@@ -1,0 +1,381 @@
+package com.example.data.repository
+
+import com.example.data.local.ArchivedOrderEntity
+import com.example.data.local.CartItemEntity
+import com.example.data.local.ChatMessageEntity
+import com.example.data.local.MudeefDao
+import com.example.data.model.ArchivedOrder
+import com.example.data.model.CartItem
+import com.example.data.model.CatalogItem
+import com.example.data.model.CatalogType
+import com.example.data.model.ChatMessage
+import com.example.data.model.MudeefMoshi
+import com.example.data.model.RealtimeStatus
+import com.example.data.model.SyncOverview
+import com.example.data.model.toDomain
+import com.example.data.model.toEntity
+import com.example.data.remote.SupabaseApiService
+import com.example.data.remote.SupabaseConfig
+import com.example.data.remote.SupabaseCredentials
+import com.example.data.remote.SupabaseRealtimeClient
+import com.example.data.remote.SupabaseRecordMapper
+import com.example.data.remote.SupabaseServiceFactory
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
+import java.util.UUID
+
+data class CartAddResult(
+    val addedItem: CartItem,
+    val subtotal: Double,
+    val itemCount: Int,
+    val replacedPreviousStore: Boolean,
+)
+
+class MudeefRepository(
+    private val dao: MudeefDao,
+    private val scope: CoroutineScope,
+    private val credentialsProvider: () -> SupabaseCredentials = { SupabaseConfig.current() },
+    private val apiServiceFactory: (SupabaseCredentials) -> SupabaseApiService = { SupabaseServiceFactory.create(it) },
+) {
+    private val realtimeClient = SupabaseRealtimeClient(scope)
+
+    private val _syncOverview = MutableStateFlow(SyncOverview())
+    val syncOverview: StateFlow<SyncOverview> = _syncOverview.asStateFlow()
+
+    val catalogFlow: Flow<List<CatalogItem>> = dao.observeCatalog().map { list ->
+        list.map { it.toDomain() }
+    }
+
+    val chatMessagesFlow: Flow<List<ChatMessage>> = combine(
+        dao.observeChatMessages(),
+        catalogFlow,
+    ) { messages, catalog ->
+        val byId = catalog.associateBy { it.id }
+        messages.map { it.toDomain(byId) }
+    }
+
+    val cartItemsFlow: Flow<List<CartItem>> = dao.observeCartItems().map { list ->
+        list.map { it.toDomain() }
+    }
+
+    val archivedOrdersFlow: Flow<List<ArchivedOrder>> = dao.observeArchivedOrders().map { list ->
+        list.map { it.toDomain() }
+    }
+
+    init {
+        scope.launch {
+            realtimeClient.changeSignals.collect {
+                syncFromSupabase()
+            }
+        }
+    }
+
+    fun startRealtimeIfConfigured() {
+        val creds = credentialsProvider()
+        if (!creds.isConfigured) {
+            _syncOverview.value = _syncOverview.value.copy(
+                status = RealtimeStatus.SETUP_REQUIRED,
+                statusMessage = null,
+            )
+            return
+        }
+        _syncOverview.value = _syncOverview.value.copy(status = RealtimeStatus.CONNECTING)
+        realtimeClient.connect(creds)
+        scope.launch {
+            syncFromSupabase()
+        }
+    }
+
+    fun stopRealtime() {
+        realtimeClient.disconnect()
+    }
+
+    suspend fun syncFromSupabase(): Result<Unit> {
+        val creds = credentialsProvider()
+        if (!creds.isConfigured) {
+            _syncOverview.value = _syncOverview.value.copy(
+                status = RealtimeStatus.SETUP_REQUIRED,
+                statusMessage = "Supabase credentials missing",
+            )
+            return Result.success(Unit)
+        }
+
+        _syncOverview.value = _syncOverview.value.copy(status = RealtimeStatus.SYNCING)
+
+        return try {
+            withContext(Dispatchers.IO) {
+                val api = apiServiceFactory(creds)
+                val preferArabic = Locale.getDefault().language == "ar"
+
+                val storeRows = fetchRawTable(api, "stores")
+                val categoryRows = fetchRawTable(api, "categories")
+                val itemRows = fetchRawTable(api, "items")
+
+                val stores = storeRows.mapNotNull { row ->
+                    SupabaseRecordMapper.mapStoreRow(row, preferArabic = preferArabic)
+                }
+
+                val storeNameById = storeRows.mapNotNull { row ->
+                    val id = row["id"]?.toString()?.trim()
+                    val name = if (preferArabic) {
+                        row["name_ar"]?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: row["name_en"]?.toString()?.trim()
+                    } else {
+                        row["name_en"]?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: row["name_ar"]?.toString()?.trim()
+                    }
+                    if (!id.isNullOrEmpty() && !name.isNullOrEmpty()) id to name else null
+                }.toMap()
+
+                val categoryNameById = categoryRows.mapNotNull { row ->
+                    val id = row["id"]?.toString()?.trim()
+                    val name = if (preferArabic) {
+                        row["name_ar"]?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: row["name_en"]?.toString()?.trim()
+                    } else {
+                        row["name_en"]?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: row["name_ar"]?.toString()?.trim()
+                    }
+                    if (!id.isNullOrEmpty() && !name.isNullOrEmpty()) id to name else null
+                }.toMap()
+
+                val items = itemRows.mapNotNull { row ->
+                    SupabaseRecordMapper.mapItemRow(
+                        row = row,
+                        storeNameById = storeNameById,
+                        categoryNameById = categoryNameById,
+                    )
+                }
+
+                val combined = stores + items
+                CatalogType.entries.forEach { type ->
+                    val ofType = combined.filter { it.type == type }.map { it.toEntity() }
+                    dao.replaceCatalogByType(type.code, ofType)
+                }
+
+                val now = System.currentTimeMillis()
+                _syncOverview.value = SyncOverview(
+                    status = RealtimeStatus.LIVE,
+                    storeCount = stores.size,
+                    itemCount = items.size,
+                    categoryCount = categoryRows.size,
+                    lastSyncedAt = now,
+                    statusMessage = null,
+                )
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _syncOverview.value = _syncOverview.value.copy(
+                status = RealtimeStatus.ERROR,
+                statusMessage = e.message,
+            )
+            Result.failure(e)
+        }
+    }
+
+    suspend fun getCatalogSnapshot(): List<CatalogItem> =
+        dao.getCatalogOnce().map { it.toDomain() }
+
+    suspend fun getCartSnapshot(): List<CartItem> =
+        dao.getCartItemsOnce().map { it.toDomain() }
+
+    suspend fun getChatHistorySnapshot(): List<ChatMessage> {
+        val byId = dao.getCatalogOnce().map { it.toDomain() }.associateBy { it.id }
+        return dao.getChatMessagesOnce().map { it.toDomain(byId) }
+    }
+
+    suspend fun saveUserMessage(text: String) {
+        dao.insertMessage(
+            ChatMessageEntity(
+                id = UUID.randomUUID().toString(),
+                isUser = true,
+                text = text,
+                matchedItemIds = "",
+                quickRepliesSerialized = "",
+                isAiPlaceholder = false,
+                createdAt = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    suspend fun saveAssistantMessage(
+        text: String,
+        matchedItems: List<CatalogItem>,
+        quickReplies: List<String> = emptyList(),
+        isAiPlaceholder: Boolean,
+    ) {
+        dao.insertMessage(
+            ChatMessageEntity(
+                id = UUID.randomUUID().toString(),
+                isUser = false,
+                text = text,
+                matchedItemIds = matchedItems.joinToString(",") { it.id },
+                quickRepliesSerialized = MudeefMoshi.encodeStrings(quickReplies),
+                isAiPlaceholder = isAiPlaceholder,
+                createdAt = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    suspend fun clearChat() {
+        dao.clearChatMessages()
+    }
+
+    suspend fun addToCart(item: CatalogItem): CartAddResult {
+        val current = dao.getCartItemsOnce()
+        val targetStoreId = item.storeId.ifBlank { item.id }
+        val existingStoreId = current.firstOrNull()?.storeId
+        val replacedPreviousStore =
+            current.isNotEmpty() && !existingStoreId.isNullOrBlank() && existingStoreId != targetStoreId
+
+        if (replacedPreviousStore) {
+            dao.clearCart()
+        }
+
+        val existingItem = if (replacedPreviousStore) null else current.firstOrNull { it.itemId == item.id }
+        val nextQty = (existingItem?.qty ?: 0) + 1
+        val entity = CartItemEntity(
+            itemId = item.id,
+            storeId = targetStoreId,
+            storeName = item.parentName.ifBlank { item.nameAr.ifBlank { item.name } },
+            name = item.name,
+            nameAr = item.nameAr,
+            externalSku = item.externalSku,
+            price = item.price ?: 0.0,
+            discountedPrice = item.discountedPrice,
+            currency = item.currency.ifBlank { "KWD" },
+            imageUrl = item.imageUrl,
+            qty = nextQty,
+            addedAt = existingItem?.addedAt ?: System.currentTimeMillis(),
+        )
+        dao.upsertCartItem(entity)
+
+        val updated = dao.getCartItemsOnce().map { it.toDomain() }
+        return CartAddResult(
+            addedItem = entity.toDomain(),
+            subtotal = updated.sumOf { it.lineTotal },
+            itemCount = updated.sumOf { it.qty },
+            replacedPreviousStore = replacedPreviousStore,
+        )
+    }
+
+    suspend fun updateCartQuantity(itemId: String, delta: Int) {
+        val existing = dao.getCartItemsOnce().firstOrNull { it.itemId == itemId } ?: return
+        val nextQty = existing.qty + delta
+        if (nextQty <= 0) {
+            dao.deleteCartItem(itemId)
+        } else {
+            dao.upsertCartItem(existing.copy(qty = nextQty))
+        }
+    }
+
+    suspend fun removeCartItem(itemId: String) {
+        dao.deleteCartItem(itemId)
+    }
+
+    suspend fun clearCart() {
+        dao.clearCart()
+    }
+
+    suspend fun archiveCurrentCart(): ArchivedOrder? {
+        val current = dao.getCartItemsOnce().map { it.toDomain() }
+        if (current.isEmpty()) return null
+        val orderId = UUID.randomUUID().toString()
+        val first = current.first()
+        val total = current.sumOf { it.lineTotal }
+        val entity = ArchivedOrderEntity(
+            id = orderId,
+            storeId = first.storeId,
+            storeName = first.storeName,
+            itemsJson = MudeefMoshi.encodeCartItems(current),
+            totalAmount = total,
+            currency = first.currency,
+            status = "archived",
+            createdAt = System.currentTimeMillis(),
+        )
+        dao.insertArchivedOrder(entity)
+        dao.clearCart()
+        return entity.toDomain()
+    }
+
+    suspend fun submitOrSaveOrder(
+        customerArea: String,
+        customerAddress: String,
+    ): ArchivedOrder? {
+        val current = dao.getCartItemsOnce().map { it.toDomain() }
+        if (current.isEmpty()) return null
+        val first = current.first()
+        val total = current.sumOf { it.lineTotal }
+        var status = "saved_local"
+
+        val creds = credentialsProvider()
+        if (creds.isConfigured) {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val api = apiServiceFactory(creds)
+                    val payload = mapOf<String, Any?>(
+                        "store_id" to first.storeId.removePrefix("store:"),
+                        "total_amount" to total,
+                        "currency_code" to first.currency,
+                        "delivery_area" to customerArea,
+                        "delivery_address" to customerAddress,
+                        "status" to "pending",
+                    )
+                    val res = api.createOrder(payload)
+                    if (res.isSuccessful) {
+                        status = "submitted_supabase"
+                    }
+                }
+            }
+        }
+
+        val entity = ArchivedOrderEntity(
+            id = UUID.randomUUID().toString(),
+            storeId = first.storeId,
+            storeName = first.storeName,
+            itemsJson = MudeefMoshi.encodeCartItems(current),
+            totalAmount = total,
+            currency = first.currency,
+            customerArea = customerArea.trim(),
+            customerAddress = customerAddress.trim(),
+            status = status,
+            createdAt = System.currentTimeMillis(),
+        )
+        dao.insertArchivedOrder(entity)
+        dao.clearCart()
+        return entity.toDomain()
+    }
+
+    suspend fun restoreArchivedOrder(order: ArchivedOrder) {
+        if (order.items.isEmpty()) return
+        dao.clearCart()
+        dao.upsertCartItems(order.items.map { it.toEntity() })
+    }
+
+    suspend fun deleteArchivedOrder(orderId: String) {
+        dao.deleteArchivedOrder(orderId)
+    }
+
+    private suspend fun fetchRawTable(
+        api: SupabaseApiService,
+        table: String,
+    ): List<Map<String, Any?>> {
+        val response = api.fetchTable(tableName = table)
+        if (!response.isSuccessful) {
+            throw IllegalStateException("Supabase HTTP ${response.code()} on $table")
+        }
+        return response.body().orEmpty()
+    }
+}

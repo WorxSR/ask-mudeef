@@ -1,0 +1,1949 @@
+/**
+ * ChatWidget.tsx – Mudeef Floating Chat Assistant
+ * Full conversational UI with:
+ *  - Guest cart (no login needed to browse)
+ *  - OTP modal for checkout auth
+ *  - Quick reply chips
+ *  - Payment link card
+ *  - RTL / LTR auto direction
+ */
+
+import React, { useState, useRef, useEffect, useCallback } from 'react';
+import {
+  MessageCircle, X, Send, ShoppingCart, ChevronDown,
+  Loader2, Phone, KeyRound, MapPin, ExternalLink,
+  Maximize2, Minimize2, Package, Plus, Archive, Trash2, ArrowUpRight,
+  Sofa, Armchair, BedDouble, BedSingle, Laptop, Table2, BookOpen,
+  UtensilsCrossed, Utensils, CookingPot, Lamp, LampFloor, Lightbulb,
+  Layers, Sparkles, Coffee, Tv, DoorClosed, ChevronRight, ChevronLeft,
+  ArrowRight, ArrowLeft, FolderTree, LayoutGrid, Store, Briefcase, Flame,
+  Mic, Square, Volume2, VolumeX, ScanBarcode
+} from 'lucide-react';
+import { useCountry } from '../lib/countryContext';
+import { supabase } from '../lib/supabase';
+import CartCheckoutPage, {
+  type WorkspaceTab,
+  type CatalogWorkspaceItem,
+  type CatalogWorkspaceCategory,
+  type CatalogStoreMeta,
+  type CatalogParentCategory,
+} from './CartCheckoutPage';
+
+// ─── Types ─────────────────────────────────────────────────────────────────
+
+interface ChatProductCard {
+  item_id: string;
+  store_id: string;
+  store_name: string;
+  store_area?: string;
+  entity_type?: string;
+  offering_kind?: 'meal' | 'beverage' | 'service' | 'product';
+  category_id?: string;
+  category_name?: string;
+  calories?: number;
+  name: string;
+  desc?: string;
+  price: number;
+  currency_code?: string;
+  discounted_price?: number;
+  promo_title?: string;
+  image_url?: string;
+  external_sku?: string;
+  product_url?: string;
+  in_stock?: boolean;
+  stock_label?: string;
+  fulfillment_mode?: 'direct_merchant' | 'concierge_middleman';
+}
+
+interface ChatCategoryCard {
+  id: string;
+  name: string;
+  icon: string;
+  has_children: boolean;
+  child_count: number;
+  query?: string;
+  category_id?: string;
+}
+
+interface ChatCategoryStoreMeta {
+  store_id: string;
+  store_name: string;
+  pos_provider?: string;
+}
+
+interface Message {
+  id: string;
+  role: 'user' | 'agent';
+  text: string;
+  ts: Date;
+  quickReplies?: string[];
+  products?: ChatProductCard[];
+  categories?: ChatCategoryCard[];
+  categoryStore?: ChatCategoryStoreMeta;
+  parentCategory?: { id: string; name: string; icon: string; query?: string } | null;
+  paymentUrl?: string;
+  invoiceUrl?: string;
+  orderTotal?: number;
+}
+
+const LUCIDE_CATEGORY_ICON_MAP: Record<string, React.ComponentType<{ size?: number; className?: string }>> = {
+  Sofa,
+  Armchair,
+  BedDouble,
+  BedSingle,
+  Laptop,
+  Table2,
+  BookOpen,
+  UtensilsCrossed,
+  Utensils,
+  CookingPot,
+  Lamp,
+  LampFloor,
+  Lightbulb,
+  Package,
+  Archive,
+  Layers,
+  Sparkles,
+  Coffee,
+  Tv,
+  DoorClosed,
+  FolderTree,
+};
+
+function CategoryLucideIcon({ name, size = 17 }: { name?: string; size?: number }) {
+  const IconComp = (name && LUCIDE_CATEGORY_ICON_MAP[name]) || Package;
+  return <IconComp size={size} className="shrink-0" />;
+}
+
+interface ChatHistory {
+  role: 'user' | 'model';
+  parts: Array<{ text: string }>;
+}
+
+interface CartItem {
+  item_id: string;
+  name_ar: string;
+  name_en: string;
+  price: number;
+  qty: number;
+  discounted_price?: number;
+}
+
+type CheckoutStep = 'browsing' | 'auth' | 'otp' | 'address' | 'payment' | 'confirmed';
+
+// ─── Helpers ────────────────────────────────────────────────────────────────
+
+function genSessionKey(): string {
+  const stored = localStorage.getItem('mudeef_session_key');
+  if (stored) return stored;
+  const key = `s_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+  localStorage.setItem('mudeef_session_key', key);
+  return key;
+}
+
+function uid(): string {
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function detectPaymentUrl(text: string): string | undefined {
+  const match = text.match(/https?:\/\/[^\s\)\"\']+\/pay\/[^\s\)\"\']+/);
+  return match?.[0];
+}
+
+function detectInvoiceUrl(text: string): string | undefined {
+  const match = text.match(/https?:\/\/[^\s\)\"\']+\/invoice\/[^\s\)\"\']+/);
+  return match?.[0];
+}
+
+function stripRawImageLinks(text: string): string {
+  return text
+    .replace(/!\[[^\]]*\]\((https?:\/\/[^\)]+)\)/gi, '')
+    .replace(/https?:\/\/[^\s\)\"\']+\.(?:jpg|jpeg|png|webp|gif)(?:\?[^\s\)\"\']*)?/gi, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+// ─── Component ──────────────────────────────────────────────────────────────
+
+interface ChatWidgetProps {
+  lang?: 'ar' | 'en';
+}
+
+export default function ChatWidget({ lang: initialLang = 'ar' }: ChatWidgetProps) {
+  const { country } = useCountry();
+  const [open, setOpen] = useState(false);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [input, setInput] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [history, setHistory] = useState<ChatHistory[]>([]);
+  const [sessionKey] = useState(genSessionKey);
+  const [lang, setLang] = useState<'ar' | 'en'>(initialLang);
+  const [sessionState, setSessionState] = useState<Record<string, any> | null>(() => {
+    try {
+      const saved = localStorage.getItem('mudeef_session_state');
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [cart, setCart] = useState<CartItem[]>(() => {
+    try {
+      const saved = localStorage.getItem('mudeef_session_state');
+      const parsed = saved ? JSON.parse(saved) : null;
+      return Array.isArray(parsed?.cart) ? parsed.cart : [];
+    } catch {
+      return [];
+    }
+  });
+  const [checkoutStep, setCheckoutStep] = useState<CheckoutStep>('browsing');
+  const [showCart, setShowCart] = useState(false);
+  const [showCartPage, setShowCartPage] = useState(false);
+  const [cartPageInitialTab, setCartPageInitialTab] = useState<WorkspaceTab>('catalog');
+  const [catalogItems, setCatalogItems] = useState<CatalogWorkspaceItem[]>([]);
+  const [catalogCategories, setCatalogCategories] = useState<CatalogWorkspaceCategory[]>([]);
+  const [catalogStore, setCatalogStore] = useState<CatalogStoreMeta | null>(null);
+  const [catalogParentCategory, setCatalogParentCategory] = useState<CatalogParentCategory | null>(null);
+  const [isMaximized, setIsMaximized] = useState(false);
+  const [accessToken, setAccessToken] = useState<string | null>(null);
+  const [authUserName, setAuthUserName] = useState<string | null>(null);
+  const [authUserEmail, setAuthUserEmail] = useState<string | null>(null);
+  const [authUserPhone, setAuthUserPhone] = useState<string | null>(null);
+
+  // OTP modal state
+  const [phone, setPhone] = useState('');
+  const [otp, setOtp] = useState('');
+  const [otpSending, setOtpSending] = useState(false);
+  const [otpVerifying, setOtpVerifying] = useState(false);
+
+  // Push-to-Talk Voice state
+  const [voiceReplyEnabled, setVoiceReplyEnabled] = useState(true);
+  const [isRecording, setIsRecording] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const [playingMsgId, setPlayingMsgId] = useState<string | null>(null);
+  const [loadingAudioMsgId, setLoadingAudioMsgId] = useState<string | null>(null);
+
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordStartedAtRef = useRef<number>(0);
+  const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const discardRecordingRef = useRef<boolean>(false);
+  const activeAudioRef = useRef<HTMLAudioElement | null>(null);
+  const ttsCacheRef = useRef<Map<string, string>>(new Map());
+  const shouldAutoSpeakRef = useRef<boolean>(false);
+  const isRTL = lang === 'ar';
+
+  // ── Detect logged-in customer vs guest ────────────────────────────────────
+  useEffect(() => {
+    if (!supabase) return;
+    let active = true;
+
+    const applySession = (session: { access_token?: string; user?: any } | null) => {
+      if (!active) return;
+      setAccessToken(session?.access_token ?? null);
+      const meta = session?.user?.user_metadata;
+      const name =
+        meta?.first_name ||
+        (typeof meta?.full_name === 'string' ? meta.full_name.trim().split(/\s+/)[0] : null) ||
+        null;
+      setAuthUserName(session?.user ? name : null);
+      setAuthUserEmail(session?.user?.email ?? null);
+      setAuthUserPhone(session?.user?.phone ?? meta?.phone ?? null);
+    };
+
+    void supabase.auth.getSession().then(({ data }) => applySession(data.session));
+
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      applySession(session);
+    });
+
+    return () => {
+      active = false;
+      listener.subscription.unsubscribe();
+    };
+  }, []);
+
+  // ── Auto-scroll ────────────────────────────────────────────────────────────
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages, loading]);
+
+  // ── Welcome message on first open ─────────────────────────────────────────
+  useEffect(() => {
+    if (open && messages.length === 0) {
+      const isMember = Boolean(accessToken);
+      const greetingAr = authUserName
+        ? `هلا والله ${authUserName} في مُضيف! 🌿\nشلون أقدر أخدمك اليوم؟`
+        : 'هلا والله فيك في مُضيف! 🌿\nشلون أقدر أخدمك اليوم؟';
+      const greetingEn = authUserName
+        ? `Welcome back ${authUserName} to Mudeef! 🌿\nHow can I help you today?`
+        : 'Welcome to Mudeef! 🌿\nHow can I help you today?';
+
+      const welcome: Message = {
+        id: uid(),
+        role: 'agent',
+        text: lang === 'ar' ? greetingAr : greetingEn,
+        ts: new Date(),
+        quickReplies: lang === 'ar'
+          ? (isMember
+              ? ['🍕 أبي أطلب وجبة', '☕ قهوة ومشروبات', '✨ خدمات وصيانة', '🛋️ تسوق من إيكيا', '🔁 طلبي المفضل']
+              : ['🍕 أبي أطلب وجبة', '☕ قهوة ومشروبات', '✨ خدمات وصيانة', '🛋️ تسوق من إيكيا', '🏷️ أدور عروض'])
+          : (isMember
+              ? ['🍕 Order food', '☕ Cafes & drinks', '✨ Home services', '🛋️ Shop IKEA', '🔁 My favorite order']
+              : ['🍕 Order food', '☕ Cafes & drinks', '✨ Home services', '🛋️ Shop IKEA', '🏷️ View deals']),
+      };
+      setMessages([welcome]);
+      setTimeout(() => inputRef.current?.focus(), 300);
+    }
+  }, [open, accessToken, authUserName, lang, messages.length]);
+
+  // ── TTS Audio Playback (gemini-3.8-flash-lite-tts) ────────────────────────
+  const stopActivePlayback = useCallback(() => {
+    if (activeAudioRef.current) {
+      activeAudioRef.current.pause();
+      activeAudioRef.current.currentTime = 0;
+      activeAudioRef.current = null;
+    }
+    setPlayingMsgId(null);
+  }, []);
+
+  const playAgentVoice = useCallback(
+    async (msgId: string, text: string) => {
+      if (!text.trim()) return;
+      if (playingMsgId === msgId) {
+        stopActivePlayback();
+        return;
+      }
+
+      stopActivePlayback();
+      const cachedUrl = ttsCacheRef.current.get(msgId);
+      if (cachedUrl) {
+        const audio = new Audio(cachedUrl);
+        activeAudioRef.current = audio;
+        setPlayingMsgId(msgId);
+        audio.onended = () => {
+          activeAudioRef.current = null;
+          setPlayingMsgId(null);
+        };
+        audio.onerror = () => {
+          activeAudioRef.current = null;
+          setPlayingMsgId(null);
+        };
+        await audio.play().catch(() => {
+          setPlayingMsgId(null);
+        });
+        return;
+      }
+
+      setLoadingAudioMsgId(msgId);
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+
+        const res = await fetch('/api/chat', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            session_key: sessionKey,
+            country_code: country.country_code,
+            action: 'voice_tts',
+            text,
+            lang,
+          }),
+        });
+        const json = await res.json().catch(() => null);
+        const audioBase64 = json?.data?.audio_base64;
+        const mimeType = json?.data?.mime_type || 'audio/wav';
+        if (json?.ok && audioBase64) {
+          const dataUrl = `data:${mimeType};base64,${audioBase64}`;
+          ttsCacheRef.current.set(msgId, dataUrl);
+          const audio = new Audio(dataUrl);
+          activeAudioRef.current = audio;
+          setPlayingMsgId(msgId);
+          audio.onended = () => {
+            activeAudioRef.current = null;
+            setPlayingMsgId(null);
+          };
+          audio.onerror = () => {
+            activeAudioRef.current = null;
+            setPlayingMsgId(null);
+          };
+          await audio.play().catch(() => {
+            setPlayingMsgId(null);
+          });
+        }
+      } finally {
+        setLoadingAudioMsgId((prev) => (prev === msgId ? null : prev));
+      }
+    },
+    [playingMsgId, stopActivePlayback, accessToken, sessionKey, country.country_code, lang],
+  );
+
+  // ── Send message to API ────────────────────────────────────────────────────
+  const sendMessage = useCallback(
+    async (text: string, apiMessageOverride?: string) => {
+      if (!text.trim() || loading) return;
+
+      const userMsg: Message = { id: uid(), role: 'user', text, ts: new Date() };
+      setMessages((prev) => [...prev, userMsg]);
+      setInput('');
+      setLoading(true);
+
+      // Auto-detect language on first user message
+      if (history.length === 0) {
+        const hasArabic = /[\u0600-\u06FF]/.test(text);
+        if (hasArabic) setLang('ar');
+        else setLang('en');
+      }
+
+      try {
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+        };
+        if (accessToken) {
+          headers.Authorization = `Bearer ${accessToken}`;
+        }
+
+        const res = await fetch('/api/chat', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            session_key: sessionKey,
+            country_code: country.country_code,
+            message: apiMessageOverride || text,
+            history,
+            session_state: {
+              ...(sessionState ?? {}),
+              country_code: country.country_code,
+            },
+          }),
+        });
+
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.detail || errData.error || `HTTP ${res.status}`);
+        }
+
+        const data = await res.json();
+        const replyText: string = data.reply ?? (lang === 'ar' ? 'عذراً، حدث خطأ.' : 'Sorry, something went wrong.');
+        const responseProducts: ChatProductCard[] | undefined =
+          Array.isArray(data.products) && data.products.length > 0 ? data.products : undefined;
+        const responseCategories: ChatCategoryCard[] | undefined =
+          Array.isArray(data.categories) && data.categories.length > 0 ? data.categories : undefined;
+        const responseQuickReplies: string[] | undefined =
+          Array.isArray(data.quickReplies) && data.quickReplies.length > 0 ? data.quickReplies : undefined;
+
+        // Detect payment & invoice links in reply
+        const paymentUrl = detectPaymentUrl(replyText);
+        const invoiceUrl = detectInvoiceUrl(replyText);
+        let cleanText = replyText;
+        if (paymentUrl) cleanText = cleanText.replace(paymentUrl, '').trim();
+        if (invoiceUrl) cleanText = cleanText.replace(invoiceUrl, '').trim();
+        if (responseProducts) {
+          cleanText = stripRawImageLinks(cleanText);
+        }
+
+        const agentMsg: Message = {
+          id: uid(),
+          role: 'agent',
+          text: cleanText,
+          ts: new Date(),
+          products: responseProducts,
+          categories: responseCategories,
+          categoryStore: data.categoryStore,
+          parentCategory: data.parentCategory ?? null,
+          quickReplies: responseQuickReplies,
+          paymentUrl,
+          invoiceUrl,
+        };
+
+        if (responseProducts) setCatalogItems(responseProducts);
+        if (responseCategories) setCatalogCategories(responseCategories);
+        if (data.categoryStore) setCatalogStore(data.categoryStore);
+        if (data.parentCategory !== undefined) setCatalogParentCategory(data.parentCategory ?? null);
+
+        setMessages((prev) => [...prev, agentMsg]);
+        setHistory(data.updatedHistory ?? data.history ?? []);
+
+        const autoSpeakThisTurn = shouldAutoSpeakRef.current && voiceReplyEnabled;
+        shouldAutoSpeakRef.current = false;
+        if (autoSpeakThisTurn && cleanText.trim()) {
+          void playAgentVoice(agentMsg.id, cleanText);
+        }
+
+        if (data.session) {
+          setSessionState(data.session);
+          try {
+            localStorage.setItem('mudeef_session_state', JSON.stringify(data.session));
+          } catch {
+            // Ignore storage quota errors
+          }
+          if (Array.isArray(data.session.cart)) setCart(data.session.cart);
+          if (data.session.lang) setLang(data.session.lang);
+          if (data.session.checkout_step) setCheckoutStep(data.session.checkout_step);
+        } else {
+          void syncSession();
+        }
+      } catch (err: any) {
+        shouldAutoSpeakRef.current = false;
+        console.error('ChatWidget error:', err);
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: uid(),
+            role: 'agent',
+            text: lang === 'ar'
+              ? `عذراً، حدث خطأ في الاتصال (${err?.message || 'مشكلة في الخادم'}). جرب مرة ثانية.`
+              : `Connection error (${err?.message || 'Server error'}). Please try again.`,
+            ts: new Date(),
+          },
+        ]);
+      } finally {
+        setLoading(false);
+        setTimeout(() => inputRef.current?.focus(), 100);
+      }
+    },
+    [loading, history, lang, sessionKey, accessToken, sessionState, country.country_code, voiceReplyEnabled, playAgentVoice],
+  );
+
+  const cleanupRecordingResources = useCallback(() => {
+    if (recordTimerRef.current) {
+      clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+    }
+    mediaRecorderRef.current = null;
+    setIsRecording(false);
+    setRecordingSeconds(0);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopActivePlayback();
+      cleanupRecordingResources();
+    };
+  }, [stopActivePlayback, cleanupRecordingResources]);
+
+  const stopRecordingAndSend = useCallback((cancel = false) => {
+    discardRecordingRef.current = cancel;
+    const rec = mediaRecorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      rec.stop();
+    } else {
+      cleanupRecordingResources();
+    }
+  }, [cleanupRecordingResources]);
+
+  const startVoiceRecording = useCallback(async () => {
+    if (isRecording || isTranscribing || loading) return;
+    setVoiceNotice(null);
+    stopActivePlayback();
+
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setVoiceNotice(
+        isRTL
+          ? 'المتصفح الحالي لا يدعم التسجيل الصوتي المباشر.'
+          : 'Voice recording is not supported in this browser.',
+      );
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+
+      const preferredTypes = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4',
+        'audio/ogg;codecs=opus',
+      ];
+      const chosenMime = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t));
+      const recorder = chosenMime
+        ? new MediaRecorder(stream, { mimeType: chosenMime })
+        : new MediaRecorder(stream);
+
+      mediaRecorderRef.current = recorder;
+      audioChunksRef.current = [];
+      discardRecordingRef.current = false;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          audioChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        const wasCancelled = discardRecordingRef.current;
+        const mimeType = recorder.mimeType || chosenMime || 'audio/webm';
+        const chunks = [...audioChunksRef.current];
+        cleanupRecordingResources();
+
+        if (wasCancelled || chunks.length === 0) {
+          return;
+        }
+
+        const audioBlob = new Blob(chunks, { type: mimeType });
+        if (audioBlob.size < 400) {
+          setVoiceNotice(
+            isRTL
+              ? 'التسجيل قصير جداً، اضغط وتحدث بوضوح.'
+              : 'Recording too short, please hold and speak clearly.',
+          );
+          return;
+        }
+
+        setIsTranscribing(true);
+        try {
+          const dataUrl: string = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onloadend = () => resolve(String(reader.result || ''));
+            reader.onerror = () => reject(new Error('FileReader error'));
+            reader.readAsDataURL(audioBlob);
+          });
+          const base64Audio = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+
+          const res = await fetch('/api/chat', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              session_key: sessionKey,
+              country_code: country.country_code,
+              action: 'voice_transcribe',
+              audio_base64: base64Audio,
+              mime_type: mimeType,
+              lang,
+            }),
+          });
+
+          const json = await res.json().catch(() => null);
+          const transcript = String(json?.data?.text || '').trim();
+          if (!json?.ok || !transcript) {
+            setVoiceNotice(
+              isRTL
+                ? 'لم ألتقط كلاماً واضحاً، جرب التحدث مرة ثانية.'
+                : 'Could not catch clear speech. Please try again.',
+            );
+            return;
+          }
+
+          shouldAutoSpeakRef.current = true;
+          await sendMessage(transcript);
+        } catch {
+          setVoiceNotice(
+            isRTL
+              ? 'تعذر تحويل الصوت إلى نص، حاول مرة أخرى.'
+              : 'Could not process voice input. Please try again.',
+          );
+        } finally {
+          setIsTranscribing(false);
+        }
+      };
+
+      recorder.start(200);
+      recordStartedAtRef.current = Date.now();
+      setIsRecording(true);
+      setRecordingSeconds(0);
+      recordTimerRef.current = setInterval(() => {
+        setRecordingSeconds((s) => {
+          if (s >= 45) {
+            stopRecordingAndSend(false);
+            return 45;
+          }
+          return s + 1;
+        });
+      }, 1000);
+    } catch {
+      cleanupRecordingResources();
+      setVoiceNotice(
+        isRTL
+          ? 'يرجى السماح بصلاحية الميكروفون للتحدث مع مُضيف.'
+          : 'Please allow microphone access to talk with Mudeef.',
+      );
+    }
+  }, [
+    isRecording,
+    isTranscribing,
+    loading,
+    stopActivePlayback,
+    isRTL,
+    cleanupRecordingResources,
+    accessToken,
+    sessionKey,
+    country.country_code,
+    lang,
+    sendMessage,
+    stopRecordingAndSend,
+  ]);
+
+  const applySessionSync = useCallback((nextSession: Record<string, any>) => {
+    setSessionState(nextSession);
+    try {
+      localStorage.setItem('mudeef_session_state', JSON.stringify(nextSession));
+    } catch {
+      // Ignore storage quota errors
+    }
+    if (Array.isArray(nextSession.cart)) {
+      setCart(nextSession.cart);
+    }
+    if (nextSession.lang === 'ar' || nextSession.lang === 'en') {
+      setLang(nextSession.lang);
+    }
+    if (nextSession.checkout_step) {
+      setCheckoutStep(nextSession.checkout_step);
+    }
+  }, []);
+
+  // ── Direct Cart Add from Product Thumbnail Card (guarantees exact price & SKU) ─
+  const handleSelectProductCard = useCallback(
+    async (prod: ChatProductCard) => {
+      if (loading) return;
+      const effectivePrice = Number(prod.discounted_price ?? prod.price ?? 0);
+      const skuLabel = prod.external_sku || prod.item_id;
+      const prodCurrency =
+        prod.currency_code ||
+        (lang === 'ar' ? country.currency_symbol_ar : country.currency_symbol_en);
+      const decimals = country.currency_decimals ?? 3;
+
+      const userMsgText =
+        lang === 'ar'
+          ? `أخترت: ${prod.name}${prod.external_sku ? ` (رقم الصنف: ${prod.external_sku})` : ''}`
+          : `Selected: ${prod.name}${prod.external_sku ? ` (SKU: ${prod.external_sku})` : ''}`;
+
+      setMessages((prev) => [
+        ...prev,
+        { id: uid(), role: 'user', text: userMsgText, ts: new Date() },
+      ]);
+      setLoading(true);
+
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+
+        const res = await fetch('/api/chat', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            session_key: sessionKey,
+            country_code: country.country_code,
+            action: 'cart_add_item',
+            item_id: prod.item_id,
+            qty: 1,
+            fallback_price: effectivePrice,
+            fallback_name: prod.name,
+            fallback_sku: skuLabel,
+            session_state: {
+              ...(sessionState ?? {}),
+              country_code: country.country_code,
+            },
+          }),
+        });
+
+        const json = await res.json();
+        if (!res.ok || !json?.ok) {
+          throw new Error(json?.error || `HTTP ${res.status}`);
+        }
+
+        if (json.session) {
+          applySessionSync(json.session);
+        }
+
+        const subtotal = Number(json.data?.subtotal ?? effectivePrice);
+        const replacedMsg = json.data?.replaced_previous_store_cart
+          ? lang === 'ar'
+            ? '\n(ملاحظة: تم تفريغ أصناف المتجر السابق لتبدأ طلباً جديداً من هذا المتجر.)'
+            : '\n(Note: Previous store items were cleared for this new order.)'
+          : '';
+
+        const agentReply =
+          lang === 'ar'
+            ? `تمت إضافة "${prod.name}"${prod.external_sku ? ` (${prod.external_sku})` : ''} بسعر ${effectivePrice.toFixed(decimals)} ${prodCurrency} إلى السلة بنجاح! 🛒${replacedMsg}\n\nمجموع السلة الحالي: ${subtotal.toFixed(decimals)} ${prodCurrency}.\nهل تبحث عن صنف آخر أم نفتح صفحة السلة لإكمال الطلب وتفاصيل العنوان؟`
+            : `Added "${prod.name}"${prod.external_sku ? ` (${prod.external_sku})` : ''} for ${effectivePrice.toFixed(decimals)} ${prodCurrency} to your cart! 🛒${replacedMsg}\n\nCurrent subtotal: ${subtotal.toFixed(decimals)} ${prodCurrency}.\nLooking for another item, or ready to open the Cart Page for address & checkout?`;
+
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: uid(),
+            role: 'agent',
+            text: agentReply,
+            ts: new Date(),
+            quickReplies:
+              lang === 'ar'
+                ? ['🛒 فتح صفحة السلة والأرشيف', '🔍 بحث عن صنف آخر', '🗑️ مسح السلة']
+                : ['🛒 Open Cart & Archive Page', '🔍 Search another item', '🗑️ Clear cart'],
+          },
+        ]);
+      } catch (err: any) {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: uid(),
+            role: 'agent',
+            text:
+              lang === 'ar'
+                ? `تعذر إضافة الصنف للسلة (${err?.message || 'خطأ'}). حاول مرة أخرى.`
+                : `Could not add item to cart (${err?.message || 'error'}). Please try again.`,
+            ts: new Date(),
+          },
+        ]);
+      } finally {
+        setLoading(false);
+        setTimeout(() => inputRef.current?.focus(), 100);
+      }
+    },
+    [
+      loading,
+      lang,
+      country.currency_symbol_ar,
+      country.currency_symbol_en,
+      country.currency_decimals,
+      country.country_code,
+      accessToken,
+      sessionKey,
+      sessionState,
+      applySessionSync,
+    ],
+  );
+
+  const handleBrowseCategory = useCallback(
+    async (opts: {
+      categoryId?: string;
+      label?: string;
+      store?: ChatCategoryStoreMeta;
+      forceSearch?: boolean;
+      query?: string;
+    }) => {
+      if (loading) return;
+      if (opts.label) {
+        setMessages((prev) => [
+          ...prev,
+          { id: uid(), role: 'user', text: opts.label!, ts: new Date() },
+        ]);
+      }
+      setLoading(true);
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+        const res = await fetch('/api/chat', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            session_key: sessionKey,
+            country_code: country.country_code,
+            action: 'browse_category',
+            lang,
+            store_id: opts.store?.store_id,
+            category_id: opts.categoryId,
+            force_search: Boolean(opts.forceSearch),
+            query: opts.query,
+            session_state: {
+              ...(sessionState ?? {}),
+              country_code: country.country_code,
+            },
+          }),
+        });
+        const json = await res.json();
+        if (json?.session) {
+          applySessionSync(json.session);
+        }
+
+        const payload = json?.data ?? {};
+        const storeMetaRaw = payload.store_branch;
+        const storeMeta: ChatCategoryStoreMeta | undefined = storeMetaRaw
+          ? {
+              store_id: String(storeMetaRaw.store_id || opts.store?.store_id || ''),
+              store_name:
+                lang === 'ar'
+                  ? String(storeMetaRaw.name_ar || storeMetaRaw.name_en || opts.store?.store_name || '')
+                  : String(storeMetaRaw.name_en || storeMetaRaw.name_ar || opts.store?.store_name || ''),
+              pos_provider: storeMetaRaw.pos_provider,
+            }
+          : opts.store;
+
+        const cats: ChatCategoryCard[] = Array.isArray(payload.categories) ? payload.categories : [];
+        const items: ChatProductCard[] = Array.isArray(payload.items)
+          ? payload.items.map((it: any) => ({
+              item_id: String(it.item_id ?? ''),
+              store_id: String(it.store_id ?? ''),
+              store_name: String(it.store_name ?? ''),
+              name: String(it.name ?? ''),
+              ...(it.desc ? { desc: String(it.desc) } : {}),
+              price: Number(it.price ?? 0),
+              ...(it.currency_code ? { currency_code: String(it.currency_code) } : {}),
+              ...(typeof it.promo?.discounted_price === 'number'
+                ? {
+                    discounted_price: it.promo.discounted_price,
+                    promo_title: it.promo.title,
+                  }
+                : {}),
+              ...(it.image_url ? { image_url: String(it.image_url) } : {}),
+              ...(it.external_sku ? { external_sku: String(it.external_sku) } : {}),
+              ...(it.product_url ? { product_url: String(it.product_url) } : {}),
+              ...(typeof it.in_stock === 'boolean' ? { in_stock: it.in_stock } : {}),
+              ...(it.stock_label ? { stock_label: String(it.stock_label) } : {}),
+              ...(it.fulfillment_mode ? { fulfillment_mode: it.fulfillment_mode } : {}),
+            }))
+          : [];
+
+        if (storeMeta) setCatalogStore(storeMeta);
+        if (cats.length > 0) {
+          setCatalogCategories(cats);
+          setCatalogParentCategory(payload.parent_category ?? null);
+        }
+        if (items.length > 0) {
+          setCatalogItems(items);
+        }
+
+        if (cats.length > 0) {
+          const parentName = payload.parent_category?.name;
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: uid(),
+              role: 'agent',
+              text: parentName
+                ? lang === 'ar'
+                  ? `أقسام "${parentName}" في ${storeMeta?.store_name || 'المتجر'}: اختر المجموعة لعرض المنتجات.`
+                  : `"${parentName}" departments at ${storeMeta?.store_name || 'Store'}: select a group to browse items.`
+                : lang === 'ar'
+                  ? `التصنيفات الرئيسية في ${storeMeta?.store_name || 'المتجر'}: اختر التصنيف المطلوب.`
+                  : `Main categories at ${storeMeta?.store_name || 'Store'}: tap any category to drill down.`,
+              ts: new Date(),
+              categories: cats,
+              categoryStore: storeMeta,
+              parentCategory: payload.parent_category ?? null,
+            },
+          ]);
+        } else if (items.length > 0) {
+          const catTitle = opts.label || payload.parent_category?.name || '';
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: uid(),
+              role: 'agent',
+              text:
+                lang === 'ar'
+                  ? `منتجات قسم "${catTitle}" من ${storeMeta?.store_name || 'المتجر'} (توصيل مُضيف المباشر):`
+                  : `"${catTitle}" products from ${storeMeta?.store_name || 'Store'} (Mudeef Concierge delivery):`,
+              ts: new Date(),
+              products: items,
+              categoryStore: storeMeta,
+              quickReplies:
+                lang === 'ar'
+                  ? ['📖 تصفح الكتالوج', '📂 تصنيفات المتجر', '🛒 مراجعة السلة']
+                  : ['📖 Browse Catalog', '📂 Store Categories', '🛒 Review Cart'],
+            },
+          ]);
+        } else {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: uid(),
+              role: 'agent',
+              text: payload.ikea_not_configured
+                ? payload.notice ||
+                  (lang === 'ar'
+                    ? 'خدمة الربط المباشر تحتاج تفعيل مفتاح RAPIDAPI_KEY في الخادم.'
+                    : 'Live catalog API key (RAPIDAPI_KEY) is not configured on the server.')
+                : payload.ikea_error
+                  ? lang === 'ar'
+                    ? `تعذر جلب المنتجات حالياً (${payload.ikea_error}).`
+                    : `Could not load products right now (${payload.ikea_error}).`
+                  : lang === 'ar'
+                    ? 'لم يتم العثور على منتجات في هذا التصنيف حالياً. جرب تصنيفاً آخر أو ابحث بالاسم.'
+                    : 'No items found in this category right now. Try another category or type a keyword.',
+              ts: new Date(),
+              quickReplies:
+                lang === 'ar' ? ['📂 تصنيفات المتجر'] : ['📂 Store Categories'],
+            },
+          ]);
+        }
+      } finally {
+        setLoading(false);
+        setTimeout(() => inputRef.current?.focus(), 100);
+      }
+    },
+    [loading, accessToken, sessionKey, country.country_code, lang, sessionState, applySessionSync],
+  );
+
+  const handleQuickCartAction = useCallback(
+    async (action: 'cart_clear' | 'cart_archive_current') => {
+      if (loading) return;
+      setLoading(true);
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+        const res = await fetch('/api/chat', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            session_key: sessionKey,
+            country_code: country.country_code,
+            action,
+            session_state: {
+              ...(sessionState ?? {}),
+              country_code: country.country_code,
+            },
+          }),
+        });
+        const json = await res.json();
+        if (json?.session) {
+          applySessionSync(json.session);
+        }
+        setShowCart(false);
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: uid(),
+            role: 'agent',
+            text:
+              action === 'cart_archive_current'
+                ? lang === 'ar'
+                  ? 'تم نقل السلة الحالية إلى الأرشيف وتفريغ السلة لطلب جديد. 📦'
+                  : 'Current cart archived and cleared for a new order. 📦'
+                : lang === 'ar'
+                  ? 'تم مسح السلة بنجاح. يمكنك البدء بطلب جديد الآن! 🛒'
+                  : 'Cart cleared. You can start a new order now! 🛒',
+            ts: new Date(),
+            quickReplies:
+              lang === 'ar'
+                ? ['📦 عرض الأرشيف', '🛋️ تسوق من إيكيا', '🍕 أبي أطلب وجبة']
+                : ['📦 Order Archive', '🛋️ Shop IKEA', '🍕 Order food'],
+          },
+        ]);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [loading, accessToken, sessionKey, country.country_code, sessionState, applySessionSync, lang],
+  );
+
+  // ── Sync cart from session ─────────────────────────────────────────────────
+  const syncSession = useCallback(async () => {
+    try {
+      const res = await fetch(
+        `/api/session/${sessionKey}?country_code=${encodeURIComponent(country.country_code)}`,
+      );
+      const session = await res.json();
+      if (session?.cart) setCart(session.cart);
+      if (session?.lang) setLang(session.lang);
+      if (session?.checkout_step) setCheckoutStep(session.checkout_step);
+    } catch {
+      // Ignore sync errors silently
+    }
+  }, [sessionKey, country.country_code]);
+
+  // ── OTP: Send ─────────────────────────────────────────────────────────────
+  const handleSendOtp = async () => {
+    if (!phone.trim()) return;
+    setOtpSending(true);
+    await sendMessage(phone.trim());
+    setCheckoutStep('otp');
+    setOtpSending(false);
+  };
+
+  // ── OTP: Verify ───────────────────────────────────────────────────────────
+  const handleVerifyOtp = async () => {
+    if (!otp.trim()) return;
+    setOtpVerifying(true);
+    await sendMessage(otp.trim());
+    setCheckoutStep('address');
+    setOtpVerifying(false);
+  };
+
+  // ── Cart total ─────────────────────────────────────────────────────────────
+  const currencyDecimals = country.currency_decimals ?? 3;
+  const currencySymbol = isRTL
+    ? country.currency_symbol_ar
+    : country.currency_symbol_en;
+  const paymentGatewayLabel = isRTL
+    ? country.payment_gateway_label_ar
+    : country.payment_gateway_label_en;
+  const cartTotal = cart.reduce(
+    (s, c) => s + (c.discounted_price ?? c.price ?? (c as any).price_kwd ?? 0) * c.qty,
+    0,
+  );
+  const cartCount = cart.reduce((s, c) => s + c.qty, 0);
+  const archivedCount = Array.isArray(sessionState?.archived_orders)
+    ? sessionState.archived_orders.length
+    : 0;
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // RENDER
+  // ─────────────────────────────────────────────────────────────────────────
+
+  return (
+    <>
+      {/* ── Floating Trigger Button ─────────────────────────────────────────── */}
+      <button
+        onClick={() => setOpen((v) => !v)}
+        className={`
+          fixed bottom-6 z-50 flex items-center gap-2 rounded-full px-5 py-3
+          bg-emerald-600 text-white shadow-xl hover:bg-emerald-700
+          transition-all duration-200 hover:scale-105 active:scale-95
+          ${isRTL ? 'left-6' : 'right-6'}
+        `}
+        aria-label="Open chat"
+      >
+        {open ? <X size={20} /> : <MessageCircle size={20} />}
+        <span className="text-sm font-bold">
+          {open
+            ? (isRTL ? 'إغلاق' : 'Close')
+            : (isRTL ? 'مُضيف 🌿' : '🌿 Mudeef')}
+        </span>
+        {!open && cartCount > 0 && (
+          <span className="absolute -top-2 -right-1 flex h-5 w-5 items-center justify-center rounded-full bg-orange-500 text-[10px] font-bold">
+            {cartCount}
+          </span>
+        )}
+      </button>
+
+      {/* ── Chat Panel ──────────────────────────────────────────────────────── */}
+      {open && (
+        <div
+          dir={isRTL ? 'rtl' : 'ltr'}
+          className={`
+            fixed z-50 flex flex-col bg-white shadow-2xl border border-slate-200
+            overflow-hidden transition-all duration-300
+            ${isMaximized
+              ? 'inset-2 sm:inset-4 md:inset-8 lg:inset-10 rounded-2xl md:rounded-3xl'
+              : `bottom-24 w-[92vw] max-w-sm sm:max-w-md h-[78vh] max-h-[640px] rounded-2xl ${isRTL ? 'left-4' : 'right-4'}`
+            }
+          `}
+        >
+          {/* Header */}
+          <div className="flex items-center justify-between bg-emerald-600 px-4 py-3 text-white shrink-0">
+            <div className="flex items-center gap-2">
+              <div className="flex h-8 w-8 items-center justify-center bg-emerald-600 rounded-full bg-white/20 text-base">
+                🌿
+              </div>
+              <div>
+                <p className="text-sm font-bold leading-none">مُضيف · Mudeef</p>
+                <p className="text-[10px] text-emerald-100 mt-0.5">
+                  {accessToken
+                    ? (isRTL
+                        ? `مرحباً ${authUserName || 'بك'} · حساب موثق`
+                        : `Hi ${authUserName || 'Member'} · Verified`)
+                    : (isRTL ? 'وكيلك الذكي للطلبات' : 'Your AI ordering concierge')}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 sm:gap-2">
+              {/* Open Full Interactive Hub (Catalog, Cart, Customer, Payment, Archive) */}
+              <button
+                type="button"
+                onClick={() => {
+                  setCartPageInitialTab(
+                    catalogItems.length > 0
+                      ? 'catalog'
+                      : cartCount > 0
+                        ? 'cart'
+                        : archivedCount > 0
+                          ? 'archive'
+                          : 'catalog',
+                  );
+                  setShowCartPage(true);
+                }}
+                className="flex items-center gap-1 rounded-full bg-white/20 px-2.5 py-1 text-[11px] font-bold hover:bg-white/30 transition"
+                title={isRTL ? 'فتح مركز الكتالوج والسلة والدفع' : 'Open Catalog, Cart & Checkout Hub'}
+              >
+                <LayoutGrid size={13} />
+                <span className="hidden sm:inline">
+                  {isRTL ? 'الكتالوج والسلة' : 'Catalog & Cart'}
+                </span>
+                {archivedCount > 0 && (
+                  <span className="rounded-full bg-emerald-900/40 px-1.5 text-[10px] font-mono">
+                    {archivedCount}
+                  </span>
+                )}
+              </button>
+              {/* Cart pill */}
+              {cartCount > 0 && (
+                <button
+                  onClick={() => setShowCart((v) => !v)}
+                  className="flex items-center gap-1.5 rounded-full bg-white/20 px-3 py-1 text-xs font-semibold hover:bg-white/30 transition"
+                >
+                  <ShoppingCart size={13} />
+                  {cartCount}
+                  <span className="hidden sm:inline">
+                    · {cartTotal.toFixed(currencyDecimals)} {currencySymbol}
+                  </span>
+                </button>
+              )}
+              {/* Push-to-Talk Voice Reply Toggle */}
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !voiceReplyEnabled;
+                  setVoiceReplyEnabled(next);
+                  if (!next) stopActivePlayback();
+                }}
+                className={`rounded-full p-1.5 transition ${
+                  voiceReplyEnabled
+                    ? 'bg-white/25 text-white hover:bg-white/35'
+                    : 'text-emerald-100/80 hover:bg-white/15'
+                }`}
+                title={
+                  voiceReplyEnabled
+                    ? (isRTL ? 'إيقاف الرد الصوتي التلقائي' : 'Mute auto voice replies')
+                    : (isRTL ? 'تفعيل الرد الصوتي عند التحدث' : 'Enable voice replies for PTT')
+                }
+                aria-label="Toggle voice replies"
+              >
+                {voiceReplyEnabled ? <Volume2 size={15} /> : <VolumeX size={15} />}
+              </button>
+              {/* Maximize / Restore Toggle */}
+              <button
+                onClick={() => setIsMaximized((v) => !v)}
+                className="rounded-full p-1.5 hover:bg-white/20 transition text-white"
+                title={
+                  isMaximized
+                    ? (isRTL ? 'استعادة الحجم الطبيعي' : 'Restore size')
+                    : (isRTL ? 'تكبير ملء الشاشة' : 'Maximize full screen')
+                }
+                aria-label={isMaximized ? 'Restore' : 'Maximize'}
+              >
+                {isMaximized ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+              </button>
+              {/* Close Button */}
+              <button
+                onClick={() => setOpen(false)}
+                className="rounded-full p-1.5 hover:bg-white/20 transition text-white"
+                title={isRTL ? 'إغلاق' : 'Close'}
+                aria-label="Close"
+              >
+                <X size={16} />
+              </button>
+            </div>
+          </div>
+
+          {/* Cart Drawer */}
+          {showCart && cart.length > 0 && (
+            <div className="border-b border-slate-100 bg-emerald-50 px-4 py-3 shrink-0">
+              <div className={isMaximized ? 'max-w-3xl mx-auto w-full' : ''}>
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="text-xs font-bold text-emerald-800">
+                    {isRTL ? '🛒 سلة الطلب' : '🛒 Cart'}
+                  </span>
+                  <button onClick={() => setShowCart(false)}>
+                    <ChevronDown size={14} className="text-slate-400" />
+                  </button>
+                </div>
+                <div className="space-y-1 text-xs text-slate-700">
+                  {cart.map((item) => (
+                    <div key={item.item_id} className="flex justify-between gap-2">
+                      <span className="truncate">{isRTL ? item.name_ar : item.name_en} × {item.qty}</span>
+                      <span className="font-mono font-semibold text-emerald-700 shrink-0">
+                        {((item.discounted_price ?? item.price ?? (item as any).price_kwd ?? 0) * item.qty).toFixed(currencyDecimals)}{' '}
+                        {currencySymbol}
+                      </span>
+                    </div>
+                  ))}
+                  <div className="border-t border-emerald-200 pt-1 flex justify-between font-bold text-emerald-900">
+                    <span>{isRTL ? 'المجموع' : 'Subtotal'}</span>
+                    <span className="font-mono">{cartTotal.toFixed(currencyDecimals)} {currencySymbol}</span>
+                  </div>
+                </div>
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowCart(false);
+                      setCartPageInitialTab('cart');
+                      setShowCartPage(true);
+                    }}
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 transition"
+                  >
+                    <ArrowUpRight size={13} />
+                    {isRTL ? 'إتمام الطلب في صفحة السلة' : 'Open Full Cart Page'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void handleQuickCartAction('cart_archive_current')}
+                    className="flex items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] font-bold text-amber-800 hover:bg-amber-100 transition"
+                    title={isRTL ? 'أرشفة السلة' : 'Archive cart'}
+                  >
+                    <Archive size={12} />
+                    {isRTL ? 'أرشفة' : 'Archive'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void handleQuickCartAction('cart_clear')}
+                    className="flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-bold text-rose-700 hover:bg-rose-100 transition"
+                    title={isRTL ? 'مسح السلة' : 'Clear cart'}
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Messages */}
+          <div className="flex-1 overflow-y-auto px-3 py-4 space-y-3 scroll-smooth">
+            <div className={isMaximized ? 'max-w-3xl mx-auto w-full space-y-3' : 'space-y-3'}>
+              {messages.map((msg) => (
+                <div
+                  key={msg.id}
+                  className={`flex ${msg.role === 'user'
+                    ? isRTL ? 'justify-start' : 'justify-end'
+                    : isRTL ? 'justify-end' : 'justify-start'
+                    }`}
+                >
+                  <div
+                    className={`
+                    ${(msg.products && msg.products.length > 0) || (msg.categories && msg.categories.length > 0) ? 'w-full max-w-[94%]' : 'max-w-[82%]'} rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap
+                    ${msg.role === 'user'
+                        ? 'bg-emerald-600 text-white rounded-br-sm'
+                        : 'bg-slate-100 text-slate-800 rounded-bl-sm'
+                      }
+                  `}
+                  >
+                    {msg.text}
+
+                    {msg.role === 'agent' && msg.text.trim().length > 0 && (
+                      <div className="mt-1.5 flex items-center justify-end">
+                        <button
+                          type="button"
+                          onClick={() => void playAgentVoice(msg.id, msg.text)}
+                          disabled={loadingAudioMsgId === msg.id}
+                          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold transition ${
+                            playingMsgId === msg.id
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-white/80 text-slate-600 hover:bg-white hover:text-emerald-700 border border-slate-200/80'
+                          }`}
+                          title={isRTL ? 'استماع للرد صوتياً' : 'Listen to reply'}
+                        >
+                          {loadingAudioMsgId === msg.id ? (
+                            <Loader2 size={10} className="animate-spin" />
+                          ) : playingMsgId === msg.id ? (
+                            <Square size={9} />
+                          ) : (
+                            <Volume2 size={10} />
+                          )}
+                          <span>
+                            {playingMsgId === msg.id
+                              ? (isRTL ? 'إيقاف' : 'Stop')
+                              : (isRTL ? 'استماع' : 'Listen')}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Interactive Store Categories & Drill-Down Grid (Lucide Icons) */}
+                    {msg.categories && msg.categories.length > 0 && (
+                      <div className="mt-2.5 space-y-2">
+                        {msg.parentCategory && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white px-2.5 py-1.5 border border-slate-200">
+                            <button
+                              type="button"
+                              disabled={loading}
+                              onClick={() =>
+                                void handleBrowseCategory({
+                                  store: msg.categoryStore,
+                                })
+                              }
+                              className="flex items-center gap-1 text-[11px] font-bold text-emerald-700 hover:underline disabled:opacity-40"
+                            >
+                              {isRTL ? <ArrowRight size={13} /> : <ArrowLeft size={13} />}
+                              {isRTL ? 'رجوع للتصنيفات الرئيسية' : 'Back to Categories'}
+                            </button>
+                            {msg.parentCategory.query && (
+                              <button
+                                type="button"
+                                disabled={loading}
+                                onClick={() =>
+                                  void handleBrowseCategory({
+                                    categoryId: msg.parentCategory!.id,
+                                    label: msg.parentCategory!.name,
+                                    store: msg.categoryStore,
+                                    forceSearch: true,
+                                    query: msg.parentCategory!.query,
+                                  })
+                                }
+                                className="rounded-lg bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 hover:bg-emerald-100 transition"
+                              >
+                                {isRTL ? 'عرض المنتجات مباشرة' : 'View All Products'}
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        <div className={`grid gap-2 ${isMaximized ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2'}`}>
+                          {msg.categories.map((cat) => (
+                            <button
+                              key={cat.id}
+                              type="button"
+                              disabled={loading}
+                              onClick={() =>
+                                void handleBrowseCategory({
+                                  categoryId: cat.category_id || cat.id,
+                                  label: cat.name,
+                                  store: msg.categoryStore,
+                                  forceSearch: !cat.has_children,
+                                  query: cat.query || cat.name,
+                                })
+                              }
+                              className="group flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-2.5 text-start shadow-sm transition hover:border-emerald-400 hover:bg-emerald-50/40 disabled:opacity-40"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700 group-hover:bg-emerald-600 group-hover:text-white transition">
+                                  <CategoryLucideIcon name={cat.icon} size={16} />
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="truncate text-xs font-bold text-slate-900">
+                                    {cat.name}
+                                  </p>
+                                  <p className="text-[10px] text-slate-500">
+                                    {cat.has_children
+                                      ? isRTL
+                                        ? `${cat.child_count} مجموعات`
+                                        : `${cat.child_count} groups`
+                                      : isRTL
+                                        ? 'عرض المنتجات'
+                                        : 'View items'}
+                                  </p>
+                                </div>
+                              </div>
+                              <span className="text-slate-400 group-hover:text-emerald-600 shrink-0">
+                                {isRTL ? <ChevronLeft size={14} /> : <ChevronRight size={14} />}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Visual Product Thumbnail Cards */}
+                    {msg.products && msg.products.length > 0 && (
+                      <div className="mt-2.5 space-y-2">
+                        <div className={`grid gap-2 ${isMaximized ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2'}`}>
+                          {msg.products.map((prod) => {
+                            const effectivePrice = prod.discounted_price ?? prod.price;
+                            const prodCurrency = prod.currency_code || currencySymbol;
+                            const fallbackIcon =
+                              prod.offering_kind === 'meal' ? (
+                                <UtensilsCrossed size={24} className="text-amber-400" />
+                              ) : prod.offering_kind === 'beverage' ? (
+                                <Coffee size={24} className="text-sky-400" />
+                              ) : prod.offering_kind === 'service' ? (
+                                <Briefcase size={24} className="text-violet-400" />
+                              ) : prod.entity_type === 'store' ? (
+                                <Store size={24} className="text-slate-300" />
+                              ) : (
+                                <Package size={24} className="text-slate-300" />
+                              );
+
+                            return (
+                              <div
+                                key={prod.item_id}
+                                className="flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm transition hover:border-emerald-400 hover:shadow"
+                              >
+                                <div className="relative flex h-24 w-full items-center justify-center bg-slate-50 p-1.5">
+                                  {prod.image_url ? (
+                                    <img
+                                      src={prod.image_url}
+                                      alt={prod.name}
+                                      loading="lazy"
+                                      className="h-full w-full object-contain"
+                                      onError={(e) => {
+                                        (e.currentTarget as HTMLImageElement).style.display = 'none';
+                                      }}
+                                    />
+                                  ) : (
+                                    fallbackIcon
+                                  )}
+                                  {prod.stock_label && (
+                                    <span
+                                      className={`absolute top-1.5 ${isRTL ? 'left-1.5' : 'right-1.5'} rounded-md px-1.5 py-0.5 text-[9px] font-bold ${
+                                        prod.in_stock === false
+                                          ? 'bg-rose-100 text-rose-700'
+                                          : 'bg-emerald-100 text-emerald-800'
+                                      }`}
+                                    >
+                                      {prod.stock_label}
+                                    </span>
+                                  )}
+                                  {prod.store_name && (
+                                    <span
+                                      className={`absolute bottom-1 ${isRTL ? 'right-1.5' : 'left-1.5'} max-w-[88%] truncate rounded bg-white/95 px-1.5 py-0.5 text-[9px] font-bold text-slate-700 border border-slate-200`}
+                                    >
+                                      {prod.store_name}
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="flex flex-1 flex-col justify-between p-2 gap-1.5">
+                                  <div>
+                                    {prod.category_name && (
+                                      <p className="text-[9px] font-semibold text-emerald-700 truncate">
+                                        {prod.category_name}
+                                      </p>
+                                    )}
+                                    <p className="line-clamp-2 text-[11px] font-bold leading-snug text-slate-900">
+                                      {prod.name}
+                                    </p>
+                                    {prod.calories !== undefined && prod.calories > 0 && (
+                                      <p className="mt-0.5 inline-flex items-center gap-0.5 text-[9px] font-semibold text-amber-700">
+                                        <Flame size={10} />
+                                        {isRTL ? `${prod.calories} سعرة` : `${prod.calories} kcal`}
+                                      </p>
+                                    )}
+                                    {prod.external_sku && (
+                                      <p className="mt-0.5 font-mono text-[10px] text-slate-500">
+                                        {isRTL ? `رقم الصنف: ${prod.external_sku}` : `SKU: ${prod.external_sku}`}
+                                      </p>
+                                    )}
+                                  </div>
+
+                                  <div className="space-y-1.5 pt-1 border-t border-slate-100">
+                                    <div className="flex items-baseline justify-between gap-1">
+                                      <span className="font-mono text-xs font-extrabold text-emerald-700">
+                                        {effectivePrice.toFixed(currencyDecimals)} {prodCurrency}
+                                      </span>
+                                      {prod.discounted_price !== undefined && prod.discounted_price < prod.price && (
+                                        <span className="font-mono text-[10px] text-slate-400 line-through">
+                                          {prod.price.toFixed(currencyDecimals)}
+                                        </span>
+                                      )}
+                                    </div>
+
+                                    <button
+                                      type="button"
+                                      disabled={loading || prod.in_stock === false}
+                                      onClick={() => void handleSelectProductCard(prod)}
+                                      className="flex w-full items-center justify-center gap-1 rounded-lg bg-emerald-600 px-2 py-1.5 text-[11px] font-bold text-white transition hover:bg-emerald-700 disabled:opacity-40"
+                                    >
+                                      <Plus size={12} />
+                                      {prod.offering_kind === 'service'
+                                        ? isRTL
+                                          ? 'حجز الخدمة'
+                                          : 'Select Service'
+                                        : isRTL
+                                          ? 'اختيار'
+                                          : 'Select'}
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCatalogItems(msg.products ?? []);
+                            if (msg.categoryStore) setCatalogStore(msg.categoryStore);
+                            setCartPageInitialTab('catalog');
+                            setShowCartPage(true);
+                          }}
+                          className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-white px-3 py-1.5 text-[11px] font-bold text-emerald-700 hover:bg-emerald-50 transition"
+                        >
+                          <LayoutGrid size={13} />
+                          {isRTL
+                            ? `عرض النتائج في صفحة الكتالوج الكاملة (${msg.products.length})`
+                            : `Open Full Catalog View (${msg.products.length})`}
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Payment Link Card */}
+                    {msg.paymentUrl && (
+                      <a
+                        href={msg.paymentUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="mt-2 flex items-center gap-2 rounded-xl bg-orange-500 px-4 py-2.5 text-white text-xs font-bold hover:bg-orange-600 transition"
+                      >
+                        <ExternalLink size={14} />
+                        {isRTL
+                          ? `💳 ادفع الآن بأمان (${paymentGatewayLabel})`
+                          : `💳 Pay Now (${paymentGatewayLabel})`}
+                      </a>
+                    )}
+
+                    {/* Invoice & Tracking Card */}
+                    {msg.invoiceUrl && (
+                      <a
+                        href={msg.invoiceUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="mt-2 flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-white text-xs font-bold hover:bg-emerald-700 transition"
+                      >
+                        <ExternalLink size={14} />
+                        {isRTL ? '🧾 عرض الفاتورة وتتبع الطلب' : '🧾 View Invoice & Track Order'}
+                      </a>
+                    )}
+
+                    {/* Quick Reply Chips */}
+                    {msg.quickReplies && msg.quickReplies.length > 0 && (
+                      <div className="mt-2.5 flex flex-wrap gap-1.5">
+                        {msg.quickReplies.map((qr) => (
+                          <button
+                            key={qr}
+                            disabled={loading}
+                            onClick={() => {
+                              if (
+                                qr === '🛒 فتح صفحة السلة والأرشيف' ||
+                                qr === '🛒 Open Cart & Archive Page' ||
+                                qr === '🛒 مراجعة السلة' ||
+                                qr === '🛒 Review Cart'
+                              ) {
+                                setCartPageInitialTab('cart');
+                                setShowCartPage(true);
+                                return;
+                              }
+                              if (qr === '📖 تصفح الكتالوج' || qr === '📖 Browse Catalog') {
+                                setCartPageInitialTab('catalog');
+                                setShowCartPage(true);
+                                return;
+                              }
+                              if (qr === '👤 بيانات العميل والعنوان' || qr === '👤 Customer & Address') {
+                                setCartPageInitialTab('customer');
+                                setShowCartPage(true);
+                                return;
+                              }
+                              if (qr === '💳 صفحة الدفع' || qr === '💳 Payment Page') {
+                                setCartPageInitialTab('payment');
+                                setShowCartPage(true);
+                                return;
+                              }
+                              if (qr === '📦 عرض الأرشيف' || qr === '📦 Order Archive') {
+                                setCartPageInitialTab('archive');
+                                setShowCartPage(true);
+                                return;
+                              }
+                              if (qr === '📂 تصنيفات المتجر' || qr === '📂 Store Categories') {
+                                void handleBrowseCategory({
+                                  store: msg.categoryStore,
+                                });
+                                return;
+                              }
+                              if (qr === '🛋️ تسوق من إيكيا' || qr === '🛋️ Shop IKEA') {
+                                void handleBrowseCategory({
+                                  label: qr,
+                                });
+                                return;
+                              }
+                              if (qr === '🗑️ مسح السلة' || qr === '🗑️ Clear cart') {
+                                void handleQuickCartAction('cart_clear');
+                                return;
+                              }
+                              if (qr === '🔍 بحث عن صنف آخر' || qr === '🔍 Search another item') {
+                                setMessages((prev) => [
+                                  ...prev,
+                                  {
+                                    id: uid(),
+                                    role: 'agent',
+                                    text: isRTL
+                                      ? 'أبشر! اكتب لي اسم الصنف اللي تبحث عنه الحين (مثلاً: طاولة، كرسي، مصباح...)'
+                                      : 'Sure! Type the item name you want to search for next (e.g., table, chair, lamp...)',
+                                    ts: new Date(),
+                                  },
+                                ]);
+                                setTimeout(() => inputRef.current?.focus(), 80);
+                                return;
+                              }
+                              void sendMessage(qr);
+                            }}
+                            className="rounded-full border border-emerald-400 bg-white px-3 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 transition disabled:opacity-40"
+                          >
+                            {qr}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))}
+
+              {/* Typing indicator */}
+              {loading && (
+                <div className={`flex ${isRTL ? 'justify-end' : 'justify-start'}`}>
+                  <div className="flex items-center gap-1.5 rounded-2xl bg-slate-100 px-4 py-3">
+                    <Loader2 size={14} className="animate-spin text-emerald-600" />
+                    <span className="text-xs text-slate-500">
+                      {isRTL ? 'مُضيف يفكر...' : 'Mudeef is thinking...'}
+                    </span>
+                  </div>
+                </div>
+              )}
+              <div ref={bottomRef} />
+            </div>
+          </div>
+
+          {/* OTP Auth Modal (overlays input bar) */}
+          {checkoutStep === 'auth' && (
+            <div className="border-t border-slate-100 bg-blue-50 px-4 py-3 shrink-0">
+              <div className={isMaximized ? 'max-w-3xl mx-auto w-full' : ''}>
+                <p className="mb-2 text-xs font-semibold text-blue-800 flex items-center gap-1.5">
+                  <Phone size={13} />
+                  {isRTL ? 'رقم موبايلك (8 أرقام)' : 'Your mobile number (8 digits)'}
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    type="tel"
+                    inputMode="numeric"
+                    placeholder={isRTL ? 'مثال: 99887766' : 'e.g. 99887766'}
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                    className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-mono text-slate-800 outline-none focus:border-blue-400"
+                    dir="ltr"
+                  />
+                  <button
+                    onClick={handleSendOtp}
+                    disabled={phone.length < 8 || otpSending}
+                    className="flex items-center gap-1 rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white disabled:opacity-40 hover:bg-blue-700 transition"
+                  >
+                    {otpSending ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
+                    {isRTL ? 'أرسل' : 'Send'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {checkoutStep === 'otp' && (
+            <div className="border-t border-slate-100 bg-purple-50 px-4 py-3 shrink-0">
+              <div className={isMaximized ? 'max-w-3xl mx-auto w-full' : ''}>
+                <p className="mb-2 text-xs font-semibold text-purple-800 flex items-center gap-1.5">
+                  <KeyRound size={13} />
+                  {isRTL ? 'كود التأكيد المرسل لواتساب/SMS' : 'Confirmation code sent to WhatsApp/SMS'}
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="• • • •"
+                    maxLength={4}
+                    value={otp}
+                    onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                    className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-center text-lg font-mono font-bold tracking-[0.4em] text-slate-800 outline-none focus:border-purple-400"
+                    dir="ltr"
+                  />
+                  <button
+                    onClick={handleVerifyOtp}
+                    disabled={otp.length < 4 || otpVerifying}
+                    className="flex items-center gap-1 rounded-xl bg-purple-600 px-4 py-2 text-xs font-bold text-white disabled:opacity-40 hover:bg-purple-700 transition"
+                  >
+                    {otpVerifying ? <Loader2 size={13} className="animate-spin" /> : <KeyRound size={13} />}
+                    {isRTL ? 'تحقق' : 'Verify'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {checkoutStep === 'address' && (
+            <div className="border-t border-slate-100 bg-amber-50 px-4 py-2.5 shrink-0">
+              <div className={isMaximized ? 'max-w-3xl mx-auto w-full' : ''}>
+                <p className="text-xs font-semibold text-amber-800 flex items-center gap-1.5">
+                  <MapPin size={13} />
+                  {isRTL
+                    ? 'اكتب منطقتك وقطعتك وشارعك 👇'
+                    : 'Type your area, block & street below 👇'}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Input bar + Push-to-Talk Voice Control */}
+          {checkoutStep !== 'auth' && checkoutStep !== 'otp' && (
+            <div className="border-t border-slate-100 bg-white px-3 py-2.5 shrink-0 space-y-1.5">
+              {voiceNotice && (
+                <div className="flex items-center justify-between gap-2 rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1 text-[11px] font-medium text-amber-800">
+                  <span>{voiceNotice}</span>
+                  <button type="button" onClick={() => setVoiceNotice(null)} className="text-amber-600 hover:text-amber-900">
+                    <X size={12} />
+                  </button>
+                </div>
+              )}
+
+              {isRecording && (
+                <div className={`flex items-center justify-between gap-2 rounded-xl bg-rose-50 border border-rose-200 px-3 py-1.5 ${isMaximized ? 'max-w-3xl mx-auto w-full' : ''}`}>
+                  <div className="flex items-center gap-2 text-xs font-bold text-rose-700">
+                    <span className="h-2.5 w-2.5 rounded-full bg-rose-600 animate-ping" />
+                    <span>
+                      {isRTL
+                        ? `جاري الاستماع (${recordingSeconds}ث) · اترك الزر أو اضغط إيقاف للإرسال`
+                        : `Listening (${recordingSeconds}s) · Release or tap Stop to send`}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => stopRecordingAndSend(true)}
+                    className="rounded-lg bg-white px-2 py-0.5 text-[11px] font-bold text-slate-600 border border-slate-200 hover:bg-slate-100"
+                  >
+                    {isRTL ? 'إلغاء' : 'Cancel'}
+                  </button>
+                </div>
+              )}
+
+              {isTranscribing && (
+                <div className={`flex items-center gap-2 rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-1.5 text-xs font-semibold text-emerald-800 ${isMaximized ? 'max-w-3xl mx-auto w-full' : ''}`}>
+                  <Loader2 size={13} className="animate-spin text-emerald-600" />
+                  <span>{isRTL ? 'جاري تحويل صوتك لنص...' : 'Transcribing your voice...'}</span>
+                </div>
+              )}
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  shouldAutoSpeakRef.current = false;
+                  sendMessage(input);
+                }}
+                className={`flex items-center gap-2 ${isMaximized ? 'max-w-3xl mx-auto w-full' : ''}`}
+              >
+                <button
+                  type="button"
+                  disabled={loading || isTranscribing}
+                  onPointerDown={() => {
+                    if (!isRecording) {
+                      void startVoiceRecording();
+                    }
+                  }}
+                  onPointerUp={() => {
+                    if (isRecording && Date.now() - recordStartedAtRef.current >= 450) {
+                      stopRecordingAndSend(false);
+                    }
+                  }}
+                  onClick={() => {
+                    if (isRecording && Date.now() - recordStartedAtRef.current < 450) {
+                      return;
+                    }
+                    if (isRecording) {
+                      stopRecordingAndSend(false);
+                    }
+                  }}
+                  className={`flex h-10 w-10 items-center justify-center rounded-xl transition shrink-0 select-none touch-none ${
+                    isRecording
+                      ? 'bg-rose-600 text-white shadow-md ring-4 ring-rose-200 animate-pulse'
+                      : 'border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                  } disabled:opacity-40`}
+                  title={
+                    isRecording
+                      ? (isRTL ? 'إيقاف وإرسال الصوت' : 'Stop & send voice')
+                      : (isRTL ? 'اضغط للتحدث مع مُضيف (Push-to-Talk)' : 'Push-to-Talk with Mudeef')
+                  }
+                  aria-label="Push to talk"
+                >
+                  {isTranscribing ? (
+                    <Loader2 size={16} className="animate-spin" />
+                  ) : isRecording ? (
+                    <Square size={15} />
+                  ) : (
+                    <Mic size={17} />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVoiceNotice(
+                      isRTL
+                        ? 'ميزة البحث بالكاميرا أو مسح الباركود / QR غير مفعلة حالياً — سيتم تفعيلها قريباً.'
+                        : 'Camera, Barcode & QR product search is not enabled yet — coming soon.',
+                    );
+                  }}
+                  className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-500 hover:bg-slate-100 hover:text-slate-700 transition shrink-0"
+                  title={
+                    isRTL
+                      ? 'بحث بالباركود / QR أو صورة المنتج (قريباً)'
+                      : 'Search by Barcode / QR or product photo (Coming soon)'
+                  }
+                  aria-label={isRTL ? 'مسح باركود أو صورة' : 'Scan barcode or photo'}
+                >
+                  <ScanBarcode size={17} />
+                </button>
+
+                <input
+                  ref={inputRef}
+                  type="text"
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  placeholder={
+                    isRecording
+                      ? (isRTL ? 'تحدث الآن...' : 'Speak now...')
+                      : isRTL
+                        ? 'اكتب طلبك أو اضغط الميكروفون للتحدث...'
+                        : 'Type your order or tap mic to speak...'
+                  }
+                  disabled={loading || isRecording || isTranscribing}
+                  className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-800 outline-none focus:border-emerald-400 focus:bg-white transition disabled:opacity-50"
+                  dir={isRTL ? 'rtl' : 'ltr'}
+                />
+                <button
+                  type="submit"
+                  disabled={!input.trim() || loading || isRecording || isTranscribing}
+                  className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-600 text-white disabled:opacity-40 hover:bg-emerald-700 transition shrink-0"
+                >
+                  {loading
+                    ? <Loader2 size={16} className="animate-spin" />
+                    : <Send size={16} />
+                  }
+                </button>
+              </form>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Full-Page Bidirectional Commerce Hub */}
+      <CartCheckoutPage
+        open={showCartPage}
+        onClose={() => setShowCartPage(false)}
+        lang={lang}
+        sessionKey={sessionKey}
+        sessionState={sessionState}
+        accessToken={accessToken}
+        authUserName={authUserName}
+        authUserEmail={authUserEmail}
+        authUserPhone={authUserPhone}
+        initialTab={cartPageInitialTab}
+        initialCatalogItems={catalogItems}
+        initialCategories={catalogCategories}
+        initialCategoryStore={catalogStore}
+        initialParentCategory={catalogParentCategory}
+        onSessionSync={applySessionSync}
+        onCatalogSync={(sync) => {
+          if (sync.items) setCatalogItems(sync.items);
+          if (sync.categories) setCatalogCategories(sync.categories);
+          if (sync.categoryStore !== undefined) setCatalogStore(sync.categoryStore ?? null);
+          if (sync.parentCategory !== undefined) setCatalogParentCategory(sync.parentCategory ?? null);
+        }}
+        onWorkspaceChatEvent={(evt) => {
+          setMessages((prev) => [
+            ...prev,
+            ...(evt.userText
+              ? [{ id: uid(), role: 'user' as const, text: evt.userText, ts: new Date() }]
+              : []),
+            {
+              id: uid(),
+              role: 'agent' as const,
+              text: evt.agentText,
+              ts: new Date(),
+              quickReplies: evt.quickReplies,
+            },
+          ]);
+        }}
+        onAskChatSearch={() => {
+          setOpen(true);
+          setTimeout(() => inputRef.current?.focus(), 150);
+        }}
+      />
+    </>
+  );
+}

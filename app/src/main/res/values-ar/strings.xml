@@ -1,0 +1,74 @@
+<resources>
+    <string name="app_name">مضيف</string>
+    <string name="nav_chat">المحادثة الذكية</string>
+    <string name="nav_explore">الدليل المباشر</string>
+    <string name="status_live">متصل مباشر</string>
+    <string name="status_syncing">جاري المزامنة</string>
+    <string name="status_setup_needed">ربط القاعدة</string>
+    <string name="status_error">غير متصل</string>
+
+    <string name="chat_welcome_title">هلا والله فيك في مُضيف!</string>
+    <string name="chat_welcome_body">شلون أقدر أخدمك اليوم؟ اسأل عن المطاعم والمتاجر والوجبات والخدمات المتاحة لحظياً في سوبابيز.</string>
+    <string name="chat_input_hint">اكتب طلبك أو ابحث عن مطعم، وجبة، متجر…</string>
+    <string name="chat_send">إرسال</string>
+    <string name="chat_clear">مسح المحادثة</string>
+    <string name="chat_thinking">مُضيف يفكر…</string>
+    <string name="chat_ai_notice">بحث محلي احتياطي — أضف مفتاح GEMINI_API_KEY في لوحة Secrets لتفعيل ردود جيمناي الذكية.</string>
+
+    <string name="prompt_chip_food">🍕 أبي أطلب وجبة</string>
+    <string name="prompt_chip_coffee">☕ قهوة ومشروبات</string>
+    <string name="prompt_chip_services">✨ خدمات وصيانة</string>
+    <string name="prompt_chip_stores">🛋️ تسوق من المتاجر</string>
+    <string name="prompt_chip_deals">🏷️ أدور عروض</string>
+
+    <string name="filter_all">الكل</string>
+    <string name="filter_restaurants">مطاعم</string>
+    <string name="filter_meals">وجبات</string>
+    <string name="filter_services">متاجر وخدمات</string>
+    <string name="filter_available_only">متاح الآن</string>
+    <string name="hint_search_catalog">ابحث بالاسم أو المنطقة أو التصنيف…</string>
+
+    <string name="badge_restaurant">مطعم</string>
+    <string name="badge_store">متجر</string>
+    <string name="badge_meal">وجبة</string>
+    <string name="badge_service">خدمة</string>
+    <string name="badge_available">نشط</string>
+    <string name="badge_unavailable">غير متاح</string>
+
+    <string name="setup_banner_title">يلزم ربط قاعدة سوبابيز</string>
+    <string name="setup_banner_body">أضف SUPABASE_URL و SUPABASE_ANON_KEY في لوحة Secrets داخل AI Studio لتفعيل البحث الفوري والمزامنة اللحظية.</string>
+    <string name="empty_catalog_title">لا توجد نتائج مطابقة</string>
+    <string name="empty_catalog_body">جرّب كلمة بحث أخرى أو حدّث البيانات من سوبابيز.</string>
+
+    <string name="sheet_sync_title">مزامنة سوبابيز اللحظية</string>
+    <string name="sheet_sync_desc">اتصال مباشر عبر WebSocket و PostgREST لجداول المتاجر والعناصر والتصنيفات.</string>
+    <string name="stat_restaurants">المتاجر</string>
+    <string name="stat_meals">العناصر</string>
+    <string name="stat_services">التصنيفات</string>
+    <string name="stat_last_sync">آخر تحديث</string>
+    <string name="action_refresh_now">تحديث الآن</string>
+    <string name="action_close">إغلاق</string>
+    <string name="action_ask_about_item">اسأل في المحادثة</string>
+    <string name="action_select_item">اختيار</string>
+    <string name="action_select_service">حجز الخدمة</string>
+
+    <string name="cart_title">السلة والأرشيف</string>
+    <string name="cart_tab_current">السلة الحالية</string>
+    <string name="cart_tab_archive">الأرشيف</string>
+    <string name="cart_empty">السلة فارغة حالياً. اختر أي وجبة أو منتج أو خدمة من المحادثة أو الدليل.</string>
+    <string name="cart_subtotal">المجموع</string>
+    <string name="cart_clear">مسح السلة</string>
+    <string name="cart_archive">أرشفة</string>
+    <string name="cart_submit_order">تأكيد وحفظ الطلب</string>
+    <string name="cart_area_hint">المنطقة (مثال: السالمية)</string>
+    <string name="cart_address_hint">القطعة والشارع والمبنى</string>
+    <string name="archive_empty">لا توجد طلبات مؤرشفة أو محفوظة بعد.</string>
+    <string name="archive_reorder">إعادة للسلة</string>
+    <string name="archive_delete">حذف</string>
+
+    <string name="cd_sync_pill">حالة المزامنة مع قاعدة البيانات</string>
+    <string name="cd_send_message">إرسال الرسالة</string>
+    <string name="cd_item_image">صورة العنصر</string>
+    <string name="cd_open_cart">فتح السلة وأرشيف الطلبات</string>
+    <string name="cd_switch_lang">تبديل اللغة</string>
+</resources>

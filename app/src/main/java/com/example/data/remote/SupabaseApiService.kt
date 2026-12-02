@@ -1,0 +1,227 @@
+package com.example.data.remote
+
+import com.example.data.model.CatalogItem
+import com.example.data.model.CatalogType
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import okhttp3.OkHttpClient
+import okhttp3.logging.HttpLoggingInterceptor
+import retrofit2.Response
+import retrofit2.Retrofit
+import retrofit2.converter.moshi.MoshiConverterFactory
+import retrofit2.http.Body
+import retrofit2.http.GET
+import retrofit2.http.Headers
+import retrofit2.http.POST
+import retrofit2.http.Path
+import retrofit2.http.Query
+import java.util.concurrent.TimeUnit
+
+interface SupabaseApiService {
+    @GET("rest/v1/{table}")
+    suspend fun fetchTable(
+        @Path("table") tableName: String,
+        @Query("select") select: String = "*",
+        @Query("limit") limit: Int = 100,
+    ): Response<List<Map<String, Any?>>>
+
+    @Headers("Prefer: return=representation")
+    @POST("rest/v1/orders")
+    suspend fun createOrder(
+        @Body payload: Map<String, @JvmSuppressWildcards Any?>,
+    ): Response<List<Map<String, Any?>>>
+}
+
+object SupabaseServiceFactory {
+    fun create(credentials: SupabaseCredentials): SupabaseApiService {
+        val logging = HttpLoggingInterceptor().apply {
+            level = HttpLoggingInterceptor.Level.BASIC
+        }
+        val client = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .addInterceptor { chain ->
+                val request = chain.request().newBuilder()
+                    .header("apikey", credentials.anonKey)
+                    .header("Authorization", "Bearer ${credentials.anonKey}")
+                    .header("Accept", "application/json")
+                    .build()
+                chain.proceed(request)
+            }
+            .addInterceptor(logging)
+            .build()
+
+        val moshi = Moshi.Builder()
+            .addLast(KotlinJsonAdapterFactory())
+            .build()
+
+        return Retrofit.Builder()
+            .baseUrl(credentials.normalizedBaseUrl)
+            .client(client)
+            .addConverterFactory(MoshiConverterFactory.create(moshi))
+            .build()
+            .create(SupabaseApiService::class.java)
+    }
+}
+
+object SupabaseRecordMapper {
+
+    fun mapStoreRow(row: Map<String, Any?>, preferArabic: Boolean = false): CatalogItem? {
+        val rawId = firstString(row, "id", "uuid") ?: return null
+        val nameEn = firstString(row, "name_en", "name", "title").orEmpty()
+        val nameAr = firstString(row, "name_ar", "title_ar").orEmpty()
+        if (nameEn.isBlank() && nameAr.isBlank()) return null
+
+        val rawType = firstString(row, "type").orEmpty().lowercase()
+        val mappedType = when (rawType) {
+            "restaurant" -> CatalogType.RESTAURANT
+            "store", "shop", "retail" -> CatalogType.STORE
+            "meal", "food" -> CatalogType.MEAL
+            else -> CatalogType.SERVICE
+        }
+
+        val status = firstString(row, "status").orEmpty().lowercase()
+        val isActive = if (status.isNotEmpty()) {
+            status == "active" || status == "open" || status == "available"
+        } else {
+            firstBoolean(row, "is_available", "available", "is_active") ?: true
+        }
+
+        val areaEn = firstString(row, "area_en", "location", "city", "area").orEmpty()
+        val areaAr = firstString(row, "area_ar").orEmpty()
+        val area = if (preferArabic && areaAr.isNotBlank()) areaAr else areaEn.ifBlank { areaAr }
+
+        val country = firstString(row, "country_code").orEmpty().uppercase()
+        val currency = firstString(row, "currency", "currency_code").orEmpty().ifBlank {
+            when (country) {
+                "KW" -> "KWD"
+                "AE" -> "AED"
+                "SA" -> "SAR"
+                else -> "KWD"
+            }
+        }
+
+        val eta = firstDouble(row, "avg_eta_mins")?.toInt()
+        val deliveryFee = firstDouble(row, "delivery_fee", "price")
+        val minOrder = firstDouble(row, "min_order_amount")
+        val fulfillment = firstString(row, "fulfillment_mode")
+            ?.replace("_", " ")
+            .orEmpty()
+
+        val descriptionParts = buildList {
+            if (eta != null) add("ETA ~${eta}m")
+            if (minOrder != null) add("Min $minOrder $currency")
+            if (fulfillment.isNotBlank()) add(fulfillment)
+        }
+
+        return CatalogItem(
+            id = "store:$rawId",
+            type = mappedType,
+            name = nameEn.ifBlank { nameAr },
+            nameAr = nameAr,
+            category = firstString(row, "category", "pos_provider", "type").orEmpty(),
+            description = firstString(row, "description", "description_ar")
+                ?: descriptionParts.joinToString(" · "),
+            price = deliveryFee,
+            currency = currency,
+            rating = firstDouble(row, "rating", "stars"),
+            imageUrl = firstString(row, "cover_url", "logo_url", "image_url", "image"),
+            location = area,
+            parentName = "",
+            storeId = rawId,
+            isAvailable = isActive,
+            updatedAt = System.currentTimeMillis(),
+        )
+    }
+
+    fun mapItemRow(
+        row: Map<String, Any?>,
+        storeNameById: Map<String, String> = emptyMap(),
+        categoryNameById: Map<String, String> = emptyMap(),
+    ): CatalogItem? {
+        val rawId = firstString(row, "id", "uuid") ?: return null
+        val nameEn = firstString(row, "name_en", "name", "title").orEmpty()
+        val nameAr = firstString(row, "name_ar", "title_ar").orEmpty()
+        if (nameEn.isBlank() && nameAr.isBlank()) return null
+
+        val rawType = firstString(row, "type", "item_type", "offering_kind").orEmpty().lowercase()
+        val mappedType = when (rawType) {
+            "service" -> CatalogType.SERVICE
+            "restaurant" -> CatalogType.RESTAURANT
+            "store" -> CatalogType.STORE
+            else -> CatalogType.MEAL
+        }
+
+        val storeId = firstString(row, "store_id").orEmpty()
+        val categoryId = firstString(row, "category_id")
+        val status = firstString(row, "status").orEmpty().lowercase()
+        val inStock = firstBoolean(row, "in_stock", "is_available", "available", "is_active")
+        val isAvailable = when {
+            inStock != null -> inStock
+            status.isNotEmpty() -> status == "active" || status == "available"
+            else -> true
+        }
+
+        val price = firstDouble(row, "price", "cost", "amount")
+        val discounted = firstDouble(row, "discounted_price", "promo_price")
+            ?.takeIf { price == null || it < price }
+
+        return CatalogItem(
+            id = "item:$rawId",
+            type = mappedType,
+            name = nameEn.ifBlank { nameAr },
+            nameAr = nameAr,
+            category = categoryId?.let { categoryNameById[it] }
+                ?: firstString(row, "category", "category_name", "tag").orEmpty(),
+            description = firstString(row, "description_ar", "description_en", "description", "desc", "details").orEmpty(),
+            price = price,
+            discountedPrice = discounted,
+            currency = firstString(row, "currency", "currency_code").orEmpty().ifBlank { "KWD" },
+            rating = firstDouble(row, "rating", "stars"),
+            imageUrl = firstString(row, "image_url", "image", "photo_url"),
+            location = firstString(row, "area_en", "area_ar", "location").orEmpty(),
+            parentName = storeNameById[storeId]
+                ?: firstString(row, "store_name", "restaurant_name").orEmpty(),
+            storeId = storeId,
+            externalSku = firstString(row, "external_sku", "sku").orEmpty(),
+            calories = firstDouble(row, "calories")?.toInt(),
+            stockLabel = firstString(row, "stock_label").orEmpty(),
+            isAvailable = isAvailable,
+            updatedAt = System.currentTimeMillis(),
+        )
+    }
+
+    private fun firstString(row: Map<String, Any?>, vararg keys: String): String? {
+        for (key in keys) {
+            val value = row[key]?.toString()?.trim()
+            if (!value.isNullOrEmpty() && value != "null") return value
+        }
+        return null
+    }
+
+    private fun firstDouble(row: Map<String, Any?>, vararg keys: String): Double? {
+        for (key in keys) {
+            val raw = row[key] ?: continue
+            when (raw) {
+                is Number -> return raw.toDouble()
+                is String -> raw.toDoubleOrNull()?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun firstBoolean(row: Map<String, Any?>, vararg keys: String): Boolean? {
+        for (key in keys) {
+            val raw = row[key] ?: continue
+            when (raw) {
+                is Boolean -> return raw
+                is String -> {
+                    if (raw.equals("true", ignoreCase = true)) return true
+                    if (raw.equals("false", ignoreCase = true)) return false
+                }
+                is Number -> return raw.toInt() != 0
+            }
+        }
+        return null
+    }
+}

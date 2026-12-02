@@ -1,0 +1,74 @@
+<resources>
+    <string name="app_name">Mudeef</string>
+    <string name="nav_chat">Smart Chat</string>
+    <string name="nav_explore">Catalog</string>
+    <string name="status_live">LIVE SYNC</string>
+    <string name="status_syncing">SYNCING</string>
+    <string name="status_setup_needed">CONNECT DB</string>
+    <string name="status_error">OFFLINE</string>
+
+    <string name="chat_welcome_title">Welcome to Mudeef</string>
+    <string name="chat_welcome_body">How can I help you today? Ask about restaurants, stores, meals, or services live from Supabase.</string>
+    <string name="chat_input_hint">Type your order or search stores, meals…</string>
+    <string name="chat_send">Send</string>
+    <string name="chat_clear">Clear chat</string>
+    <string name="chat_thinking">Mudeef is thinking…</string>
+    <string name="chat_ai_notice">Local fallback search — configure GEMINI_API_KEY in Secrets to enable Gemini concierge replies.</string>
+
+    <string name="prompt_chip_food">🍕 Order food</string>
+    <string name="prompt_chip_coffee">☕ Cafes &amp; drinks</string>
+    <string name="prompt_chip_services">✨ Home services</string>
+    <string name="prompt_chip_stores">🛋️ Shop stores</string>
+    <string name="prompt_chip_deals">🏷️ View deals</string>
+
+    <string name="filter_all">All</string>
+    <string name="filter_restaurants">Restaurants</string>
+    <string name="filter_meals">Meals</string>
+    <string name="filter_services">Stores &amp; Services</string>
+    <string name="filter_available_only">Active</string>
+    <string name="hint_search_catalog">Search name, area, or category…</string>
+
+    <string name="badge_restaurant">RESTAURANT</string>
+    <string name="badge_store">STORE</string>
+    <string name="badge_meal">MEAL</string>
+    <string name="badge_service">SERVICE</string>
+    <string name="badge_available">ACTIVE</string>
+    <string name="badge_unavailable">INACTIVE</string>
+
+    <string name="setup_banner_title">Supabase connection required</string>
+    <string name="setup_banner_body">Add SUPABASE_URL and SUPABASE_ANON_KEY in the AI Studio Secrets panel to enable live database queries and real-time updates.</string>
+    <string name="empty_catalog_title">No items found</string>
+    <string name="empty_catalog_body">Try another search term or refresh from Supabase.</string>
+
+    <string name="sheet_sync_title">Supabase Realtime</string>
+    <string name="sheet_sync_desc">Live WebSocket and PostgREST sync connected to your stores, items, and categories tables.</string>
+    <string name="stat_restaurants">STORES</string>
+    <string name="stat_meals">ITEMS</string>
+    <string name="stat_services">CATEGORIES</string>
+    <string name="stat_last_sync">LAST SYNC</string>
+    <string name="action_refresh_now">Sync Now</string>
+    <string name="action_close">Close</string>
+    <string name="action_ask_about_item">Ask in Chat</string>
+    <string name="action_select_item">Select</string>
+    <string name="action_select_service">Select Service</string>
+
+    <string name="cart_title">Cart &amp; Orders</string>
+    <string name="cart_tab_current">Cart</string>
+    <string name="cart_tab_archive">Archive</string>
+    <string name="cart_empty">Your cart is empty. Pick any meal, product, or service from chat or catalog.</string>
+    <string name="cart_subtotal">Subtotal</string>
+    <string name="cart_clear">Clear</string>
+    <string name="cart_archive">Archive</string>
+    <string name="cart_submit_order">Confirm Order</string>
+    <string name="cart_area_hint">Area (e.g. Salmiya)</string>
+    <string name="cart_address_hint">Block, street &amp; building</string>
+    <string name="archive_empty">No archived or saved orders yet.</string>
+    <string name="archive_reorder">Restore to Cart</string>
+    <string name="archive_delete">Remove</string>
+
+    <string name="cd_sync_pill">Database synchronization status</string>
+    <string name="cd_send_message">Send message</string>
+    <string name="cd_item_image">Catalog item photo</string>
+    <string name="cd_open_cart">Open cart and order archive</string>
+    <string name="cd_switch_lang">Switch language</string>
+</resources>

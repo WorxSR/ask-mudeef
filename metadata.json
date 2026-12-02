@@ -1,0 +1,6 @@
+{
+  "name": "Mudeef",
+  "description": "Minimalist smart chat and live Supabase explorer for restaurants, meals, and services.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
