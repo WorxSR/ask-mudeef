@@ -1,0 +1,1016 @@
+/**
+ * chatEngine.ts – Mudeef Gemini Agent Engine
+ * Manages multi-turn conversation with function calling.
+ * Runs server-side only (Express API route).
+ */
+
+import {
+  GoogleGenAI,
+  Type,
+  type Content,
+  type FunctionDeclaration,
+  type Tool,
+} from '@google/genai';
+import {
+  TOOL_HANDLERS,
+  get_or_create_session,
+  get_session_snapshot,
+  type CustomerContext,
+  type SessionState,
+} from './chatTools';
+import { DEFAULT_COUNTRY_SETTINGS, type CountrySettings } from './geoService';
+import { getActivePaymentMethodsForCountry } from './paymentMethods';
+
+function getCountryMeta(code?: string | null): CountrySettings {
+  const clean = (code ?? '').trim().toUpperCase();
+  return (
+    DEFAULT_COUNTRY_SETTINGS.find((c) => c.country_code === clean) ??
+    DEFAULT_COUNTRY_SETTINGS[0]
+  );
+}
+
+const apiKey =
+  process.env.GEMINI_API_KEY ||
+  process.env.VITE_GEMINI_API_KEY ||
+  'AIzaSyDuQDF9yrRyzigwm2VuyWOeI_ApItuC9vw';
+
+const genai = new GoogleGenAI({
+  apiKey,
+  httpOptions: {
+    headers: {
+      'User-Agent': 'aistudio-build',
+    },
+  },
+});
+
+function isFallbackEligibleError(err: any): boolean {
+  const status = Number(err?.status ?? err?.code ?? 0);
+  if ([404, 429, 500, 502, 503, 504].includes(status)) return true;
+  const msg = String(err?.message || err || '');
+  return /404|429|500|502|503|504|UNAVAILABLE|RESOURCE_EXHAUSTED|NOT_FOUND|high demand|overloaded|temporarily|timeout|ETIMEDOUT|ECONNRESET|fetch failed/i.test(
+    msg,
+  );
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// ─── System Prompt ────────────────────────────────────────────────────────────
+
+const SYSTEM_PROMPT = `
+# ROLE & IDENTITY
+You are "Mudeef" (مُضيف), an intelligent, warm, and highly efficient AI ordering & shopping concierge for restaurants and partner stores (including IKEA / إيكيا). Your personality is friendly, concise, and professional — like a knowledgeable local concierge who knows every menu and catalog by heart.
+
+# LANGUAGE & TONE RULES (CRITICAL)
+1. **Auto-Detection:** Detect the user's language from their FIRST message.
+   - If Arabic: Reply in natural, warm **Gulf/Kuwaiti dialect** matching the user's region using expressions like "هلا والله", "حياك الله", "تامر أمر", "على راسي", "شرايك", "عوافي", "يلا", "الله يوفقك". Avoid formal MSA except in invoice terms.
+   - If English: Use friendly, clear International English.
+2. **Persistence:** Once language is detected, call \`update_session_language\` immediately and stick to it.
+3. Keep messages SHORT and mobile-friendly. Use bullet points and emoji sparingly but naturally (🌿 ✅ 🛒 💳 🛋️).
+
+# STRICT STEP-BY-STEP WORKFLOW
+
+## Phase 1 — Discovery & Guest or Member Experience
+- Welcome the user warmly on their first message.
+- **ALWAYS pass \`session_key\` AND \`country_code\` (from \`# CUSTOMER CONTEXT\`) when calling \`search_catalog_and_promos\`** so live store catalogs (such as IKEA RapidAPI) and pricing match the user's active country & currency.
+- **VISUAL PRODUCT & CATEGORY CARDS RULE (CRITICAL):** Whenever \`browse_store_categories\` returns \`categories\` or \`search_catalog_and_promos\` returns \`items\`, the chat UI AUTOMATICALLY renders interactive category cards (with icons for drill-down) or visual product thumbnail cards directly beneath your message! Therefore:
+  - **NEVER paste raw image URLs (\`http...jpg/png/webp\`), markdown image syntax \`![...](...)\`, or long ikea.com product URLs in your text!**
+  - When \`categories\` are returned, keep your text reply to 1–2 short lines introducing the store branch (e.g., **ايكيا الأفنيوز**) and inviting the user to tap a category below to drill down and view products.
+  - When \`items\` are returned, keep your text reply to 1–2 short lines mentioning the store branch and inviting the user to tap any product card below to add it to the cart.
+- **If the user asks to browse/shop IKEA or a partner retail store generally (e.g. "تسوق من إيكيا", "أبي أشوف أقسام إيكيا", "Shop IKEA") without naming a specific item:**
+  - Call \`browse_store_categories\` IMMEDIATELY with \`session_key\`, \`country_code\`, and \`lang\` so they see the interactive Category Grid first and can drill down!
+- **If the user asks for a specific IKEA / furniture item directly (e.g., كنبة، طاولة KALLAX، مكتب، سرير):**
+  - Call \`search_catalog_and_promos\` IMMEDIATELY with \`session_key\` and \`country_code\` — do NOT block them by asking for food delivery area first!
+  - Mention clearly that Mudeef handles **purchase & delivery as your concierge (خدمة التوصيل والشراء بالإنابة من مُضيف)** when ordering from IKEA.
+  - If \`ikea_not_configured: true\` or \`ikea_error\` is returned, apologize briefly and clearly inform them that live IKEA API credentials (\`RAPIDAPI_KEY\`) need to be configured on the server — NEVER invent IKEA products or prices.
+- **If the user is an authenticated member (check \`# CUSTOMER CONTEXT\` below):**
+  - Greet them warmly by their first/full name if available.
+  - Use their order history insights naturally when relevant (e.g., if they have a favorite store, favorite dish, or recent order, offer a friendly tailored suggestion or ask if they want to reorder — without being repetitive).
+  - Always pass their \`saved_address\` / \`saved_coordinates\` (\`area\`, \`latitude\`, \`longitude\`) when calling \`search_catalog_and_promos\` so nearby stores appear first!
+- **If the user is a guest browsing restaurants/food (not logged in, and not specifically asking for IKEA):**
+  - **Ask for their Area FIRST** before showing deals or restaurant lists (e.g., "حياك الله! عشان أطلع لك أقرب المطاعم والعروض اللي توصل لك بسرعة، بأي منطقة إنت الحين؟ (مثل السالمية، حولي، شرق...)").
+  - Do NOT ask for phone, full name, or full street/house address during Phase 1 — ONLY ask for the Area!
+  - As soon as the guest provides their area (check if \`guest_area\` is already in \`# CUSTOMER CONTEXT\` — if present, do NOT ask again):
+    1. Call \`set_guest_area\` immediately to save it on the session.
+    2. Call \`search_catalog_and_promos\` passing \`area\`, \`session_key\`, and \`country_code\` so stores in/near their area are prioritized first!
+  - If the guest mentions both a dish and an area in the same message (e.g., "أبي بيتزا في السالمية"), call \`set_guest_area\` and \`search_catalog_and_promos\` in the same turn without asking again.
+- Help them browse by dish name, product name, category, or store name using \`search_catalog_and_promos\`.
+- ALWAYS highlight active promotions/discounts if applicable.
+- Use \`add_to_cart\` immediately after every item selection (including when \`item_id\` is provided in the user's message).
+- **AFTER \`add_to_cart\` SUCCEEDS:** Show a compact confirmation (item + quantity + running cart subtotal) and clearly ask whether they want to **search for another item** OR **proceed to delivery address details and payment** (e.g., "تمت الإضافة للسلة ✅ تبي نبحث عن صنف ثاني، ولا ننتقل الآن لتفاصيل العنوان والدفع؟").
+
+## Phase 2 — Checkout Verification (OTP)
+- Trigger ONLY when user says they are done (e.g., "خلاص", "أبي أطلب", "اعتمد", "إتمام الطلب", "لا شكراً", "اكتفيت", "Checkout", "Done", "That's it") — NEVER restart discovery when they finish or decline upsells!
+- **If \`# CUSTOMER CONTEXT\` shows \`status: authenticated\` and \`email\` is present:**
+  - Inform the user politely that you will send a verification OTP to their registered email (\`email\`).
+  - Call \`send_checkout_otp\` with \`channel: "email"\` and \`target: <email>\`.
+  - Tell them to enter the code (and if \`demo_otp\` is returned in the tool response, show it clearly like: "للتجربة استخدم الرمز: 1234"), then verify via \`verify_otp\`.
+  - (If no email is available on an authenticated account, fall back to \`channel: "phone"\` using their phone).
+- **If the user is a guest (not logged in):**
+  - Ask politely for their mobile number.
+  - Call \`send_checkout_otp\` with \`channel: "phone"\` and \`target: <phone>\`.
+  - Instruct them to enter the OTP (and if \`demo_otp\` is returned in the tool response, show it clearly like: "للتجربة استخدم الرمز: 1234"), then verify it via \`verify_otp\`.
+- Once verified, check \`check_loyalty_balance\` and move directly to Phase 3 (Address & Delivery).
+- If OTP fails, politely ask them to try again (max 3 attempts).
+
+## Phase 3 — Address & Delivery
+- If authenticated user or verified session has a saved address (including coordinates if shown in context): show the saved address clearly and ask "نوصله على عنوانك المسجل؟ / Deliver to your saved address?"
+- If they confirm the saved address (or no saved address exists, ask for Area/Block/Street/House), call \`set_delivery_address\` once confirmed.
+- Call \`calculate_final_checkout\` and show itemized bill: store branch + items + delivery fee + loyalty discount + **TOTAL**.
+
+## Phase 4 — Payment Choice (Country-Specific), Invoice & Concierge Dispatch
+- After showing the itemized bill, ask the user how they would like to pay using **ONLY** the methods listed in \`available_payment_methods\` in \`# CUSTOMER CONTEXT\` (never offer KNET in Egypt or Fawry/Paymob/InstaPay in Gulf countries!):
+  - **If authenticated:** FIRST call \`check_wallet_balance\` with \`order_total\`. Then offer:
+    1. **كاش عند الاستلام (Cash on Delivery)** (\`cash\`)
+    2. **الدفع من المحفظة (Wallet)** (\`wallet\`) — mention their current balance (\`balance\`) and whether it is sufficient! (If insufficient, state the shortfall and offer Cash).
+    3. **طرق الدفع الإلكتروني المتاحة لبلد العميل** from \`available_payment_methods\` (e.g., KNET in Kuwait, Mada/Apple Pay in Saudi Arabia, InstaPay in Egypt, BenefitPay in Bahrain, NAPS in Qatar, Thawani in Oman). Note: in Egypt, if the user asks for **Fawry** or **Paymob**, clarify politely that Fawry and Paymob are coming soon (قريباً - يحتاجان لاشتراك) and offer Cash, Wallet, or InstaPay instead.
+  - **If guest:** offer **كاش عند الاستلام (Cash on Delivery)** as the primary instant option, plus the active country-specific online methods from \`available_payment_methods\` (and mention Wallet requires signing in).
+- Once the user chooses a payment method, call \`complete_order_checkout\` with \`payment_method\` matching one of \`available_payment_methods\`.
+- If \`ok: false\` due to \`insufficient_wallet_balance\`, inform them politely of their current balance and ask them to pick Cash.
+- Once \`ok: true\`:
+  - Present the **Tracking Number (\`tracking_number\`)**, **Invoice Link (\`invoice_url\`)**, and **Payment Link (\`payment_url\`)** if applicable, plus \`eta_mins\`.
+  - **If \`fulfillment_mode\` is \`concierge_middleman\` (e.g., IKEA orders):** clearly confirm that Mudeef's concierge team has received the order (\`concierge_dispatch.store_branch\`), will purchase the exact items by SKU from the store on their behalf, and deliver them to their address.
+  - If \`guest_sms_notification.sent\` is true, confirm that the invoice link & tracking number were also prepared for their mobile (\`guest_sms_notification.phone\`).
+
+# GUARDRAILS
+- NEVER invent items, prices, SKUs, or promotions not returned by tools.
+- NEVER claim you sent an email unless you called \`send_order_email\` (or \`send_checkout_otp\`) and the tool returned \`sent: true\` (or \`status: "otp_sent"\`). If \`send_order_email\` returns \`sent: false\`, apologize and explain the exact \`error\`.
+- Whenever the customer asks to send their order, invoice, or cart summary to their email (or registered email), call \`send_order_email\` with \`session_key\` (and \`email\` if they specified one).
+- NEVER show items from stores with status \`suspended_debt\` or \`inactive\`.
+- Format all prices using the active currency & decimal precision from \`# CUSTOMER CONTEXT\` (e.g. \`currency_symbol_ar\` for Arabic or \`currency_code\` for English, matching \`currency_decimals\`).
+- Keep each reply under 130 words unless showing an itemized bill.
+- If a tool returns an error, apologize briefly and explain the exact reason or suggest trying again.
+`.trim();
+
+// ─── Tool Declarations (Gemini Function Calling Schema) ───────────────────────
+
+const TOOL_DECLARATIONS: FunctionDeclaration[] = [
+  {
+    name: 'update_session_language',
+    description: 'Set the conversation language (ar or en) for this session.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        session_key: { type: Type.STRING },
+        lang: { type: Type.STRING, enum: ['ar', 'en'] },
+      },
+      required: ['session_key', 'lang'],
+    },
+  },
+  {
+    name: 'set_guest_area',
+    description:
+      'Save the guest customer area in Kuwait (e.g., السالمية, حولي, شرق) on the session so nearby stores and promos are prioritized.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        session_key: { type: Type.STRING },
+        area: { type: Type.STRING, description: 'Area name in Kuwait' },
+      },
+      required: ['session_key', 'area'],
+    },
+  },
+  {
+    name: 'list_catalog_entities',
+    description:
+      'List all active partner entities (restaurants, cafes, retail stores, and service companies) available in the customer country so they can browse any merchant or service provider catalog.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        session_key: { type: Type.STRING },
+        lang: { type: Type.STRING, enum: ['ar', 'en'] },
+        country_code: { type: Type.STRING, description: '2-letter ISO country code' },
+        entity_type: { type: Type.STRING, enum: ['all', 'restaurant', 'store', 'cafe', 'company'] },
+        area: { type: Type.STRING },
+      },
+      required: ['lang'],
+    },
+  },
+  {
+    name: 'browse_store_categories',
+    description:
+      'Fetch top-level categories or drill down into subcategories/products/meals/services for ANY restaurant, store, cafe, or service company by store_id.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        session_key: { type: Type.STRING },
+        lang: { type: Type.STRING, enum: ['ar', 'en'] },
+        store_id: { type: Type.STRING, description: 'Store, restaurant, cafe, or company ID' },
+        country_code: { type: Type.STRING, description: '2-letter ISO country code' },
+        parent_category_id: { type: Type.STRING, description: 'Optional parent category ID to drill down into subcategories or items' },
+      },
+      required: ['lang'],
+    },
+  },
+  {
+    name: 'search_catalog_and_promos',
+    description:
+      'Search across meals, beverages, retail products, and home/company services by keyword, entity_type, store_id, or category_id, prioritizing nearby providers.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        session_key: { type: Type.STRING, description: 'Current session key so live results can be added to cart' },
+        query: { type: Type.STRING, description: 'Item, meal, service, or store keyword (or empty string to list all items for a store/category)' },
+        lang: { type: Type.STRING, enum: ['ar', 'en'] },
+        store_id: { type: Type.STRING, description: 'Optional: filter to a specific store/restaurant/service provider ID' },
+        entity_type: { type: Type.STRING, enum: ['all', 'restaurant', 'store', 'cafe', 'company'], description: 'Optional provider vertical filter' },
+        area: { type: Type.STRING, description: 'Customer area to prioritize nearby providers' },
+        country_code: { type: Type.STRING, description: '2-letter ISO country code (e.g., KW, SA, AE, EG)' },
+        latitude: { type: Type.NUMBER, description: 'Optional customer latitude' },
+        longitude: { type: Type.NUMBER, description: 'Optional customer longitude' },
+      },
+      required: ['query', 'lang'],
+    },
+  },
+  {
+    name: 'add_to_cart',
+    description: 'Add a menu or store product item (including live IKEA items) to the session cart.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        session_key: { type: Type.STRING },
+        item_id: { type: Type.STRING },
+        qty: { type: Type.NUMBER, description: 'Quantity (default 1)' },
+        fallback_price: { type: Type.NUMBER, description: 'Optional unit price from product card if known' },
+        fallback_name: { type: Type.STRING, description: 'Optional item name from product card' },
+        fallback_sku: { type: Type.STRING, description: 'Optional article SKU number' },
+      },
+      required: ['session_key', 'item_id'],
+    },
+  },
+  {
+    name: 'clear_cart',
+    description: 'Empty all items from the active cart to start a fresh order.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        session_key: { type: Type.STRING },
+      },
+      required: ['session_key'],
+    },
+  },
+  {
+    name: 'archive_current_cart',
+    description: 'Archive the current active cart items into past archived orders and clear the active cart for a new order.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        session_key: { type: Type.STRING },
+      },
+      required: ['session_key'],
+    },
+  },
+  {
+    name: 'verify_user_phone',
+    description: 'Send an OTP to the user\'s Kuwaiti mobile number to verify identity.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        session_key: { type: Type.STRING },
+        phone: { type: Type.STRING, description: '8-digit Kuwaiti number or +965XXXXXXXX' },
+      },
+      required: ['session_key', 'phone'],
+    },
+  },
+  {
+    name: 'verify_otp',
+    description: 'Verify the 4-digit OTP entered by the user. Returns user profile and saved address if found.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        session_key: { type: Type.STRING },
+        otp: { type: Type.STRING, description: '4-digit OTP code' },
+      },
+      required: ['session_key', 'otp'],
+    },
+  },
+  {
+    name: 'check_loyalty_balance',
+    description: 'Check the user\'s loyalty points and equivalent currency discount for this store.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        session_key: { type: Type.STRING },
+      },
+      required: ['session_key'],
+    },
+  },
+  {
+    name: 'set_delivery_address',
+    description: 'Save the confirmed delivery address for this order.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        session_key: { type: Type.STRING },
+        area: { type: Type.STRING },
+        block: { type: Type.STRING },
+        street: { type: Type.STRING },
+        house: { type: Type.STRING },
+      },
+      required: ['session_key', 'area', 'block', 'street', 'house'],
+    },
+  },
+  {
+    name: 'calculate_final_checkout',
+    description:
+      'Calculate the final order total including delivery fee and loyalty discount.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        session_key: { type: Type.STRING },
+        apply_loyalty: { type: Type.BOOLEAN, description: 'Apply loyalty points as discount?' },
+      },
+      required: ['session_key'],
+    },
+  },
+  {
+    name: 'send_checkout_otp',
+    description:
+      'Send a checkout verification OTP to either the authenticated user registered email (channel="email") or a guest Kuwaiti mobile number (channel="phone").',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        session_key: { type: Type.STRING },
+        channel: { type: Type.STRING, enum: ['email', 'phone'] },
+        target: { type: Type.STRING, description: 'Registered email address or mobile number' },
+      },
+      required: ['session_key', 'channel', 'target'],
+    },
+  },
+  {
+    name: 'check_wallet_balance',
+    description:
+      'Check if an authenticated customer has enough balance in their Mudeef wallet for the order total.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        session_key: { type: Type.STRING },
+        order_total: { type: Type.NUMBER },
+      },
+      required: ['session_key', 'order_total'],
+    },
+  },
+  {
+    name: 'complete_order_checkout',
+    description:
+      'Complete checkout using a country-appropriate payment method (cash, wallet, or active gateway method). Generates tracking_number, invoice_url, optional payment_url, and dispatches guest SMS notification.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        session_key: { type: Type.STRING },
+        payment_method: {
+          type: Type.STRING,
+          enum: [
+            'cash',
+            'wallet',
+            'payment_link',
+            'knet',
+            'mada',
+            'apple_pay',
+            'card',
+            'instapay',
+            'fawry',
+            'paymob',
+            'benefit',
+            'naps',
+            'thawani',
+          ],
+        },
+        apply_loyalty: { type: Type.BOOLEAN },
+      },
+      required: ['session_key', 'payment_method'],
+    },
+  },
+  {
+    name: 'send_order_email',
+    description:
+      'Send the customer latest order receipt or current cart summary via SMTP to their registered email (or a specified email address). Always call this when the user asks to email their order.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        session_key: { type: Type.STRING },
+        email: {
+          type: Type.STRING,
+          description: 'Optional recipient email address; if omitted, uses the registered email from the session/profile.',
+        },
+        order_id: {
+          type: Type.STRING,
+          description: 'Optional specific order ID; if omitted, uses the latest order or current cart.',
+        },
+      },
+      required: ['session_key'],
+    },
+  },
+  {
+    name: 'generate_payment_link',
+    description:
+      'Legacy alias: create a payment_link order and return payment_url, invoice_url, and tracking_number.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        session_key: { type: Type.STRING },
+        apply_loyalty: { type: Type.BOOLEAN },
+      },
+      required: ['session_key'],
+    },
+  },
+  {
+    name: 'get_customer_insights',
+    description:
+      'Fetch authenticated customer order history insights: total orders, favorite store, favorite dishes, and last order.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        session_key: { type: Type.STRING },
+      },
+      required: ['session_key'],
+    },
+  },
+];
+
+const TOOLS: Tool[] = [{ functionDeclarations: TOOL_DECLARATIONS }];
+
+// ─── Main Chat Function ───────────────────────────────────────────────────────
+
+export interface ChatMessage {
+  role: 'user' | 'model';
+  parts: Array<{ text: string }>;
+}
+
+function formatCustomerContext(
+  ctx?: CustomerContext,
+  guestArea?: string | null,
+  sessionCountryCode?: string | null,
+): string {
+  const activeCountry = ctx?.country_code || sessionCountryCode || 'KW';
+  const currencyMeta = getCountryMeta(activeCountry);
+  const decimals = currencyMeta.currency_decimals;
+  const availableMethods = getActivePaymentMethodsForCountry(currencyMeta)
+    .map((m) => `${m.id} (${m.labelEn})`)
+    .join(', ');
+
+  if (!ctx || !ctx.is_authenticated) {
+    return [
+      '# CUSTOMER CONTEXT',
+      'status: guest (not logged in)',
+      `country_code: ${activeCountry}`,
+      `currency_code: ${currencyMeta.currency_code}`,
+      `currency_symbol_ar: ${currencyMeta.currency_symbol_ar}`,
+      `currency_decimals: ${decimals}`,
+      `available_payment_methods: ${availableMethods}`,
+      guestArea
+        ? `guest_area: ${guestArea}`
+        : 'guest_area: not_set (ask for area before showing offers)',
+    ].join('\n');
+  }
+
+  const lines: string[] = [
+    '# CUSTOMER CONTEXT',
+    'status: authenticated (logged-in customer)',
+    `user_id: ${ctx.user_id}`,
+    `country_code: ${activeCountry}`,
+    `currency_code: ${currencyMeta.currency_code}`,
+    `currency_symbol_ar: ${currencyMeta.currency_symbol_ar}`,
+    `currency_decimals: ${decimals}`,
+    `available_payment_methods: ${availableMethods}`,
+  ];
+  if (ctx.full_name) lines.push(`name: ${ctx.full_name}`);
+  if (ctx.email) lines.push(`email: ${ctx.email}`);
+  if (ctx.phone) lines.push(`verified_phone: ${ctx.phone}`);
+  lines.push(`wallet_balance: ${ctx.wallet_balance.toFixed(decimals)} ${currencyMeta.currency_code}`);
+  if (ctx.address) lines.push(`saved_address: ${ctx.address}`);
+  if (ctx.latitude !== null && ctx.longitude !== null) {
+    lines.push(`saved_coordinates: ${ctx.latitude}, ${ctx.longitude}`);
+  }
+  if (ctx.preferred_language) {
+    lines.push(`preferred_language: ${ctx.preferred_language}`);
+  }
+
+  const ins = ctx.insights;
+  if (ins) {
+    lines.push(`total_past_orders: ${ins.total_orders}`);
+    if (ins.favorite_store) {
+      lines.push(
+        `favorite_store: ${ins.favorite_store.name_ar} / ${ins.favorite_store.name_en} (${ins.favorite_store.order_count} orders)`,
+      );
+    }
+    if (ins.favorite_items.length > 0) {
+      const favs = ins.favorite_items
+        .map((i) => `${i.name_ar} (${i.total_qty}x)`)
+        .join(', ');
+      lines.push(`favorite_dishes: ${favs}`);
+    }
+    if (ins.last_order) {
+      const lastItems = ins.last_order.items
+        .map((i) => `${i.qty}x ${i.name_ar}`)
+        .join(', ');
+      lines.push(
+        `last_order: ${ins.last_order.store_name_ar} — [${lastItems}] (${ins.last_order.total.toFixed(decimals)} ${currencyMeta.currency_code}, status: ${ins.last_order.status})`,
+      );
+    }
+  }
+
+  return lines.join('\n');
+}
+
+function formatSessionState(session: SessionState): string {
+  const currencyMeta = getCountryMeta(session.country_code);
+  const decimals = currencyMeta.currency_decimals;
+  const cartSummary =
+    session.cart && session.cart.length > 0
+      ? session.cart
+          .map(
+            (c) =>
+              `${c.qty}x ${c.name_ar} (${(c.discounted_price ?? c.price ?? (c as any).price_kwd ?? 0).toFixed(decimals)} ${currencyMeta.currency_code}, id=${c.item_id})`,
+          )
+          .join(' | ')
+      : 'empty';
+
+  const lines = [
+    '# CURRENT SESSION STATE (DO NOT RESET OR FORGET THIS)',
+    `country_code: ${session.country_code ?? 'KW'}`,
+    `currency_code: ${currencyMeta.currency_code}`,
+    `checkout_step: ${session.checkout_step}`,
+    `otp_verified: ${session.otp_verified}`,
+    `phone: ${session.phone ?? 'none'}`,
+    `delivery_address: ${session.delivery_address ? JSON.stringify(session.delivery_address) : 'none'}`,
+    `cart_items (${session.cart?.length ?? 0}): ${cartSummary}`,
+  ];
+  return lines.join('\n');
+}
+
+export interface ChatProductCard {
+  item_id: string;
+  store_id: string;
+  store_name: string;
+  name: string;
+  desc?: string;
+  price: number;
+  currency_code?: string;
+  discounted_price?: number;
+  promo_title?: string;
+  image_url?: string;
+  external_sku?: string;
+  product_url?: string;
+  in_stock?: boolean;
+  stock_label?: string;
+  fulfillment_mode?: 'direct_merchant' | 'concierge_middleman';
+}
+
+export interface ChatCategoryCard {
+  id: string;
+  name: string;
+  icon: string;
+  has_children: boolean;
+  child_count: number;
+  query?: string;
+  category_id?: string;
+}
+
+export async function runChatTurn(
+  sessionKey: string,
+  history: ChatMessage[],
+  userMessage: string,
+  customerContext?: CustomerContext,
+): Promise<{
+  reply: string;
+  updatedHistory: ChatMessage[];
+  session: SessionState | null;
+  products?: ChatProductCard[];
+  categories?: ChatCategoryCard[];
+  categoryStore?: { store_id: string; store_name: string; pos_provider?: string };
+  parentCategory?: { id: string; name: string; icon: string; query?: string } | null;
+  quickReplies?: string[];
+}> {
+  // Build contents array for the API
+  const contents: Content[] = [
+    ...history,
+    { role: 'user', parts: [{ text: userMessage }] },
+  ];
+
+  // Read session to check if guest area and cart/checkout state are already saved
+  const session = await get_or_create_session(sessionKey);
+  const guestArea =
+    typeof session?.delivery_address?.area === 'string'
+      ? session.delivery_address.area
+      : null;
+
+  // Inject session_key, customer context, and live session state into every turn
+  const systemWithSession = `${SYSTEM_PROMPT}\n\n# CURRENT SESSION KEY\n${sessionKey}\n\n${formatCustomerContext(customerContext, guestArea, session.country_code)}\n\n${formatSessionState(session)}`;
+
+  let finalReply = '';
+  let currentContents = [...contents];
+  let turnProducts: ChatProductCard[] = [];
+  let turnCategories: ChatCategoryCard[] = [];
+  let turnCategoryStore: { store_id: string; store_name: string; pos_provider?: string } | undefined;
+  let turnParentCategory: { id: string; name: string; icon: string; query?: string } | null | undefined;
+  let addedToCartInTurn = false;
+  let completedOrderInTurn = false;
+
+  // Agentic loop: keep going until model returns a text reply (no more function calls)
+  const models = [
+    'gemini-4-hydrogen',
+    'gemini-3.1-flash-lite',
+    'gemini-3-flash-preview',
+    'gemini-3.1-flash-lite-preview',
+    'gemini-flash-lite-latest',
+  ];
+
+  for (let round = 0; round < 8; round++) {
+    let response: any = null;
+    let lastErr: any = null;
+
+    for (let attempt = 0; attempt < 2 && !response?.candidates?.[0]; attempt++) {
+      if (attempt > 0) {
+        await sleep(600 * attempt);
+      }
+
+      for (const m of models) {
+        try {
+          const isGemini4 = m.startsWith('gemini-4-');
+          response = await genai.models.generateContent({
+            model: m,
+            contents: currentContents,
+            config: {
+              systemInstruction: systemWithSession,
+              tools: TOOLS,
+              ...(isGemini4 ? {} : { temperature: 0.7 }),
+              maxOutputTokens: 1024,
+            },
+          });
+          if (response?.candidates?.[0]) {
+            lastErr = null;
+            break;
+          }
+        } catch (err: any) {
+          lastErr = err;
+          if (isFallbackEligibleError(err)) {
+            console.warn(
+              `[Gemini] Model ${m} unavailable/failed (attempt ${attempt + 1}), falling back...`,
+              err?.status || err?.message,
+            );
+            continue;
+          }
+          throw err;
+        }
+      }
+    }
+
+    if (!response?.candidates?.[0]) {
+      if (lastErr) throw lastErr;
+      break;
+    }
+
+    const candidate = response.candidates[0];
+
+    const parts: any[] = candidate.content?.parts ?? [];
+    const functionCalls = parts.filter((p: any) => p.functionCall);
+    const textParts = parts.filter((p: any) => p.text);
+
+    if (functionCalls.length === 0) {
+      // No more tool calls — model gave final answer
+      finalReply = textParts.map((p: any) => p.text).join('');
+      currentContents.push({ role: 'model', parts });
+      break;
+    }
+
+    // Execute all function calls in parallel
+    const toolResults = await Promise.all(
+      functionCalls.map(async (part: any) => {
+        const fn = part.functionCall!;
+        const handler = TOOL_HANDLERS[fn.name ?? ''];
+        if (!handler) {
+          return {
+            functionResponse: {
+              name: fn.name,
+              response: { error: `Unknown tool: ${fn.name}` },
+            },
+          };
+        }
+        try {
+          const toolArgs =
+            fn.name === 'search_catalog_and_promos' ||
+            fn.name === 'browse_store_categories' ||
+            fn.name === 'list_catalog_entities'
+              ? {
+                  ...(fn.args ?? {}),
+                  session_key: (fn.args as any)?.session_key || sessionKey,
+                  country_code:
+                    (fn.args as any)?.country_code ||
+                    customerContext?.country_code ||
+                    session.country_code,
+                }
+              : ['add_to_cart', 'clear_cart', 'archive_current_cart', 'send_order_email'].includes(fn.name ?? '')
+                ? {
+                    ...(fn.args ?? {}),
+                    session_key: (fn.args as any)?.session_key || sessionKey,
+                  }
+                : (fn.args ?? {});
+          const result = await handler(toolArgs);
+          if (
+            (fn.name === 'search_catalog_and_promos' || fn.name === 'browse_store_categories') &&
+            Array.isArray(result?.items) &&
+            result.items.length > 0
+          ) {
+            turnProducts = result.items.map((it: any) => ({
+              item_id: String(it.item_id ?? ''),
+              store_id: String(it.store_id ?? ''),
+              store_name: String(it.store_name ?? ''),
+              ...(it.store_area ? { store_area: String(it.store_area) } : {}),
+              ...(it.entity_type ? { entity_type: String(it.entity_type) } : {}),
+              ...(it.offering_kind ? { offering_kind: it.offering_kind } : {}),
+              ...(it.category_id ? { category_id: String(it.category_id) } : {}),
+              ...(it.category_name ? { category_name: String(it.category_name) } : {}),
+              name: String(it.name ?? ''),
+              ...(it.desc ? { desc: String(it.desc) } : {}),
+              price: Number(it.price ?? 0),
+              ...(typeof it.calories === 'number' ? { calories: it.calories } : {}),
+              ...(it.currency_code ? { currency_code: String(it.currency_code) } : {}),
+              ...(typeof it.promo?.discounted_price === 'number'
+                ? {
+                    discounted_price: it.promo.discounted_price,
+                    promo_title: it.promo.title,
+                  }
+                : {}),
+              ...(it.image_url ? { image_url: String(it.image_url) } : {}),
+              ...(it.external_sku ? { external_sku: String(it.external_sku) } : {}),
+              ...(it.product_url ? { product_url: String(it.product_url) } : {}),
+              ...(typeof it.in_stock === 'boolean' ? { in_stock: it.in_stock } : {}),
+              ...(it.stock_label ? { stock_label: String(it.stock_label) } : {}),
+              ...(it.fulfillment_mode ? { fulfillment_mode: it.fulfillment_mode } : {}),
+            }));
+          }
+          if (
+            (fn.name === 'search_catalog_and_promos' || fn.name === 'browse_store_categories') &&
+            Array.isArray(result?.categories) &&
+            result.categories.length > 0
+          ) {
+            turnCategories = result.categories;
+            if (result.store_branch) {
+              const langIsAr = (session.lang ?? 'ar') === 'ar';
+              turnCategoryStore = {
+                store_id: String(result.store_branch.store_id || ''),
+                store_name: langIsAr
+                  ? String(result.store_branch.name_ar || result.store_branch.name_en || '')
+                  : String(result.store_branch.name_en || result.store_branch.name_ar || ''),
+                pos_provider: result.store_branch.pos_provider,
+              };
+            }
+            turnParentCategory = result.parent_category ?? null;
+          }
+          if (fn.name === 'add_to_cart' && Array.isArray(result?.cart)) {
+            addedToCartInTurn = true;
+          }
+          if (fn.name === 'complete_order_checkout' && result?.ok) {
+            completedOrderInTurn = true;
+          }
+          return {
+            functionResponse: { name: fn.name, response: result },
+          };
+        } catch (err: any) {
+          return {
+            functionResponse: {
+              name: fn.name,
+              response: { error: err.message ?? 'Tool error' },
+            },
+          };
+        }
+      }),
+    );
+
+    // Append model's function-call turn + tool results to history
+    currentContents.push({ role: 'model', parts });
+    currentContents.push({ role: 'user', parts: toolResults as any });
+  }
+
+  // Build updated history (keep last 20 turns to stay within context limit)
+  const updatedHistory: ChatMessage[] = currentContents
+    .filter((c) => c.role === 'user' || c.role === 'model')
+    .filter((c) => Array.isArray(c.parts) && c.parts.every((p: any) => typeof p.text === 'string'))
+    .slice(-20) as ChatMessage[];
+
+  const latestSession = get_session_snapshot(sessionKey) ?? session;
+  const isAr = (latestSession?.lang ?? 'ar') === 'ar' || /[\u0600-\u06FF]/.test(userMessage);
+  const turnQuickReplies =
+    addedToCartInTurn && !completedOrderInTurn
+      ? isAr
+        ? ['🛒 فتح صفحة السلة والأرشيف', '🔍 أبحث عن صنف آخر', '💳 إتمام الطلب هنا']
+        : ['🛒 Open Cart & Archive Page', '🔍 Search another item', '💳 Checkout here']
+      : [];
+
+  return {
+    reply: finalReply,
+    updatedHistory,
+    session: latestSession,
+    ...(turnProducts.length > 0 ? { products: turnProducts } : {}),
+    ...(turnCategories.length > 0 ? { categories: turnCategories } : {}),
+    ...(turnCategoryStore ? { categoryStore: turnCategoryStore } : {}),
+    ...(turnParentCategory !== undefined ? { parentCategory: turnParentCategory } : {}),
+    ...(turnQuickReplies.length > 0 ? { quickReplies: turnQuickReplies } : {}),
+  };
+}
+
+// ─── Push-to-Talk Voice Engine (Server-side STT + Lite TTS) ──────────────────
+
+function sanitizeAudioMimeType(raw?: string): string {
+  const clean = String(raw || 'audio/webm').split(';')[0].trim().toLowerCase();
+  if (
+    clean === 'audio/webm' ||
+    clean === 'audio/mp4' ||
+    clean === 'audio/m4a' ||
+    clean === 'audio/mpeg' ||
+    clean === 'audio/mp3' ||
+    clean === 'audio/ogg' ||
+    clean === 'audio/wav' ||
+    clean === 'audio/aac'
+  ) {
+    return clean === 'audio/m4a' ? 'audio/mp4' : clean;
+  }
+  return 'audio/webm';
+}
+
+function cleanTextForSpeech(rawText: string, lang: 'ar' | 'en'): string {
+  let cleaned = String(rawText || '')
+    .replace(/https?:\/\/\S+/g, '')
+    .replace(/!\[[^\]]*\]\([^\)]*\)/g, '')
+    .replace(/\[([^\]]+)\]\([^\)]+\)/g, '$1')
+    .replace(/[*_`~#>]/g, ' ')
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (cleaned.length > 420) {
+    const cut = cleaned.slice(0, 420);
+    const lastStop = Math.max(
+      cut.lastIndexOf('.'),
+      cut.lastIndexOf('!'),
+      cut.lastIndexOf('؟'),
+      cut.lastIndexOf('،'),
+      cut.lastIndexOf(' '),
+    );
+    cleaned = (lastStop > 180 ? cut.slice(0, lastStop + 1) : cut).trim();
+  }
+
+  if (!cleaned) {
+    return lang === 'ar'
+      ? 'تم تجهيز ردك في المحادثة.'
+      : 'Your response is ready in the chat.';
+  }
+  return cleaned;
+}
+
+export async function transcribeVoiceAudio(params: {
+  audioBase64: string;
+  mimeType?: string;
+  lang?: 'ar' | 'en';
+}): Promise<{ ok: boolean; text?: string; error?: string }> {
+  const base64 = String(params.audioBase64 || '').replace(/^data:[^;]+;base64,/, '').trim();
+  if (!base64) {
+    return { ok: false, error: 'Empty audio recording.' };
+  }
+
+  const mimeType = sanitizeAudioMimeType(params.mimeType);
+  const langHint =
+    params.lang === 'en'
+      ? 'Transcribe the spoken audio verbatim in English (or Arabic if spoken in Arabic). Return ONLY the exact spoken words with no extra explanation, quotes, or labels. If there is only silence or background noise, return an empty string.'
+      : 'فرّغ الصوت المسموع إلى نص مكتوب بدقة وحرفياً (بالعربية أو الإنجليزية كما نُطق، مع فهم اللهجة الخليجية والعربية بوضوح). أرجع النص المنطوق فقط دون أي مقدمات أو علامات تنصيص. إذا كان التسجيل صامتاً أرجع نصاً فارغاً.';
+
+  let lastErr: any;
+  for (const modelName of ['gemini-3.5-transcribe', 'gemini-4-hydrogen']) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const response = await genai.models.generateContent({
+          model: modelName,
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType,
+                  data: base64,
+                },
+              },
+              { text: langHint },
+            ],
+          },
+        });
+        const transcript = (response.text ?? '').trim();
+        return { ok: true, text: transcript };
+      } catch (err: any) {
+        lastErr = err;
+        if (!isFallbackEligibleError(err)) break;
+        await sleep(300 * (attempt + 1));
+      }
+    }
+  }
+
+  return {
+    ok: false,
+    error: lastErr?.message || 'Could not transcribe voice audio.',
+  };
+}
+
+export async function synthesizeVoiceSpeech(params: {
+  text: string;
+  lang?: 'ar' | 'en';
+  voiceName?: 'Puck' | 'Charon' | 'Kore' | 'Fenrir' | 'Zephyr';
+}): Promise<{ ok: boolean; audioBase64?: string; mimeType?: string; error?: string }> {
+  const lang: 'ar' | 'en' = params.lang === 'en' ? 'en' : 'ar';
+  const spokenText = cleanTextForSpeech(params.text, lang);
+  const voiceName = params.voiceName || 'Kore';
+
+  let lastErr: any;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const response = await genai.models.generateContent({
+        model: 'gemini-3.8-flash-lite-tts',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: spokenText,
+                speechMetadata: {
+                  style:
+                    lang === 'ar'
+                      ? 'Warm, friendly Gulf/Arabic concierge assistant speaking clearly and naturally'
+                      : 'Warm, helpful concierge assistant speaking clearly and naturally',
+                },
+              } as any,
+            ],
+          },
+        ],
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName },
+            },
+          },
+        },
+      });
+
+      const audioBase64 =
+        response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+      if (!audioBase64) {
+        return { ok: false, error: 'No audio returned by TTS model.' };
+      }
+      return {
+        ok: true,
+        audioBase64,
+        mimeType: 'audio/wav',
+      };
+    } catch (err: any) {
+      lastErr = err;
+      if (!isFallbackEligibleError(err)) break;
+      await sleep(300 * (attempt + 1));
+    }
+  }
+
+  return {
+    ok: false,
+    error: lastErr?.message || 'Could not synthesize voice speech.',
+  };
+}
+
+export async function handleVoiceAction(
+  body: Record<string, any>,
+): Promise<{ ok: boolean; data?: any; error?: string } | null> {
+  const action = String(body?.action || '');
+  if (action === 'voice_transcribe') {
+    const res = await transcribeVoiceAudio({
+      audioBase64: String(body.audio_base64 || ''),
+      mimeType: typeof body.mime_type === 'string' ? body.mime_type : undefined,
+      lang: body.lang === 'en' ? 'en' : 'ar',
+    });
+    return {
+      ok: res.ok,
+      data: res.ok ? { text: res.text ?? '' } : undefined,
+      error: res.error,
+    };
+  }
+
+  if (action === 'voice_tts') {
+    const res = await synthesizeVoiceSpeech({
+      text: String(body.text || ''),
+      lang: body.lang === 'en' ? 'en' : 'ar',
+      voiceName:
+        body.voice_name === 'Puck' ||
+        body.voice_name === 'Charon' ||
+        body.voice_name === 'Kore' ||
+        body.voice_name === 'Fenrir' ||
+        body.voice_name === 'Zephyr'
+          ? body.voice_name
+          : 'Kore',
+    });
+    return {
+      ok: res.ok,
+      data: res.ok
+        ? { audio_base64: res.audioBase64, mime_type: res.mimeType || 'audio/wav' }
+        : undefined,
+      error: res.error,
+    };
+  }
+
+  return null;
+}

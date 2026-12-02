@@ -1,0 +1,723 @@
+/**
+ * ikeaRapidApi.ts – Server-side adapter for RapidAPI IKEA (`ikea10`)
+ * Fetches live product availability, pricing, SKUs, and product links.
+ * Never exposes RAPIDAPI_KEY to the browser.
+ */
+
+export interface CatalogCategoryNode {
+  id: string;
+  name_ar: string;
+  name_en: string;
+  icon: string;
+  query_ar?: string;
+  query_en?: string;
+  category_id?: string;
+  children?: CatalogCategoryNode[];
+}
+
+export interface IkeaLiveItem {
+  item_id: string;
+  external_sku: string;
+  name_ar: string;
+  name_en: string;
+  desc_ar: string;
+  desc_en: string;
+  price: number;
+  api_currency?: string;
+  image_url?: string;
+  product_url?: string;
+  in_stock: boolean;
+  stock_label_ar: string;
+  stock_label_en: string;
+}
+
+export interface IkeaSearchResponse {
+  ok: boolean;
+  configured: boolean;
+  items: IkeaLiveItem[];
+  error?: string;
+  endpoint_used?: string;
+}
+
+export const DEFAULT_IKEA_CATEGORIES: CatalogCategoryNode[] = [
+  {
+    id: 'living_room',
+    name_ar: 'غرف المعيشة',
+    name_en: 'Living Room',
+    icon: 'Sofa',
+    query_ar: 'كنبة',
+    query_en: 'sofa',
+    children: [
+      { id: 'sofas', name_ar: 'كنب وصوفا', name_en: 'Sofas & Sectionals', icon: 'Sofa', query_ar: 'كنبة', query_en: 'sofa' },
+      { id: 'armchairs', name_ar: 'كراسي استرخاء', name_en: 'Armchairs', icon: 'Armchair', query_ar: 'كرسي استرخاء', query_en: 'armchair' },
+      { id: 'coffee_tables', name_ar: 'طاولات قهوة', name_en: 'Coffee Tables', icon: 'Coffee', query_ar: 'طاولة قهوة', query_en: 'coffee table' },
+      { id: 'tv_units', name_ar: 'وحدات تلفزيون', name_en: 'TV & Media Units', icon: 'Tv', query_ar: 'طاولة تلفزيون', query_en: 'tv bench' },
+    ],
+  },
+  {
+    id: 'bedroom',
+    name_ar: 'غرف النوم',
+    name_en: 'Bedroom',
+    icon: 'BedDouble',
+    query_ar: 'سرير',
+    query_en: 'bed',
+    children: [
+      { id: 'beds', name_ar: 'أسرّة', name_en: 'Beds', icon: 'BedDouble', query_ar: 'سرير', query_en: 'bed' },
+      { id: 'wardrobes', name_ar: 'خزائن ودواليب', name_en: 'Wardrobes', icon: 'DoorClosed', query_ar: 'خزانة', query_en: 'wardrobe' },
+      { id: 'mattresses', name_ar: 'مراتب', name_en: 'Mattresses', icon: 'BedSingle', query_ar: 'مرتبة', query_en: 'mattress' },
+    ],
+  },
+  {
+    id: 'workspace',
+    name_ar: 'المكتب والدراسة',
+    name_en: 'Home Office',
+    icon: 'Laptop',
+    query_ar: 'مكتب',
+    query_en: 'desk',
+    children: [
+      { id: 'desks', name_ar: 'مكاتب', name_en: 'Desks', icon: 'Table2', query_ar: 'مكتب', query_en: 'desk' },
+      { id: 'office_chairs', name_ar: 'كراسي مكتب', name_en: 'Office Chairs', icon: 'Armchair', query_ar: 'كرسي مكتب', query_en: 'office chair' },
+      { id: 'bookcases', name_ar: 'مكتبات ورفوف', name_en: 'Bookcases & Shelves', icon: 'BookOpen', query_ar: 'رفوف', query_en: 'bookcase' },
+    ],
+  },
+  {
+    id: 'dining_kitchen',
+    name_ar: 'المطبخ وغرف الطعام',
+    name_en: 'Kitchen & Dining',
+    icon: 'UtensilsCrossed',
+    query_ar: 'طاولة طعام',
+    query_en: 'dining table',
+    children: [
+      { id: 'dining_tables', name_ar: 'طاولات طعام', name_en: 'Dining Tables', icon: 'Utensils', query_ar: 'طاولة طعام', query_en: 'dining table' },
+      { id: 'dining_chairs', name_ar: 'كراسي طعام', name_en: 'Dining Chairs', icon: 'Armchair', query_ar: 'كرسي طعام', query_en: 'dining chair' },
+      { id: 'kitchen_storage', name_ar: 'تنظيم المطبخ', name_en: 'Kitchen Organizers', icon: 'CookingPot', query_ar: 'مطبخ', query_en: 'kitchen storage' },
+    ],
+  },
+  {
+    id: 'lighting',
+    name_ar: 'الإضاءة',
+    name_en: 'Lighting',
+    icon: 'Lamp',
+    query_ar: 'مصباح',
+    query_en: 'lamp',
+    children: [
+      { id: 'lamps', name_ar: 'مصابيح أرضية وطاولة', name_en: 'Table & Floor Lamps', icon: 'LampFloor', query_ar: 'مصباح', query_en: 'lamp' },
+      { id: 'ceiling_lights', name_ar: 'إضاءة سقف', name_en: 'Ceiling Lights', icon: 'Lightbulb', query_ar: 'إضاءة', query_en: 'ceiling light' },
+    ],
+  },
+  {
+    id: 'storage_decor',
+    name_ar: 'التخزين والديكور',
+    name_en: 'Storage & Decor',
+    icon: 'Package',
+    query_ar: 'وحدة تخزين',
+    query_en: 'storage',
+    children: [
+      { id: 'cabinets', name_ar: 'وحدات تخزين', name_en: 'Storage Cabinets', icon: 'Archive', query_ar: 'تخزين', query_en: 'storage unit' },
+      { id: 'rugs', name_ar: 'سجاد', name_en: 'Rugs', icon: 'Layers', query_ar: 'سجادة', query_en: 'rug' },
+      { id: 'mirrors', name_ar: 'مرايا', name_en: 'Mirrors', icon: 'Sparkles', query_ar: 'مرآة', query_en: 'mirror' },
+    ],
+  },
+];
+
+function inferCategoryLucideIcon(label: string): string {
+  const l = label.toLowerCase();
+  if (/sofa|couch|كنب|صوفا|living|معيشة/.test(l)) return 'Sofa';
+  if (/armchair|chair|كرسي/.test(l)) return 'Armchair';
+  if (/bed|نوم|سرير/.test(l)) return 'BedDouble';
+  if (/mattress|مرتب/.test(l)) return 'BedSingle';
+  if (/wardrobe|closet|خزانة|دولاب/.test(l)) return 'DoorClosed';
+  if (/desk|office|workspace|مكتب|دراسة/.test(l)) return 'Laptop';
+  if (/table|طاولة/.test(l)) return 'Table2';
+  if (/book|shelf|shelves|رفوف|مكتبة/.test(l)) return 'BookOpen';
+  if (/kitchen|dining|طعام|مطبخ/.test(l)) return 'UtensilsCrossed';
+  if (/cook|pot|أواني|طبخ/.test(l)) return 'CookingPot';
+  if (/lamp|light|إضاءة|مصباح/.test(l)) return 'Lamp';
+  if (/tv|media|تلفزيون/.test(l)) return 'Tv';
+  if (/coffee|قهوة/.test(l)) return 'Coffee';
+  if (/rug|carpet|سجاد/.test(l)) return 'Layers';
+  if (/mirror|decor|مرآة|ديكور/.test(l)) return 'Sparkles';
+  if (/storage|cabinet|تخزين/.test(l)) return 'Archive';
+  return 'Package';
+}
+
+function normalizeRemoteCategories(rawList: any[], depth = 0): CatalogCategoryNode[] {
+  if (!Array.isArray(rawList) || depth > 2) return [];
+  const out: CatalogCategoryNode[] = [];
+  for (let i = 0; i < rawList.length; i++) {
+    const entry = rawList[i];
+    if (!entry || typeof entry !== 'object') continue;
+    const id = String(entry.id ?? entry.categoryId ?? entry.slug ?? `cat_${depth}_${i}`);
+    const title = String(entry.name ?? entry.title ?? entry.label ?? entry.name_en ?? entry.name_ar ?? '').trim();
+    if (!title) continue;
+    const rawChildren = Array.isArray(entry.children)
+      ? entry.children
+      : Array.isArray(entry.subcategories)
+        ? entry.subcategories
+        : Array.isArray(entry.subCategories)
+          ? entry.subCategories
+          : [];
+    const children = normalizeRemoteCategories(rawChildren, depth + 1);
+    out.push({
+      id,
+      name_ar: String(entry.name_ar || title),
+      name_en: String(entry.name_en || title),
+      icon: typeof entry.icon === 'string' && entry.icon ? entry.icon : inferCategoryLucideIcon(title),
+      query_ar: String(entry.query_ar || title),
+      query_en: String(entry.query_en || title),
+      category_id: id,
+      ...(children.length > 0 ? { children } : {}),
+    });
+  }
+  return out;
+}
+
+function resolveRapidApiTarget(params: {
+  endpointUrl?: string;
+  host?: string;
+  defaultPath: string;
+}): { host: string; baseUrl: string } {
+  const defaultHost = params.host?.trim() || process.env.RAPIDAPI_IKEA_HOST?.trim() || 'ikea10.p.rapidapi.com';
+  const rawEndpoint = params.endpointUrl?.trim();
+  if (rawEndpoint && /^https?:\/\//i.test(rawEndpoint)) {
+    try {
+      const parsed = new URL(rawEndpoint);
+      return { host: params.host?.trim() || parsed.hostname, baseUrl: parsed.toString() };
+    } catch {
+      // Fallback below
+    }
+  }
+  const cleanPath =
+    rawEndpoint && rawEndpoint !== '/search'
+      ? rawEndpoint.startsWith('/')
+        ? rawEndpoint
+        : `/${rawEndpoint}`
+      : params.defaultPath;
+  return {
+    host: defaultHost,
+    baseUrl: `https://${defaultHost}${cleanPath}`,
+  };
+}
+
+const CATEGORIES_CACHE_TTL_MS = 30 * 60 * 1000;
+const UNSUPPORTED_ENDPOINT_TTL_MS = 60 * 60 * 1000;
+const SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
+
+const categoriesCache = new Map<
+  string,
+  { expiresAt: number; source: 'live_api' | 'db_config'; categories: CatalogCategoryNode[] }
+>();
+const unsupportedEndpoints = new Map<string, number>();
+const searchCache = new Map<string, { expiresAt: number; data: IkeaSearchResponse }>();
+const inFlightSearches = new Map<string, Promise<IkeaSearchResponse>>();
+
+export async function fetchIkeaCategoriesLive(params: {
+  countryCode: string;
+  lang: 'ar' | 'en';
+  categoriesEndpoint?: string;
+  host?: string;
+  apiKeyEnv?: string;
+  fallbackCategories?: CatalogCategoryNode[];
+}): Promise<{
+  ok: boolean;
+  source: 'live_api' | 'db_config';
+  categories: CatalogCategoryNode[];
+}> {
+  const fallbackTree =
+    Array.isArray(params.fallbackCategories) && params.fallbackCategories.length > 0
+      ? params.fallbackCategories
+      : DEFAULT_IKEA_CATEGORIES;
+
+  const cacheKey = `${params.countryCode.toLowerCase()}:${params.lang}:${params.categoriesEndpoint || 'default'}`;
+  const cached = categoriesCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return { ok: true, source: cached.source, categories: cached.categories };
+  }
+
+  const apiKey =
+    (params.apiKeyEnv ? process.env[params.apiKeyEnv]?.trim() : undefined) ||
+    process.env.RAPIDAPI_KEY?.trim() ||
+    '';
+
+  if (!apiKey || !params.categoriesEndpoint) {
+    return { ok: true, source: 'db_config', categories: fallbackTree };
+  }
+
+  const { host, baseUrl } = resolveRapidApiTarget({
+    endpointUrl: params.categoriesEndpoint,
+    host: params.host,
+    defaultPath: '/api/ikea/v1/categories',
+  });
+
+  // Skip probing endpoints that already returned 404/unsupported recently
+  const unsupportedUntil = unsupportedEndpoints.get(baseUrl);
+  if (unsupportedUntil && unsupportedUntil > Date.now()) {
+    return { ok: true, source: 'db_config', categories: fallbackTree };
+  }
+
+  try {
+    const url = new URL(baseUrl);
+    url.searchParams.set('country', (params.countryCode || 'KW').trim().toLowerCase());
+    url.searchParams.set('language', params.lang === 'ar' ? 'ar' : 'en');
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2200);
+    const res = await fetch(url.toString(), {
+      method: 'GET',
+      headers: {
+        'X-RapidAPI-Key': apiKey,
+        'X-RapidAPI-Host': host,
+        Accept: 'application/json',
+      },
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+
+    if (res.ok) {
+      const json = await res.json();
+      const rawArr = Array.isArray(json)
+        ? json
+        : Array.isArray(json?.categories)
+          ? json.categories
+          : Array.isArray(json?.results)
+            ? json.results
+            : Array.isArray(json?.data)
+              ? json.data
+              : [];
+      const parsed = normalizeRemoteCategories(rawArr);
+      if (parsed.length > 0) {
+        categoriesCache.set(cacheKey, {
+          expiresAt: Date.now() + CATEGORIES_CACHE_TTL_MS,
+          source: 'live_api',
+          categories: parsed,
+        });
+        return { ok: true, source: 'live_api', categories: parsed };
+      }
+    } else {
+      unsupportedEndpoints.set(baseUrl, Date.now() + UNSUPPORTED_ENDPOINT_TTL_MS);
+    }
+  } catch {
+    unsupportedEndpoints.set(baseUrl, Date.now() + 5 * 60 * 1000);
+  }
+
+  categoriesCache.set(cacheKey, {
+    expiresAt: Date.now() + 2 * 60 * 1000,
+    source: 'db_config',
+    categories: fallbackTree,
+  });
+  return { ok: true, source: 'db_config', categories: fallbackTree };
+}
+
+function toAsciiDigits(str: string): string {
+  return str
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/٫/g, '.')
+    .replace(/٬/g, ',');
+}
+
+function parseNumericPrice(raw: unknown, depth = 0): number | null {
+  if (depth > 5 || raw === null || raw === undefined) return null;
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw > 0 ? raw : null;
+  }
+  if (typeof raw === 'string') {
+    const ascii = toAsciiDigits(raw).trim();
+    const match = ascii.match(/\d+(?:,\d{3})*(?:\.\d+)?/);
+    if (match) {
+      const num = Number(match[0].replace(/,/g, ''));
+      if (Number.isFinite(num) && num > 0) return num;
+    }
+    return null;
+  }
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    const obj = raw as Record<string, any>;
+
+    // Handle IKEA structured { wholeNumber, decimals } format
+    if (obj.wholeNumber !== undefined) {
+      const whole = toAsciiDigits(String(obj.wholeNumber)).replace(/[^\d]/g, '');
+      const dec =
+        obj.decimals !== undefined
+          ? toAsciiDigits(String(obj.decimals)).replace(/[^\d]/g, '')
+          : '';
+      if (whole) {
+        const combined = dec ? Number(`${whole}.${dec}`) : Number(whole);
+        if (Number.isFinite(combined) && combined > 0) return combined;
+      }
+    }
+
+    const priorityKeys = [
+      'numeral',
+      'priceNumeral',
+      'price_numeral',
+      'currentPrice',
+      'current_price',
+      'salesPrice',
+      'sales_price',
+      'current',
+      'value',
+      'amount',
+      'price',
+      'main',
+      'regular',
+      'regularPrice',
+      'discounted',
+      'min',
+      'formatted',
+      'display',
+      'text',
+    ];
+    for (const key of priorityKeys) {
+      if (obj[key] !== undefined) {
+        const parsed = parseNumericPrice(obj[key], depth + 1);
+        if (parsed !== null && parsed > 0) return parsed;
+      }
+    }
+
+    for (const [k, val] of Object.entries(obj)) {
+      if (/currency|code|unit|id|sku|url|image|prefix|suffix/i.test(k)) continue;
+      const parsed = parseNumericPrice(val, depth + 1);
+      if (parsed !== null && parsed > 0) return parsed;
+    }
+  }
+  return null;
+}
+
+function extractItemsArray(payload: any): any[] {
+  if (!payload) return [];
+  if (Array.isArray(payload)) return payload;
+  if (Array.isArray(payload.results)) return payload.results;
+  if (Array.isArray(payload.products)) return payload.products;
+  if (Array.isArray(payload.items)) return payload.items;
+  if (Array.isArray(payload.data?.results)) return payload.data.results;
+  if (Array.isArray(payload.data?.products)) return payload.data.products;
+  if (Array.isArray(payload.data?.items)) return payload.data.items;
+  if (Array.isArray(payload.data)) return payload.data;
+  if (Array.isArray(payload.searchResultPage?.products?.main?.items)) {
+    return payload.searchResultPage.products.main.items;
+  }
+  if (Array.isArray(payload.result?.products)) return payload.result.products;
+  if (Array.isArray(payload.result?.items)) return payload.result.items;
+  return [];
+}
+
+function normalizeIkeaKeyword(rawQuery: string, lang: 'ar' | 'en'): string {
+  const q = rawQuery.trim();
+  const lower = q.toLowerCase();
+  if (
+    !q ||
+    lower === 'ikea' ||
+    q === 'ايكيا' ||
+    q === 'إيكيا' ||
+    q.includes('تسوق من إيكيا') ||
+    q.includes('تسوق من ايكيا') ||
+    lower.includes('shop ikea')
+  ) {
+    return lang === 'ar' ? 'كنبة' : 'sofa';
+  }
+  return (
+    q
+      .replace(/إيكيا|ايكيا/gi, '')
+      .replace(/ikea/gi, '')
+      .trim() || (lang === 'ar' ? 'كنبة' : 'sofa')
+  );
+}
+
+export async function searchIkeaLive(params: {
+  query: string;
+  countryCode: string;
+  lang: 'ar' | 'en';
+  limit?: number;
+  endpointUrl?: string;
+  host?: string;
+  apiKeyEnv?: string;
+  categoryId?: string;
+  categoryProductsEndpoint?: string;
+}): Promise<IkeaSearchResponse> {
+  const apiKey =
+    (params.apiKeyEnv ? process.env[params.apiKeyEnv]?.trim() : undefined) ||
+    process.env.RAPIDAPI_KEY?.trim() ||
+    '';
+  if (!apiKey) {
+    return {
+      ok: false,
+      configured: false,
+      items: [],
+      error: 'RAPIDAPI_KEY is not configured on the server.',
+    };
+  }
+
+  const keyword = normalizeIkeaKeyword(params.query, params.lang);
+  const country = (params.countryCode || 'KW').trim().toLowerCase();
+  const language = params.lang === 'ar' ? 'ar' : 'en';
+  const maxItems = params.limit ?? 10;
+
+  const envPath = process.env.RAPIDAPI_IKEA_SEARCH_PATH?.trim();
+  const { host, baseUrl } = resolveRapidApiTarget({
+    endpointUrl: params.endpointUrl || (envPath && envPath !== '/search' ? envPath : undefined),
+    host: params.host,
+    defaultPath: '/api/ikea/v1/search',
+  });
+
+  const searchCacheKey = `${country}:${language}:${keyword.toLowerCase()}:${params.categoryId || ''}:${baseUrl}:${maxItems}`;
+  const cachedSearch = searchCache.get(searchCacheKey);
+  if (cachedSearch && cachedSearch.expiresAt > Date.now()) {
+    return cachedSearch.data;
+  }
+
+  const existingInFlight = inFlightSearches.get(searchCacheKey);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
+
+  const execSearch = async (): Promise<IkeaSearchResponse> => {
+    const url = new URL(baseUrl);
+    url.searchParams.set('country', country);
+    url.searchParams.set('language', language);
+    url.searchParams.set('query', keyword);
+    url.searchParams.set('page', '1');
+    url.searchParams.set('sort', 'relevance');
+
+    try {
+      let rawArray: any[] = [];
+      let usedEndpoint = url.toString();
+
+      // If a live numeric categoryId & categoryProductsEndpoint are passed, try that first
+      if (params.categoryId && params.categoryProductsEndpoint && /^\d+$/.test(params.categoryId)) {
+        const catPath = params.categoryProductsEndpoint.replace(
+          '{category_id}',
+          encodeURIComponent(params.categoryId),
+        );
+        const catTarget = resolveRapidApiTarget({
+          endpointUrl: catPath,
+          host,
+          defaultPath: catPath,
+        });
+        const catUnsupportedUntil = unsupportedEndpoints.get(catTarget.baseUrl);
+        if (!catUnsupportedUntil || catUnsupportedUntil <= Date.now()) {
+          const catUrl = new URL(catTarget.baseUrl);
+          catUrl.searchParams.set('country', country);
+          catUrl.searchParams.set('language', language);
+          catUrl.searchParams.set('page', '1');
+          try {
+            const cCtrl = new AbortController();
+            const cTimer = setTimeout(() => cCtrl.abort(), 3500);
+            const cRes = await fetch(catUrl.toString(), {
+              method: 'GET',
+              headers: {
+                'X-RapidAPI-Key': apiKey,
+                'X-RapidAPI-Host': host,
+                Accept: 'application/json',
+              },
+              signal: cCtrl.signal,
+            }).finally(() => clearTimeout(cTimer));
+            if (cRes.ok) {
+              const cJson = await cRes.json();
+              const cArr = extractItemsArray(cJson);
+              if (cArr.length > 0) {
+                rawArray = cArr;
+                usedEndpoint = catUrl.toString();
+              }
+            } else {
+              unsupportedEndpoints.set(catTarget.baseUrl, Date.now() + UNSUPPORTED_ENDPOINT_TTL_MS);
+            }
+          } catch {
+            // Fallback to keyword search below
+          }
+        }
+      }
+
+      if (rawArray.length === 0) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 7500);
+        const res = await fetch(url.toString(), {
+          method: 'GET',
+          headers: {
+            'X-RapidAPI-Key': apiKey,
+            'X-RapidAPI-Host': host,
+            Accept: 'application/json',
+          },
+          signal: controller.signal,
+        }).finally(() => clearTimeout(timer));
+
+        if (!res.ok) {
+          const errBody = await res.text().catch(() => '');
+          return {
+            ok: false,
+            configured: true,
+            items: [],
+            endpoint_used: url.toString(),
+            error: `RapidAPI HTTP ${res.status} (${url.pathname}): ${errBody.slice(0, 200)}`,
+          };
+        }
+
+        const json = await res.json();
+        rawArray = extractItemsArray(json);
+      }
+
+      const items: IkeaLiveItem[] = rawArray
+        .slice(0, maxItems)
+        .map((entry: any, idx: number) => {
+          const prod = entry?.product ?? entry;
+          const sku = String(
+            prod.id ??
+              prod.productId ??
+              prod.product_id ??
+              prod.itemNo ??
+              prod.item_no ??
+              prod.itemNoGlobal ??
+              prod.articleNumber ??
+              prod.article_number ??
+              prod.sku ??
+              prod.code ??
+              `item_${idx}`,
+          ).replace(/\./g, '');
+
+          const title = String(
+            prod.name ??
+              prod.title ??
+              prod.productName ??
+              prod.displayName ??
+              `IKEA ${sku}`,
+          ).trim();
+
+          const subDesc = String(
+            prod.typeName ??
+              prod.type_name ??
+              prod.itemMeasureReferenceText ??
+              prod.subTitle ??
+              prod.subtitle ??
+              prod.description ??
+              prod.category ??
+              '',
+          ).trim();
+
+          const parsedPrice =
+            parseNumericPrice(prod.salesPrice) ??
+            parseNumericPrice(prod.sales_price) ??
+            parseNumericPrice(prod.price) ??
+            parseNumericPrice(prod.currentPrice) ??
+            parseNumericPrice(prod.current_price) ??
+            parseNumericPrice(prod.priceNumeral) ??
+            parseNumericPrice(prod.price_numeral) ??
+            parseNumericPrice(prod.regularPrice) ??
+            parseNumericPrice(prod.formattedPrice) ??
+            parseNumericPrice(prod.priceText) ??
+            parseNumericPrice(prod.priceUnit) ??
+            parseNumericPrice(prod.unitPrice) ??
+            parseNumericPrice(prod.variant?.price) ??
+            parseNumericPrice(prod.variants?.[0]?.price) ??
+            parseNumericPrice(entry?.salesPrice) ??
+            parseNumericPrice(entry?.price) ??
+            0;
+
+          const apiCurrency =
+            typeof prod.salesPrice?.currencyCode === 'string'
+              ? prod.salesPrice.currencyCode
+              : typeof prod.price?.currency === 'string'
+                ? prod.price.currency
+                : typeof prod.price?.currencyCode === 'string'
+                  ? prod.price.currencyCode
+                  : typeof prod.currency === 'string'
+                    ? prod.currency
+                    : undefined;
+
+          const rawImageCandidate =
+            prod.mainImageUrl ??
+            prod.main_image_url ??
+            prod.image ??
+            prod.imageUrl ??
+            prod.image_url ??
+            prod.contextualImageUrl ??
+            prod.thumbnail ??
+            prod.thumbnailUrl ??
+            prod.img ??
+            prod.imgUrl ??
+            prod.mainImage?.url ??
+            prod.media?.image ??
+            (Array.isArray(prod.images)
+              ? typeof prod.images[0] === 'string'
+                ? prod.images[0]
+                : prod.images[0]?.url
+              : undefined);
+
+          const imageUrl =
+            typeof rawImageCandidate === 'string'
+              ? rawImageCandidate.trim()
+              : typeof rawImageCandidate?.url === 'string'
+                ? rawImageCandidate.url.trim()
+                : undefined;
+
+          const productUrl =
+            prod.pipUrl ??
+            prod.pip_url ??
+            prod.url ??
+            prod.productUrl ??
+            prod.product_url ??
+            prod.link ??
+            `https://www.ikea.com/${country}/${language}/p/-${sku}/`;
+
+          const explicitStock =
+            typeof prod.available === 'boolean'
+              ? prod.available
+              : typeof prod.inStock === 'boolean'
+                ? prod.inStock
+                : typeof prod.in_stock === 'boolean'
+                  ? prod.in_stock
+                  : typeof prod.onlineSellable === 'boolean'
+                    ? prod.onlineSellable
+                    : typeof prod.stockStatus === 'string'
+                      ? !/out|unavailable|غير متوفر/i.test(prod.stockStatus)
+                      : true;
+
+          return {
+            item_id: `ikea_${country.toUpperCase()}_${sku}`,
+            external_sku: sku,
+            name_ar: subDesc ? `${title} (${subDesc})` : title,
+            name_en: subDesc ? `${title} (${subDesc})` : title,
+            desc_ar: subDesc || `منتج إيكيا الأصلي · رقم الصنف ${sku}`,
+            desc_en: subDesc || `Original IKEA product · Article #${sku}`,
+            price: parsedPrice,
+            ...(apiCurrency ? { api_currency: apiCurrency } : {}),
+            ...(imageUrl ? { image_url: imageUrl } : {}),
+            ...(typeof productUrl === 'string' && productUrl ? { product_url: productUrl } : {}),
+            in_stock: explicitStock,
+            stock_label_ar: explicitStock ? 'متوفر للطلب' : 'غير متوفر حالياً',
+            stock_label_en: explicitStock ? 'Available' : 'Out of stock',
+          };
+        })
+        .filter((item) => item.price > 0 || item.name_en.length > 0);
+
+      const okResult: IkeaSearchResponse = {
+        ok: true,
+        configured: true,
+        items,
+        endpoint_used: usedEndpoint,
+      };
+      if (items.length > 0) {
+        if (searchCache.size > 150) {
+          const oldestKey = searchCache.keys().next().value;
+          if (oldestKey) searchCache.delete(oldestKey);
+        }
+        searchCache.set(searchCacheKey, {
+          expiresAt: Date.now() + SEARCH_CACHE_TTL_MS,
+          data: okResult,
+        });
+      }
+      return okResult;
+    } catch (err: any) {
+      return {
+        ok: false,
+        configured: true,
+        items: [],
+        endpoint_used: url.toString(),
+        error: err?.message || 'Network error calling IKEA RapidAPI',
+      };
+    }
+  };
+
+  const promise = execSearch().finally(() => {
+    inFlightSearches.delete(searchCacheKey);
+  });
+  inFlightSearches.set(searchCacheKey, promise);
+  return promise;
+}

@@ -1,0 +1,596 @@
+package com.example.data.repository
+
+import com.example.data.local.AuthSessionStore
+import com.example.data.model.SavedAddress
+import com.example.data.model.UserSession
+import com.example.data.remote.AuthConfig
+import com.example.data.remote.SupabaseAuthParser
+import com.example.data.remote.SupabaseAuthService
+import com.example.data.remote.SupabaseAuthServiceFactory
+import com.example.data.remote.SupabaseConfig
+import com.example.data.remote.SupabaseCredentials
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.UUID
+
+class AuthRepository(
+    private val store: AuthSessionStore,
+    private val scope: CoroutineScope,
+    private val credentialsProvider: () -> SupabaseCredentials = { SupabaseConfig.current() },
+    private val authServiceFactory: (SupabaseCredentials) -> SupabaseAuthService = {
+        SupabaseAuthServiceFactory.create(it)
+    },
+) {
+    private val _currentUser = MutableStateFlow<UserSession?>(null)
+    val currentUser: StateFlow<UserSession?> = _currentUser.asStateFlow()
+
+    private val _savedAddresses = MutableStateFlow<List<SavedAddress>>(emptyList())
+    val savedAddresses: StateFlow<List<SavedAddress>> = _savedAddresses.asStateFlow()
+
+    private val _isLoading = MutableStateFlow(false)
+    val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
+
+    private val _authError = MutableStateFlow<String?>(null)
+    val authError: StateFlow<String?> = _authError.asStateFlow()
+
+    private val _authNotice = MutableStateFlow<String?>(null)
+    val authNotice: StateFlow<String?> = _authNotice.asStateFlow()
+
+    init {
+        scope.launch {
+            restoreSession()
+        }
+    }
+
+    fun clearMessages() {
+        _authError.value = null
+        _authNotice.value = null
+    }
+
+    suspend fun restoreSession() {
+        val restored = store.loadSession() ?: return
+        _currentUser.value = restored
+        _savedAddresses.value = store.loadSavedAddresses(restored.userId)
+
+        val creds = credentialsProvider()
+        if (!creds.isConfigured) return
+
+        val nowSec = System.currentTimeMillis() / 1000L
+        if (restored.expiresAtEpochSec in 1..(nowSec + 60L) && restored.refreshToken.isNotBlank()) {
+            refreshSession(restored.refreshToken)
+        } else {
+            syncUserFromServer(restored)
+        }
+    }
+
+    private suspend fun refreshSession(refreshToken: String) {
+        val creds = credentialsProvider()
+        if (!creds.isConfigured) return
+        runCatching {
+            withContext(Dispatchers.IO) {
+                val api = authServiceFactory(creds)
+                val res = api.token(
+                    grantType = "refresh_token",
+                    payload = mapOf("refresh_token" to refreshToken),
+                )
+                if (res.isSuccessful) {
+                    val body = res.body().orEmpty()
+                    val parsed = SupabaseAuthParser.parseAuthPayload(body)
+                    parsed.session?.let { applyAuthenticatedSession(it, parsed.addresses) }
+                }
+            }
+        }
+    }
+
+    private suspend fun syncUserFromServer(session: UserSession) {
+        val creds = credentialsProvider()
+        if (!creds.isConfigured) return
+        runCatching {
+            withContext(Dispatchers.IO) {
+                val api = authServiceFactory(creds)
+                val res = api.getUser("Bearer ${session.accessToken}")
+                if (res.isSuccessful) {
+                    val parsed = SupabaseAuthParser.parseAuthPayload(
+                        body = res.body().orEmpty(),
+                        fallbackAccessToken = session.accessToken,
+                        fallbackRefreshToken = session.refreshToken,
+                    )
+                    parsed.session?.let { updated ->
+                        applyAuthenticatedSession(
+                            updated.copy(expiresAtEpochSec = session.expiresAtEpochSec),
+                            parsed.addresses,
+                        )
+                    }
+                } else if (res.code() == 401 && session.refreshToken.isNotBlank()) {
+                    refreshSession(session.refreshToken)
+                }
+            }
+        }
+    }
+
+    suspend fun signInWithEmail(
+        email: String,
+        password: String,
+        preferArabic: Boolean,
+    ): Boolean {
+        val cleanEmail = email.trim()
+        if (!isValidEmail(cleanEmail)) {
+            _authError.value = if (preferArabic) {
+                "يرجى إدخال بريد إلكتروني صحيح."
+            } else {
+                "Please enter a valid email address."
+            }
+            return false
+        }
+        if (password.length < 6) {
+            _authError.value = if (preferArabic) {
+                "كلمة المرور يجب أن تكون 6 أحرف على الأقل."
+            } else {
+                "Password must be at least 6 characters."
+            }
+            return false
+        }
+
+        val creds = credentialsProvider()
+        if (!creds.isConfigured) {
+            _authError.value = if (preferArabic) {
+                "اتصال Supabase غير مضبوط بعد في Secrets."
+            } else {
+                "Supabase is not configured in Secrets yet."
+            }
+            return false
+        }
+
+        clearMessages()
+        _isLoading.value = true
+        return try {
+            withContext(Dispatchers.IO) {
+                val api = authServiceFactory(creds)
+                val res = api.token(
+                    grantType = "password",
+                    payload = mapOf(
+                        "email" to cleanEmail,
+                        "password" to password,
+                    ),
+                )
+                if (res.isSuccessful) {
+                    val parsed = SupabaseAuthParser.parseAuthPayload(res.body().orEmpty())
+                    val session = parsed.session
+                    if (session != null) {
+                        applyAuthenticatedSession(session, parsed.addresses)
+                        true
+                    } else {
+                        _authError.value = if (preferArabic) {
+                            "تعذر قراءة جلسة الحساب."
+                        } else {
+                            "Could not read user session."
+                        }
+                        false
+                    }
+                } else {
+                    val err = res.errorBody()?.string()
+                    _authError.value = SupabaseAuthParser.parseErrorMessage(err, preferArabic)
+                    false
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _authError.value = e.message ?: if (preferArabic) "خطأ في الاتصال" else "Network error"
+            false
+        } finally {
+            _isLoading.value = false
+        }
+    }
+
+    suspend fun signUpWithEmail(
+        fullName: String,
+        phone: String,
+        email: String,
+        password: String,
+        preferArabic: Boolean,
+    ): Boolean {
+        val cleanName = fullName.trim()
+        val cleanPhone = phone.trim()
+        val cleanEmail = email.trim()
+
+        if (cleanName.length < 2) {
+            _authError.value = if (preferArabic) {
+                "يرجى إدخال الاسم الكامل."
+            } else {
+                "Please enter your full name."
+            }
+            return false
+        }
+        if (cleanPhone.length < 6) {
+            _authError.value = if (preferArabic) {
+                "يرجى إدخال رقم هاتف للتواصل عند التوصيل."
+            } else {
+                "Please enter a contact phone number."
+            }
+            return false
+        }
+        if (!isValidEmail(cleanEmail)) {
+            _authError.value = if (preferArabic) {
+                "يرجى إدخال بريد إلكتروني صحيح."
+            } else {
+                "Please enter a valid email address."
+            }
+            return false
+        }
+        if (password.length < 6) {
+            _authError.value = if (preferArabic) {
+                "كلمة المرور يجب أن تكون 6 أحرف على الأقل."
+            } else {
+                "Password must be at least 6 characters."
+            }
+            return false
+        }
+
+        val creds = credentialsProvider()
+        if (!creds.isConfigured) {
+            _authError.value = if (preferArabic) {
+                "اتصال Supabase غير مضبوط بعد في Secrets."
+            } else {
+                "Supabase is not configured in Secrets yet."
+            }
+            return false
+        }
+
+        clearMessages()
+        _isLoading.value = true
+        return try {
+            withContext(Dispatchers.IO) {
+                val api = authServiceFactory(creds)
+                val res = api.signUp(
+                    payload = mapOf(
+                        "email" to cleanEmail,
+                        "password" to password,
+                        "data" to mapOf(
+                            "full_name" to cleanName,
+                            "phone" to cleanPhone,
+                        ),
+                    ),
+                )
+                if (res.isSuccessful) {
+                    val parsed = SupabaseAuthParser.parseAuthPayload(res.body().orEmpty())
+                    val session = parsed.session
+                    if (session != null) {
+                        applyAuthenticatedSession(
+                            session.copy(
+                                fullName = session.fullName.ifBlank { cleanName },
+                                phone = session.phone.ifBlank { cleanPhone },
+                            ),
+                            parsed.addresses,
+                        )
+                        true
+                    } else if (parsed.needsEmailConfirmation) {
+                        _authNotice.value = if (preferArabic) {
+                            "تم إنشاء الحساب! يرجى تأكيد بريدك الإلكتروني ثم تسجيل الدخول."
+                        } else {
+                            "Account created! Please verify your email inbox, then sign in."
+                        }
+                        false
+                    } else {
+                        _authError.value = if (preferArabic) {
+                            "تعذر إتمام التسجيل."
+                        } else {
+                            "Could not complete registration."
+                        }
+                        false
+                    }
+                } else {
+                    val err = res.errorBody()?.string()
+                    _authError.value = SupabaseAuthParser.parseErrorMessage(err, preferArabic)
+                    false
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _authError.value = e.message ?: if (preferArabic) "خطأ في الاتصال" else "Network error"
+            false
+        } finally {
+            _isLoading.value = false
+        }
+    }
+
+    suspend fun signInWithGoogleIdToken(
+        idToken: String,
+        rawNonce: String,
+        fallbackName: String?,
+        preferArabic: Boolean,
+    ): Boolean {
+        val creds = credentialsProvider()
+        if (!creds.isConfigured) {
+            _authError.value = if (preferArabic) {
+                "اتصال Supabase غير مضبوط بعد."
+            } else {
+                "Supabase is not configured yet."
+            }
+            return false
+        }
+
+        clearMessages()
+        _isLoading.value = true
+        return try {
+            withContext(Dispatchers.IO) {
+                val api = authServiceFactory(creds)
+                val res = api.token(
+                    grantType = "id_token",
+                    payload = mapOf(
+                        "provider" to "google",
+                        "id_token" to idToken,
+                        "nonce" to rawNonce,
+                    ),
+                )
+                if (res.isSuccessful) {
+                    val parsed = SupabaseAuthParser.parseAuthPayload(res.body().orEmpty())
+                    val session = parsed.session
+                    if (session != null) {
+                        applyAuthenticatedSession(
+                            session.copy(
+                                provider = "google",
+                                fullName = session.fullName.ifBlank { fallbackName.orEmpty() },
+                            ),
+                            parsed.addresses,
+                        )
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    _authError.value = SupabaseAuthParser.parseErrorMessage(res.errorBody()?.string(), preferArabic)
+                    false
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _authError.value = e.message ?: if (preferArabic) "تعذر الدخول بحساب جوجل" else "Google sign-in failed"
+            false
+        } finally {
+            _isLoading.value = false
+        }
+    }
+
+    suspend fun prepareGoogleOAuthUrl(preferArabic: Boolean): String? {
+        val creds = credentialsProvider()
+        if (!creds.isConfigured) {
+            _authError.value = if (preferArabic) {
+                "اتصال Supabase غير مضبوط بعد."
+            } else {
+                "Supabase is not configured yet."
+            }
+            return null
+        }
+        clearMessages()
+        val verifier = SupabaseAuthParser.generateCodeVerifier()
+        val challenge = SupabaseAuthParser.computeS256Challenge(verifier)
+        store.savePkceVerifier(verifier)
+        return SupabaseAuthParser.buildGoogleOAuthUrl(
+            credentials = creds,
+            redirectTo = AuthConfig.OAUTH_REDIRECT_URI,
+            codeChallenge = challenge,
+        )
+    }
+
+    suspend fun handleOAuthCallbackUri(uriString: String, preferArabic: Boolean): Boolean {
+        val creds = credentialsProvider()
+        if (!creds.isConfigured) return false
+        val params = SupabaseAuthParser.extractCallbackParams(uriString)
+        if (!params.error.isNullOrBlank()) {
+            _authError.value = params.error
+            return false
+        }
+
+        clearMessages()
+        _isLoading.value = true
+        return try {
+            withContext(Dispatchers.IO) {
+                val api = authServiceFactory(creds)
+                val code = params.code
+                val tokenFromFragment = params.accessToken
+                if (!code.isNullOrBlank()) {
+                    val verifier = store.consumePkceVerifier()
+                    if (verifier.isNullOrBlank()) {
+                        _authError.value = if (preferArabic) {
+                            "انتهت جلسة التحقق، حاول تسجيل الدخول مرة أخرى."
+                        } else {
+                            "Verification session expired. Please try again."
+                        }
+                        return@withContext false
+                    }
+                    val res = api.token(
+                        grantType = "pkce",
+                        payload = mapOf(
+                            "auth_code" to code,
+                            "code_verifier" to verifier,
+                        ),
+                    )
+                    if (res.isSuccessful) {
+                        val parsed = SupabaseAuthParser.parseAuthPayload(res.body().orEmpty())
+                        val session = parsed.session
+                        if (session != null) {
+                            applyAuthenticatedSession(session.copy(provider = "google"), parsed.addresses)
+                            return@withContext true
+                        }
+                    } else {
+                        _authError.value = SupabaseAuthParser.parseErrorMessage(res.errorBody()?.string(), preferArabic)
+                    }
+                    false
+                } else if (!tokenFromFragment.isNullOrBlank()) {
+                    val res = api.getUser("Bearer $tokenFromFragment")
+                    if (res.isSuccessful) {
+                        val parsed = SupabaseAuthParser.parseAuthPayload(
+                            body = res.body().orEmpty(),
+                            fallbackAccessToken = tokenFromFragment,
+                            fallbackRefreshToken = params.refreshToken.orEmpty(),
+                        )
+                        val session = parsed.session
+                        if (session != null) {
+                            applyAuthenticatedSession(session.copy(provider = "google"), parsed.addresses)
+                            return@withContext true
+                        }
+                    } else {
+                        _authError.value = SupabaseAuthParser.parseErrorMessage(res.errorBody()?.string(), preferArabic)
+                    }
+                    false
+                } else {
+                    false
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _authError.value = e.message ?: if (preferArabic) "فشل الدخول عبر جوجل" else "Google sign-in failed"
+            false
+        } finally {
+            _isLoading.value = false
+        }
+    }
+
+    suspend fun updateContactInfo(
+        fullName: String,
+        phone: String,
+    ) {
+        val current = _currentUser.value ?: return
+        val updated = current.copy(
+            fullName = fullName.trim().ifBlank { current.fullName },
+            phone = phone.trim(),
+        )
+        _currentUser.value = updated
+        store.saveSession(updated)
+        syncMetadataToSupabase(updated, _savedAddresses.value)
+    }
+
+    suspend fun addSavedAddress(
+        label: String,
+        area: String,
+        block: String,
+        street: String,
+        house: String,
+        phone: String,
+        makeDefault: Boolean = true,
+    ): SavedAddress? {
+        val user = _currentUser.value ?: return null
+        val cleanArea = area.trim()
+        if (cleanArea.isEmpty()) return null
+
+        val newAddress = SavedAddress(
+            id = UUID.randomUUID().toString(),
+            userId = user.userId,
+            label = label.trim().ifBlank { cleanArea },
+            area = cleanArea,
+            block = block.trim(),
+            street = street.trim(),
+            house = house.trim(),
+            phone = phone.trim().ifBlank { user.phone },
+            isDefault = makeDefault,
+            createdAt = System.currentTimeMillis(),
+        )
+
+        val currentList = _savedAddresses.value
+        val normalized = if (makeDefault) {
+            currentList.map { it.copy(isDefault = false) }
+        } else {
+            currentList
+        }
+        val nextList = listOf(newAddress) + normalized
+        _savedAddresses.value = nextList
+        store.saveSavedAddresses(user.userId, nextList)
+        syncMetadataToSupabase(user, nextList)
+        return newAddress
+    }
+
+    suspend fun selectDefaultAddress(addressId: String) {
+        val user = _currentUser.value ?: return
+        val nextList = _savedAddresses.value.map {
+            it.copy(isDefault = it.id == addressId)
+        }
+        _savedAddresses.value = nextList
+        store.saveSavedAddresses(user.userId, nextList)
+        syncMetadataToSupabase(user, nextList)
+    }
+
+    suspend fun deleteSavedAddress(addressId: String) {
+        val user = _currentUser.value ?: return
+        var nextList = _savedAddresses.value.filterNot { it.id == addressId }
+        if (nextList.isNotEmpty() && nextList.none { it.isDefault }) {
+            nextList = nextList.mapIndexed { idx, addr -> addr.copy(isDefault = idx == 0) }
+        }
+        _savedAddresses.value = nextList
+        store.saveSavedAddresses(user.userId, nextList)
+        syncMetadataToSupabase(user, nextList)
+    }
+
+    suspend fun signOut() {
+        val current = _currentUser.value
+        _currentUser.value = null
+        _savedAddresses.value = emptyList()
+        clearMessages()
+        store.clearSession()
+
+        val creds = credentialsProvider()
+        if (current != null && creds.isConfigured) {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    authServiceFactory(creds).logout("Bearer ${current.accessToken}")
+                }
+            }
+        }
+    }
+
+    private suspend fun applyAuthenticatedSession(
+        session: UserSession,
+        remoteAddresses: List<SavedAddress>,
+    ) {
+        val localAddresses = store.loadSavedAddresses(session.userId)
+        val mergedAddresses = when {
+            remoteAddresses.isNotEmpty() -> {
+                val remoteIds = remoteAddresses.map { it.id }.toSet()
+                remoteAddresses + localAddresses.filterNot { it.id in remoteIds }
+            }
+            else -> localAddresses
+        }
+        _currentUser.value = session
+        _savedAddresses.value = mergedAddresses
+        store.saveSession(session)
+        store.saveSavedAddresses(session.userId, mergedAddresses)
+    }
+
+    private suspend fun syncMetadataToSupabase(
+        session: UserSession,
+        addresses: List<SavedAddress>,
+    ) {
+        val creds = credentialsProvider()
+        if (!creds.isConfigured || session.accessToken.isBlank()) return
+        runCatching {
+            withContext(Dispatchers.IO) {
+                authServiceFactory(creds).updateUser(
+                    authorization = "Bearer ${session.accessToken}",
+                    payload = mapOf(
+                        "data" to mapOf(
+                            "full_name" to session.fullName,
+                            "phone" to session.phone,
+                            "saved_addresses" to SupabaseAuthParser.serializeAddressesForMetadata(addresses),
+                        ),
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun isValidEmail(email: String): Boolean {
+        val trimmed = email.trim()
+        return trimmed.contains("@") &&
+            trimmed.substringAfter("@").contains(".") &&
+            !trimmed.contains(" ")
+    }
+}

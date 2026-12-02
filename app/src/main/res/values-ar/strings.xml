@@ -71,4 +71,15 @@
     <string name="cd_item_image">صورة العنصر</string>
     <string name="cd_open_cart">فتح السلة وأرشيف الطلبات</string>
     <string name="cd_switch_lang">تبديل اللغة</string>
+    <string name="cd_open_account">فتح الحساب أو تسجيل الدخول</string>
+    <string name="auth_sign_in">تسجيل الدخول</string>
+    <string name="auth_sign_up">إنشاء حساب</string>
+    <string name="auth_google_continue">المتابعة بحساب جوجل</string>
+    <string name="auth_email_hint">البريد الإلكتروني</string>
+    <string name="auth_password_hint">كلمة المرور (6 أحرف+)</string>
+    <string name="auth_name_hint">الاسم الكامل</string>
+    <string name="auth_phone_hint">رقم الهاتف</string>
+    <string name="auth_sign_out">تسجيل الخروج</string>
+    <string name="cd_toggle_arabic_keyboard">تبديل لوحة المفاتيح العربية</string>
+    <string name="chat_scroll_bottom">الأسفل</string>
 </resources>

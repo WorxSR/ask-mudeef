@@ -1,11 +1,14 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.ViewModelProvider
+import com.example.data.local.AuthSessionStore
 import com.example.data.local.MudeefDatabase
+import com.example.data.repository.AuthRepository
 import com.example.data.repository.GeminiSmartChatRepository
 import com.example.data.repository.MudeefRepository
 import com.example.ui.MudeefApp
@@ -17,6 +20,7 @@ import kotlinx.coroutines.SupervisorJob
 
 class MainActivity : ComponentActivity() {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private lateinit var mudeefViewModel: MudeefViewModel
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -28,14 +32,28 @@ class MainActivity : ComponentActivity() {
             scope = appScope,
         )
         val aiRepository = GeminiSmartChatRepository()
+        val authRepository = AuthRepository(
+            store = AuthSessionStore(applicationContext),
+            scope = appScope,
+        )
+
+        mudeefViewModel = ViewModelProvider(
+            this,
+            MudeefViewModel.factory(repository, aiRepository, authRepository),
+        )[MudeefViewModel::class.java]
+
+        intent?.dataString?.let { mudeefViewModel.handleOAuthCallback(it) }
 
         setContent {
             MudeefTheme {
-                val mudeefViewModel: MudeefViewModel = viewModel(
-                    factory = MudeefViewModel.factory(repository, aiRepository),
-                )
                 MudeefApp(viewModel = mudeefViewModel)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.dataString?.let { mudeefViewModel.handleOAuthCallback(it) }
     }
 }

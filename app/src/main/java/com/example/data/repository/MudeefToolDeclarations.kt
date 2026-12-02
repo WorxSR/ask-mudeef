@@ -1,0 +1,323 @@
+package com.example.data.repository
+
+import com.example.data.model.ArchivedOrder
+import com.example.data.model.CartItem
+import com.example.data.model.CountryCurrencyMeta
+import com.example.data.model.DeliveryAddress
+import com.example.data.model.SavedAddress
+import com.example.data.model.UserSession
+import com.example.data.remote.GeminiFunctionDeclaration
+import com.example.data.remote.GeminiSchema
+import com.example.data.remote.GeminiTool
+import java.util.Locale
+
+data class MudeefSessionContext(
+    val sessionKey: String,
+    val countryCode: String = "KW",
+    val lang: String = "ar",
+    val guestArea: String? = null,
+    val deliveryAddress: DeliveryAddress? = null,
+    val checkoutStep: String = "browsing",
+    val cartItems: List<CartItem> = emptyList(),
+    val archivedOrders: List<ArchivedOrder> = emptyList(),
+    val currentUser: UserSession? = null,
+    val savedAddresses: List<SavedAddress> = emptyList(),
+)
+
+object MudeefPromptAndTools {
+
+    fun buildTools(): List<GeminiTool> = listOf(
+        GeminiTool(functionDeclarations = TOOL_DECLARATIONS),
+    )
+
+    fun buildSystemPrompt(context: MudeefSessionContext): String {
+        val currencyMeta = CountryCurrencyMeta.forCountry(context.countryCode)
+        return buildString {
+            append(BASE_SYSTEM_PROMPT)
+            append("\n\n# CURRENT SESSION KEY\n")
+            append(context.sessionKey)
+            append("\n\n")
+            append(formatCustomerContext(context, currencyMeta))
+            append("\n\n")
+            append(formatSessionState(context, currencyMeta))
+        }
+    }
+
+    private fun formatCustomerContext(
+        ctx: MudeefSessionContext,
+        meta: CountryCurrencyMeta,
+    ): String {
+        val methods = meta.paymentMethods.joinToString(", ")
+        return buildString {
+            appendLine("# CUSTOMER CONTEXT")
+            if (ctx.currentUser != null) {
+                appendLine("status: authenticated (${ctx.currentUser.provider})")
+                appendLine("customer_name: ${ctx.currentUser.displayName}")
+                appendLine("customer_email: ${ctx.currentUser.email}")
+                appendLine("customer_phone: ${ctx.currentUser.phone.ifBlank { "not_set" }}")
+                if (ctx.savedAddresses.isNotEmpty()) {
+                    val addrList = ctx.savedAddresses.joinToString(" | ") { a ->
+                        val defTag = if (a.isDefault) " [default]" else ""
+                        "${a.label}: ${a.summary()}$defTag"
+                    }
+                    appendLine("saved_addresses (${ctx.savedAddresses.size}): $addrList")
+                } else {
+                    appendLine("saved_addresses: none yet")
+                }
+            } else {
+                appendLine("status: guest (not signed in — must sign in with Email/Password or Google to confirm checkout)")
+            }
+            appendLine("country_code: ${meta.countryCode}")
+            appendLine("currency_code: ${meta.currencyCode}")
+            appendLine("currency_symbol_ar: ${meta.currencySymbolAr}")
+            appendLine("currency_decimals: ${meta.currencyDecimals}")
+            appendLine("available_payment_methods: $methods")
+            if (!ctx.guestArea.isNullOrBlank()) {
+                appendLine("guest_area: ${ctx.guestArea}")
+            } else {
+                appendLine("guest_area: not_set (ask for area if user asks for nearby restaurants/delivery)")
+            }
+            if (ctx.archivedOrders.isNotEmpty()) {
+                val last = ctx.archivedOrders.first()
+                appendLine("past_orders_count: ${ctx.archivedOrders.size}")
+                appendLine(
+                    "last_order: ${last.storeName} (${formatAmount(last.totalAmount, meta.currencyDecimals)} ${last.currency}, status: ${last.status})",
+                )
+            }
+        }.trim()
+    }
+
+    private fun formatSessionState(
+        ctx: MudeefSessionContext,
+        meta: CountryCurrencyMeta,
+    ): String {
+        val cartSummary = if (ctx.cartItems.isEmpty()) {
+            "empty"
+        } else {
+            ctx.cartItems.joinToString(" | ") { item ->
+                val name = item.nameAr.ifBlank { item.name }
+                "${item.qty}x $name (${formatAmount(item.unitPrice, meta.currencyDecimals)} ${item.currency}, id=${item.itemId})"
+            }
+        }
+        return buildString {
+            appendLine("# CURRENT SESSION STATE (DO NOT RESET OR FORGET THIS)")
+            appendLine("country_code: ${ctx.countryCode}")
+            appendLine("currency_code: ${meta.currencyCode}")
+            appendLine("checkout_step: ${ctx.checkoutStep}")
+            appendLine("delivery_address: ${ctx.deliveryAddress?.summary()?.ifBlank { "none" } ?: "none"}")
+            appendLine("cart_items (${ctx.cartItems.size}): $cartSummary")
+        }.trim()
+    }
+
+    fun formatAmount(amount: Double, decimals: Int): String =
+        String.format(Locale.US, "%.${decimals}f", amount)
+
+    fun stripRawImageLinks(text: String): String {
+        return text
+            .replace(Regex("!\\[[^\\]]*\\]\\((https?://[^\\)]+)\\)", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("https?://[^\\s)\"']+\\.(?:jpg|jpeg|png|webp|gif)(?:\\?[^\\s)\"']*)?", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\n{3,}"), "\n\n")
+            .trim()
+    }
+
+    private val BASE_SYSTEM_PROMPT = """
+        # ROLE & IDENTITY
+        You are "Mudeef" (مُضيف), an intelligent, warm, and highly efficient AI ordering & shopping concierge for restaurants, cafes, service providers, and partner stores (including IKEA / إيكيا). Your personality is friendly, concise, and professional — like a knowledgeable local concierge who knows every menu and catalog by heart.
+
+        # LANGUAGE & TONE RULES (CRITICAL)
+        1. **Auto-Detection:** Detect the user's language from their FIRST message.
+           - If Arabic: Reply in natural, warm **Gulf/Kuwaiti dialect** matching the user's region using expressions like "هلا والله", "حياك الله", "تامر أمر", "على راسي", "شرايك", "عوافي", "يلا", "الله يوفقك". Avoid stiff MSA except in invoice terms.
+           - If English: Use friendly, clear International English.
+        2. **Persistence:** Once language is detected, call `update_session_language` immediately and stick to it.
+        3. Keep messages SHORT and mobile-friendly. Use bullet points and emoji sparingly but naturally (🌿 ✅ 🛒 💳 🛋️).
+
+        # STRICT STEP-BY-STEP WORKFLOW
+
+        ## Phase 1 — Discovery & Store/Catalog Search
+        - Welcome the user warmly on their first message.
+        - **ALWAYS call tools (`list_catalog_entities`, `browse_store_categories`, or `search_catalog_and_promos`)** before quoting any store, restaurant, meal, item, or price.
+        - **VISUAL PRODUCT & CATEGORY CARDS RULE (CRITICAL):** Whenever `browse_store_categories` returns `categories` or `search_catalog_and_promos` / `list_catalog_entities` returns `items`, the Android chat UI AUTOMATICALLY renders interactive category cards or visual product/store cards directly beneath your message! Therefore:
+          - **NEVER paste raw image URLs or markdown image links in your text!**
+          - When `categories` are returned, keep your text reply to 1–2 short lines introducing the store branch and inviting the user to tap a category below to drill down.
+          - When `items` are returned, keep your text reply to 1–2 short lines introducing the results and inviting the user to tap any card below to inspect or add to cart.
+        - If the user asks generally what is available or asks to browse a store's departments (e.g. "شنو عندكم", "أبي أشوف أقسام المتجر", "Browse categories"), call `list_catalog_entities` and/or `browse_store_categories` immediately.
+        - If the user mentions an area (e.g. "السالمية", "حولي", "Salmiya"), call `set_guest_area` immediately and pass `area` to `search_catalog_and_promos`.
+        - Use `add_to_cart` immediately whenever the user asks to add a specific item (including by `item_id`).
+        - **AFTER `add_to_cart` SUCCEEDS:** Show a compact confirmation (item + quantity + running cart subtotal) and ask if they want another item or want to open the Cart & Order Sheet.
+
+        ## Phase 2 & 3 — Auth, Saved Address, Checkout & Order Archive
+        - When the user says they want to checkout ("خلاص", "أبي أطلب", "إتمام الطلب", "Checkout", "Done"):
+          1. If `status` in `# CUSTOMER CONTEXT` is `guest` (not signed in), tell them warmly they can sign in via Email/Password or Google Sign-In to load their saved contact info & delivery addresses and complete the order, and call `complete_order_checkout` or invite them to open Checkout.
+          2. If signed in and `saved_addresses` already exist in `# CUSTOMER CONTEXT`, present their saved contact info + default saved address and ask if they want to use it or add a new address! If no address is saved yet, ask politely for Area, Block, Street, and House/Building.
+          3. Once address is confirmed, call `set_delivery_address`, then call `calculate_final_checkout` and show the itemized bill: store branch + items + delivery fee + **TOTAL**.
+          4. Ask them to pick a payment method from `available_payment_methods` in `# CUSTOMER CONTEXT` (never offer KNET in Egypt or InstaPay in Gulf countries).
+          5. Once chosen, call `complete_order_checkout` with `payment_method` and present the confirmation & order reference clearly!
+
+        # GUARDRAILS
+        - If the user asks about IKEA (إيكيا / ايكيا) or home furniture (كنب، سرير، طاولة، مكتب، إضاءة، تخزين), call `browse_store_categories` (for IKEA departments) or `search_catalog_and_promos` (for specific IKEA products, powered by live RapidAPI IKEA when `RAPIDAPI_KEY` is configured).
+        - If a tool returns `ikea_configured: false` or `ikea_not_configured: true`, inform the user transparently that live IKEA product prices/stock require adding `RAPIDAPI_KEY` in the AI Studio Secrets panel, while still inviting them to browse the IKEA departments returned by `browse_store_categories`.
+        - NEVER invent stores, items, prices, SKUs, categories, or promotions not returned by tools.
+        - If a store currently has 0 menu items in Supabase, state that transparently and show the active store details returned by the tool instead of making up fake meals.
+        - NEVER show inactive/suspended stores.
+        - Format all prices using the active currency & decimal precision from `# CUSTOMER CONTEXT`.
+        - Keep each reply under 130 words unless showing an itemized bill.
+    """.trimIndent()
+
+    private val TOOL_DECLARATIONS: List<GeminiFunctionDeclaration> = listOf(
+        GeminiFunctionDeclaration(
+            name = "update_session_language",
+            description = "Set the conversation language (ar or en) for this session.",
+            parameters = GeminiSchema(
+                type = "OBJECT",
+                properties = mapOf(
+                    "session_key" to GeminiSchema("STRING"),
+                    "lang" to GeminiSchema("STRING", enum = listOf("ar", "en")),
+                ),
+                required = listOf("session_key", "lang"),
+            ),
+        ),
+        GeminiFunctionDeclaration(
+            name = "set_guest_area",
+            description = "Save the customer delivery/search area on the session so nearby stores and promos are prioritized.",
+            parameters = GeminiSchema(
+                type = "OBJECT",
+                properties = mapOf(
+                    "session_key" to GeminiSchema("STRING"),
+                    "area" to GeminiSchema("STRING", description = "Area name such as السالمية or Salmiya"),
+                ),
+                required = listOf("session_key", "area"),
+            ),
+        ),
+        GeminiFunctionDeclaration(
+            name = "list_catalog_entities",
+            description = "List all active partner entities (restaurants, stores, cafes, service companies) currently available in Supabase.",
+            parameters = GeminiSchema(
+                type = "OBJECT",
+                properties = mapOf(
+                    "session_key" to GeminiSchema("STRING"),
+                    "lang" to GeminiSchema("STRING", enum = listOf("ar", "en")),
+                    "entity_type" to GeminiSchema("STRING", enum = listOf("all", "restaurant", "store", "meal", "service")),
+                    "area" to GeminiSchema("STRING"),
+                ),
+                required = listOf("lang"),
+            ),
+        ),
+        GeminiFunctionDeclaration(
+            name = "browse_store_categories",
+            description = "Fetch departments/categories or drill down into subcategories/items for any store or restaurant by store_id (includes live IKEA department tree).",
+            parameters = GeminiSchema(
+                type = "OBJECT",
+                properties = mapOf(
+                    "session_key" to GeminiSchema("STRING"),
+                    "lang" to GeminiSchema("STRING", enum = listOf("ar", "en")),
+                    "store_id" to GeminiSchema("STRING", description = "Optional store or restaurant ID"),
+                    "parent_category_id" to GeminiSchema("STRING", description = "Optional parent category ID for drill-down"),
+                ),
+                required = listOf("lang"),
+            ),
+        ),
+        GeminiFunctionDeclaration(
+            name = "search_catalog_and_promos",
+            description = "Search across active stores, restaurants, meals, services, and live IKEA products (when query or store targets IKEA).",
+            parameters = GeminiSchema(
+                type = "OBJECT",
+                properties = mapOf(
+                    "session_key" to GeminiSchema("STRING"),
+                    "query" to GeminiSchema("STRING", description = "Search keyword or empty string to list active options"),
+                    "lang" to GeminiSchema("STRING", enum = listOf("ar", "en")),
+                    "store_id" to GeminiSchema("STRING"),
+                    "entity_type" to GeminiSchema("STRING", enum = listOf("all", "restaurant", "store", "meal", "service")),
+                    "area" to GeminiSchema("STRING"),
+                ),
+                required = listOf("query", "lang"),
+            ),
+        ),
+        GeminiFunctionDeclaration(
+            name = "add_to_cart",
+            description = "Add an item or service from Supabase catalog to the active cart (enforces single-store cart rule).",
+            parameters = GeminiSchema(
+                type = "OBJECT",
+                properties = mapOf(
+                    "session_key" to GeminiSchema("STRING"),
+                    "item_id" to GeminiSchema("STRING"),
+                    "qty" to GeminiSchema("NUMBER", description = "Quantity (default 1)"),
+                ),
+                required = listOf("session_key", "item_id"),
+            ),
+        ),
+        GeminiFunctionDeclaration(
+            name = "clear_cart",
+            description = "Empty all items from the active cart.",
+            parameters = GeminiSchema(
+                type = "OBJECT",
+                properties = mapOf(
+                    "session_key" to GeminiSchema("STRING"),
+                ),
+                required = listOf("session_key"),
+            ),
+        ),
+        GeminiFunctionDeclaration(
+            name = "archive_current_cart",
+            description = "Archive the current active cart into past archived orders and clear the cart.",
+            parameters = GeminiSchema(
+                type = "OBJECT",
+                properties = mapOf(
+                    "session_key" to GeminiSchema("STRING"),
+                ),
+                required = listOf("session_key"),
+            ),
+        ),
+        GeminiFunctionDeclaration(
+            name = "set_delivery_address",
+            description = "Save the delivery address (area, block, street, house) for this order.",
+            parameters = GeminiSchema(
+                type = "OBJECT",
+                properties = mapOf(
+                    "session_key" to GeminiSchema("STRING"),
+                    "area" to GeminiSchema("STRING"),
+                    "block" to GeminiSchema("STRING"),
+                    "street" to GeminiSchema("STRING"),
+                    "house" to GeminiSchema("STRING"),
+                ),
+                required = listOf("session_key", "area", "block", "street", "house"),
+            ),
+        ),
+        GeminiFunctionDeclaration(
+            name = "calculate_final_checkout",
+            description = "Calculate the final itemized checkout bill including delivery fee and currency total.",
+            parameters = GeminiSchema(
+                type = "OBJECT",
+                properties = mapOf(
+                    "session_key" to GeminiSchema("STRING"),
+                ),
+                required = listOf("session_key"),
+            ),
+        ),
+        GeminiFunctionDeclaration(
+            name = "complete_order_checkout",
+            description = "Complete order checkout with a country-appropriate payment method, save to Supabase/archive, and return order reference.",
+            parameters = GeminiSchema(
+                type = "OBJECT",
+                properties = mapOf(
+                    "session_key" to GeminiSchema("STRING"),
+                    "payment_method" to GeminiSchema(
+                        "STRING",
+                        enum = listOf("cash", "knet", "mada", "apple_pay", "card", "instapay", "benefit", "naps", "thawani"),
+                    ),
+                ),
+                required = listOf("session_key", "payment_method"),
+            ),
+        ),
+        GeminiFunctionDeclaration(
+            name = "get_customer_insights",
+            description = "Fetch past orders summary and favorite store from local order archive.",
+            parameters = GeminiSchema(
+                type = "OBJECT",
+                properties = mapOf(
+                    "session_key" to GeminiSchema("STRING"),
+                ),
+                required = listOf("session_key"),
+            ),
+        ),
+    )
+}

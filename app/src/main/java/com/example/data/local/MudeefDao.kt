@@ -18,7 +18,7 @@ interface MudeefDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCatalogItems(items: List<CatalogItemEntity>)
 
-    @Query("DELETE FROM catalog_items WHERE type = :type")
+    @Query("DELETE FROM catalog_items WHERE type = :type AND id NOT LIKE 'ikea_%'")
     suspend fun deleteByType(type: String)
 
     @Transaction

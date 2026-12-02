@@ -8,6 +8,7 @@ import com.example.data.model.ArchivedOrder
 import com.example.data.model.CartItem
 import com.example.data.model.CatalogItem
 import com.example.data.model.CatalogType
+import com.example.data.model.ChatCategoryCard
 import com.example.data.model.ChatMessage
 import com.example.data.model.MudeefMoshi
 import com.example.data.model.RealtimeStatus
@@ -51,6 +52,9 @@ class MudeefRepository(
 
     private val _syncOverview = MutableStateFlow(SyncOverview())
     val syncOverview: StateFlow<SyncOverview> = _syncOverview.asStateFlow()
+
+    private val _categories = MutableStateFlow<List<ChatCategoryCard>>(emptyList())
+    val categoriesFlow: StateFlow<List<ChatCategoryCard>> = _categories.asStateFlow()
 
     val catalogFlow: Flow<List<CatalogItem>> = dao.observeCatalog().map { list ->
         list.map { it.toDomain() }
@@ -149,6 +153,22 @@ class MudeefRepository(
                     if (!id.isNullOrEmpty() && !name.isNullOrEmpty()) id to name else null
                 }.toMap()
 
+                val childCounts = categoryRows
+                    .mapNotNull { row ->
+                        (row["parent_id"] ?: row["parent_category_id"])?.toString()?.trim()
+                            ?.takeIf { it.isNotEmpty() && it != "null" }
+                    }
+                    .groupingBy { it }
+                    .eachCount()
+
+                _categories.value = categoryRows.mapNotNull { row ->
+                    SupabaseRecordMapper.mapCategoryRow(
+                        row = row,
+                        storeNameById = storeNameById,
+                        childCountByParent = childCounts,
+                    )
+                }
+
                 val items = itemRows.mapNotNull { row ->
                     SupabaseRecordMapper.mapItemRow(
                         row = row,
@@ -188,6 +208,14 @@ class MudeefRepository(
     suspend fun getCatalogSnapshot(): List<CatalogItem> =
         dao.getCatalogOnce().map { it.toDomain() }
 
+    suspend fun upsertExternalCatalogItems(items: List<CatalogItem>) {
+        if (items.isNotEmpty()) {
+            dao.upsertCatalogItems(items.map { it.toEntity() })
+        }
+    }
+
+    fun getCategoriesSnapshot(): List<ChatCategoryCard> = _categories.value
+
     suspend fun getCartSnapshot(): List<CartItem> =
         dao.getCartItemsOnce().map { it.toDomain() }
 
@@ -203,6 +231,7 @@ class MudeefRepository(
                 isUser = true,
                 text = text,
                 matchedItemIds = "",
+                categoriesSerialized = "",
                 quickRepliesSerialized = "",
                 isAiPlaceholder = false,
                 createdAt = System.currentTimeMillis(),
@@ -213,6 +242,7 @@ class MudeefRepository(
     suspend fun saveAssistantMessage(
         text: String,
         matchedItems: List<CatalogItem>,
+        categories: List<ChatCategoryCard> = emptyList(),
         quickReplies: List<String> = emptyList(),
         isAiPlaceholder: Boolean,
     ) {
@@ -222,6 +252,7 @@ class MudeefRepository(
                 isUser = false,
                 text = text,
                 matchedItemIds = matchedItems.joinToString(",") { it.id },
+                categoriesSerialized = MudeefMoshi.encodeCategories(categories),
                 quickRepliesSerialized = MudeefMoshi.encodeStrings(quickReplies),
                 isAiPlaceholder = isAiPlaceholder,
                 createdAt = System.currentTimeMillis(),
@@ -233,7 +264,7 @@ class MudeefRepository(
         dao.clearChatMessages()
     }
 
-    suspend fun addToCart(item: CatalogItem): CartAddResult {
+    suspend fun addToCart(item: CatalogItem, qtyToAdd: Int = 1): CartAddResult {
         val current = dao.getCartItemsOnce()
         val targetStoreId = item.storeId.ifBlank { item.id }
         val existingStoreId = current.firstOrNull()?.storeId
@@ -245,7 +276,8 @@ class MudeefRepository(
         }
 
         val existingItem = if (replacedPreviousStore) null else current.firstOrNull { it.itemId == item.id }
-        val nextQty = (existingItem?.qty ?: 0) + 1
+        val safeDelta = qtyToAdd.coerceAtLeast(1)
+        val nextQty = (existingItem?.qty ?: 0) + safeDelta
         val entity = CartItemEntity(
             itemId = item.id,
             storeId = targetStoreId,
@@ -313,11 +345,19 @@ class MudeefRepository(
     suspend fun submitOrSaveOrder(
         customerArea: String,
         customerAddress: String,
+        paymentMethod: String = "cash",
+        deliveryFee: Double = 0.0,
+        customerName: String = "",
+        customerPhone: String = "",
+        customerEmail: String = "",
+        userId: String = "",
+        userAccessToken: String? = null,
     ): ArchivedOrder? {
         val current = dao.getCartItemsOnce().map { it.toDomain() }
         if (current.isEmpty()) return null
         val first = current.first()
-        val total = current.sumOf { it.lineTotal }
+        val subtotal = current.sumOf { it.lineTotal }
+        val total = subtotal + deliveryFee
         var status = "saved_local"
 
         val creds = credentialsProvider()
@@ -325,17 +365,31 @@ class MudeefRepository(
             runCatching {
                 withContext(Dispatchers.IO) {
                     val api = apiServiceFactory(creds)
-                    val payload = mapOf<String, Any?>(
+                    val bearerHeader = userAccessToken?.takeIf { it.isNotBlank() }?.let { "Bearer $it" }
+                    val basePayload = mapOf<String, Any?>(
                         "store_id" to first.storeId.removePrefix("store:"),
                         "total_amount" to total,
                         "currency_code" to first.currency,
                         "delivery_area" to customerArea,
                         "delivery_address" to customerAddress,
+                        "payment_method" to paymentMethod,
                         "status" to "pending",
                     )
-                    val res = api.createOrder(payload)
+                    val richPayload = basePayload + buildMap {
+                        if (userId.isNotBlank()) put("user_id", userId)
+                        if (customerName.isNotBlank()) put("customer_name", customerName)
+                        if (customerPhone.isNotBlank()) put("customer_phone", customerPhone)
+                        if (customerEmail.isNotBlank()) put("customer_email", customerEmail)
+                    }
+                    val res = api.createOrder(richPayload, authorization = bearerHeader)
                     if (res.isSuccessful) {
                         status = "submitted_supabase"
+                    } else if (res.code() == 400 && richPayload.size > basePayload.size) {
+                        // Retry with minimal schema columns if optional contact columns don't exist in orders table
+                        val retry = api.createOrder(basePayload, authorization = bearerHeader)
+                        if (retry.isSuccessful) {
+                            status = "submitted_supabase"
+                        }
                     }
                 }
             }

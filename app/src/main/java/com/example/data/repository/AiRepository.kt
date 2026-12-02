@@ -3,174 +3,108 @@ package com.example.data.repository
 import com.example.data.model.CartItem
 import com.example.data.model.CatalogItem
 import com.example.data.model.CatalogType
+import com.example.data.model.ChatCategoryCard
 import com.example.data.model.ChatMessage
-import com.example.data.model.MudeefMoshi
+import com.example.data.model.CountryCurrencyMeta
+import com.example.data.model.DeliveryAddress
 import com.example.data.remote.GeminiApiService
 import com.example.data.remote.GeminiConfig
 import com.example.data.remote.GeminiContent
 import com.example.data.remote.GeminiCredentials
+import com.example.data.remote.GeminiFunctionCall
+import com.example.data.remote.GeminiFunctionResponse
 import com.example.data.remote.GeminiGenerateRequest
 import com.example.data.remote.GeminiGenerationConfig
 import com.example.data.remote.GeminiPart
 import com.example.data.remote.GeminiServiceFactory
+import com.example.data.remote.IkeaRapidApiClient
 import com.example.data.remote.SupabaseCredentials
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import java.util.Locale
 
 data class SmartChatReply(
     val text: String,
     val matchedItems: List<CatalogItem>,
+    val categories: List<ChatCategoryCard> = emptyList(),
     val quickReplies: List<String> = emptyList(),
     val isPlaceholderResponse: Boolean = false,
     val openCartRequested: Boolean = false,
+    val openAuthRequested: Boolean = false,
+    val updatedLang: String? = null,
+    val updatedGuestArea: String? = null,
+    val updatedAddress: DeliveryAddress? = null,
     val diagnosticNote: String? = null,
 )
+
+interface MudeefToolExecutor {
+    suspend fun addToCart(item: CatalogItem, qty: Int): CartAddResult
+    suspend fun clearCart()
+    suspend fun archiveCurrentCart(): Boolean
+    suspend fun submitOrder(
+        area: String,
+        address: String,
+        paymentMethod: String,
+        deliveryFee: Double,
+    ): String?
+    suspend fun cacheExternalItems(items: List<CatalogItem>) {}
+}
 
 interface AiRepository {
     suspend fun generateCatalogReply(
         userQuery: String,
         catalog: List<CatalogItem>,
+        categories: List<ChatCategoryCard>,
         credentials: SupabaseCredentials,
-        isArabicLocale: Boolean,
+        sessionContext: MudeefSessionContext,
         history: List<ChatMessage> = emptyList(),
-        cartItems: List<CartItem> = emptyList(),
+        toolExecutor: MudeefToolExecutor? = null,
         lastSyncError: String? = null,
     ): SmartChatReply
 }
 
-internal data class GeminiStructuredPayload(
-    val reply: String? = null,
-    val matchedIds: List<String>? = null,
-    val quickReplies: List<String>? = null,
-    val openCart: Boolean? = null,
-)
-
-internal data class GeminiCatalogPromptItem(
-    val id: String,
-    val type: String,
-    val name_en: String,
-    val name_ar: String,
-    val store: String,
-    val category: String,
-    val price: Double?,
-    val discounted_price: Double?,
-    val currency: String,
-    val location: String,
-    val available: Boolean,
-    val description: String,
-)
-
-object GeminiResponseParser {
-    private val payloadAdapter by lazy {
-        MudeefMoshi.instance.adapter(GeminiStructuredPayload::class.java)
-    }
-
-    fun parseStructuredResponse(
-        rawText: String,
-        catalog: List<CatalogItem>,
-    ): SmartChatReply {
-        val cleanedJson = extractJsonObject(rawText)
-        val parsed = runCatching { payloadAdapter.fromJson(cleanedJson) }.getOrNull()
-
-        if (parsed == null || parsed.reply.isNullOrBlank()) {
-            val fallbackText = rawText
-                .replace("```json", "")
-                .replace("```", "")
-                .trim()
-            return SmartChatReply(
-                text = fallbackText,
-                matchedItems = emptyList(),
-                quickReplies = emptyList(),
-                isPlaceholderResponse = false,
-            )
-        }
-
-        val catalogById = catalog.associateBy { it.id }
-        val catalogByRawId = catalog.associateBy { it.id.substringAfter(":") }
-        val matched = parsed.matchedIds.orEmpty()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
-            .mapNotNull { id -> catalogById[id] ?: catalogByRawId[id] }
-            .take(8)
-
-        val quickReplies = parsed.quickReplies.orEmpty()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
-            .take(5)
-
-        return SmartChatReply(
-            text = parsed.reply.trim(),
-            matchedItems = matched,
-            quickReplies = quickReplies,
-            isPlaceholderResponse = false,
-            openCartRequested = parsed.openCart == true,
-        )
-    }
-
-    private fun extractJsonObject(raw: String): String {
-        val stripped = raw.trim()
-            .removePrefix("```json")
-            .removePrefix("```")
-            .removeSuffix("```")
-            .trim()
-        val firstBrace = stripped.indexOf('{')
-        val lastBrace = stripped.lastIndexOf('}')
-        return if (firstBrace >= 0 && lastBrace > firstBrace) {
-            stripped.substring(firstBrace, lastBrace + 1)
-        } else {
-            stripped
-        }
-    }
-}
-
 /**
- * Gemini-powered bilingual (Gulf Arabic + English) Mudeef concierge grounded strictly
- * in the live Supabase catalog (`stores`, `items`, `categories`) and user cart state.
- * Falls back cleanly to [PlaceholderSmartChatRepository] when GEMINI_API_KEY is missing or offline.
+ * Kotlin conversion of Mudeef `chatEngine.ts` (Gemini multi-turn Function Calling loop
+ * with 8 agentic rounds, multi-model failover, Gulf/English auto-detection, live Supabase
+ * catalog/category tools, and cart/checkout state management).
  */
 class GeminiSmartChatRepository(
     private val geminiCredentialsProvider: () -> GeminiCredentials = { GeminiConfig.current() },
     private val geminiService: GeminiApiService = GeminiServiceFactory.create(),
-    private val localFallback: PlaceholderSmartChatRepository = PlaceholderSmartChatRepository(),
+    private val ikeaClient: IkeaRapidApiClient = IkeaRapidApiClient(),
+    private val localFallback: PlaceholderSmartChatRepository = PlaceholderSmartChatRepository(ikeaClient = ikeaClient),
 ) : AiRepository {
 
     private val modelCandidates = listOf(
         "gemini-2.5-flash",
         "gemini-2.0-flash",
+        "gemini-4-hydrogen",
+        "gemini-3.5-flash-lite",
     )
-
-    private val promptCatalogAdapter by lazy {
-        val type = com.squareup.moshi.Types.newParameterizedType(
-            List::class.java,
-            GeminiCatalogPromptItem::class.java,
-        )
-        MudeefMoshi.instance.adapter<List<GeminiCatalogPromptItem>>(type)
-    }
 
     override suspend fun generateCatalogReply(
         userQuery: String,
         catalog: List<CatalogItem>,
+        categories: List<ChatCategoryCard>,
         credentials: SupabaseCredentials,
-        isArabicLocale: Boolean,
+        sessionContext: MudeefSessionContext,
         history: List<ChatMessage>,
-        cartItems: List<CartItem>,
+        toolExecutor: MudeefToolExecutor?,
         lastSyncError: String?,
     ): SmartChatReply {
-        val prefersArabic = isArabicLocale || containsArabic(userQuery)
+        val prefersArabic = sessionContext.lang == "ar" || containsArabic(userQuery)
         val geminiCreds = geminiCredentialsProvider()
 
         if (!geminiCreds.isConfigured) {
             val fallback = localFallback.generateCatalogReply(
                 userQuery = userQuery,
                 catalog = catalog,
+                categories = categories,
                 credentials = credentials,
-                isArabicLocale = prefersArabic,
+                sessionContext = sessionContext,
                 history = history,
-                cartItems = cartItems,
+                toolExecutor = toolExecutor,
                 lastSyncError = lastSyncError,
             )
             val missingKeyNotice = if (prefersArabic) {
@@ -188,176 +122,723 @@ class GeminiSmartChatRepository(
             return localFallback.generateCatalogReply(
                 userQuery = userQuery,
                 catalog = catalog,
+                categories = categories,
                 credentials = credentials,
-                isArabicLocale = prefersArabic,
+                sessionContext = sessionContext,
                 history = history,
-                cartItems = cartItems,
+                toolExecutor = toolExecutor,
                 lastSyncError = lastSyncError,
             )
         }
 
-        val systemInstruction = buildSystemPrompt(
-            prefersArabic = prefersArabic,
-            catalog = catalog,
-            cartItems = cartItems,
-            supabaseConnected = credentials.isConfigured,
-            lastSyncError = lastSyncError,
+        var workingContext = sessionContext
+        val workingCatalog = catalog.toMutableList()
+        var detectedLang: String? = null
+        var updatedArea: String? = null
+        var updatedAddress: DeliveryAddress? = null
+        var turnProducts: List<CatalogItem> = emptyList()
+        var turnCategories: List<ChatCategoryCard> = emptyList()
+        var addedToCartInTurn = false
+        var completedOrderInTurn = false
+        var openCartRequested = false
+        var openAuthRequested = false
+
+        val currentContents = mutableListOf<GeminiContent>()
+        history.takeLast(16).forEach { msg ->
+            if (msg.text.isNotBlank()) {
+                currentContents.add(
+                    GeminiContent(
+                        role = if (msg.isUser) "user" else "model",
+                        parts = listOf(GeminiPart(text = msg.text)),
+                    ),
+                )
+            }
+        }
+        currentContents.add(
+            GeminiContent(
+                role = "user",
+                parts = listOf(GeminiPart(text = userQuery)),
+            ),
         )
 
-        val conversationContents = buildList {
-            history.takeLast(8).forEach { msg ->
-                if (msg.text.isNotBlank()) {
-                    add(
-                        GeminiContent(
-                            role = if (msg.isUser) "user" else "model",
-                            parts = listOf(GeminiPart(text = msg.text)),
+        val tools = MudeefPromptAndTools.buildTools()
+
+        return withContext(Dispatchers.IO) {
+            var finalReply = ""
+            var lastError: String? = null
+
+            for (round in 0 until 8) {
+                val systemPrompt = MudeefPromptAndTools.buildSystemPrompt(workingContext)
+                var candidateParts: List<GeminiPart>? = null
+
+                for (attempt in 0 until 2) {
+                    if (attempt > 0) {
+                        delay(600L * attempt)
+                    }
+                    for (model in modelCandidates) {
+                        val isGemini4 = model.startsWith("gemini-4-")
+                        val request = GeminiGenerateRequest(
+                            systemInstruction = GeminiContent(
+                                role = "system",
+                                parts = listOf(GeminiPart(text = systemPrompt)),
+                            ),
+                            contents = currentContents,
+                            tools = tools,
+                            generationConfig = GeminiGenerationConfig(
+                                temperature = if (isGemini4) null else 0.7,
+                                maxOutputTokens = 1024,
+                                responseMimeType = null,
+                            ),
+                        )
+
+                        try {
+                            val response = geminiService.generateContent(
+                                model = model,
+                                apiKey = geminiCreds.apiKey,
+                                request = request,
+                            )
+                            if (response.isSuccessful) {
+                                val parts = response.body()
+                                    ?.candidates
+                                    ?.firstOrNull()
+                                    ?.content
+                                    ?.parts
+                                if (!parts.isNullOrEmpty()) {
+                                    candidateParts = parts
+                                    lastError = null
+                                    break
+                                }
+                            } else {
+                                val code = response.code()
+                                val errBody = response.errorBody()?.string().orEmpty()
+                                lastError = "Gemini HTTP $code ($model): ${errBody.take(160)}"
+                                if (isFallbackEligibleError(code, errBody)) {
+                                    continue
+                                } else {
+                                    break
+                                }
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            lastError = e.message ?: "Network error ($model)"
+                            if (!isFallbackEligibleError(0, lastError)) break
+                        }
+                    }
+                    if (candidateParts != null) break
+                }
+
+                if (candidateParts == null) break
+
+                val functionCalls = candidateParts.mapNotNull { it.functionCall }
+                val textParts = candidateParts.mapNotNull { it.text }.filter { it.isNotBlank() }
+
+                if (functionCalls.isEmpty()) {
+                    finalReply = textParts.joinToString("\n").trim()
+                    break
+                }
+
+                // Record model function-call turn
+                currentContents.add(GeminiContent(role = "model", parts = candidateParts))
+
+                // Execute all tool calls
+                val responseParts = mutableListOf<GeminiPart>()
+                for (call in functionCalls) {
+                    val outcome = executeToolCall(
+                        call = call,
+                        catalog = workingCatalog,
+                        categories = categories,
+                        context = workingContext,
+                        toolExecutor = toolExecutor,
+                    )
+                    if (outcome.newlyFetchedItems.isNotEmpty()) {
+                        val newIds = outcome.newlyFetchedItems.map { it.id }.toSet()
+                        workingCatalog.removeAll { it.id in newIds }
+                        workingCatalog.addAll(outcome.newlyFetchedItems)
+                        toolExecutor?.cacheExternalItems(outcome.newlyFetchedItems)
+                    }
+                    outcome.updatedLang?.let {
+                        detectedLang = it
+                        workingContext = workingContext.copy(lang = it)
+                    }
+                    outcome.updatedGuestArea?.let {
+                        updatedArea = it
+                        workingContext = workingContext.copy(guestArea = it)
+                    }
+                    outcome.updatedAddress?.let {
+                        updatedAddress = it
+                        workingContext = workingContext.copy(deliveryAddress = it)
+                    }
+                    outcome.updatedCart?.let {
+                        workingContext = workingContext.copy(cartItems = it)
+                    }
+                    if (outcome.products.isNotEmpty()) {
+                        turnProducts = outcome.products
+                    }
+                    if (outcome.categories.isNotEmpty()) {
+                        turnCategories = outcome.categories
+                    }
+                    if (outcome.addedToCart) addedToCartInTurn = true
+                    if (outcome.completedOrder) completedOrderInTurn = true
+                    if (outcome.openCart) openCartRequested = true
+                    if (outcome.openAuth) openAuthRequested = true
+
+                    responseParts.add(
+                        GeminiPart(
+                            functionResponse = GeminiFunctionResponse(
+                                name = call.name,
+                                response = outcome.payload,
+                            ),
                         ),
                     )
                 }
+
+                currentContents.add(GeminiContent(role = "user", parts = responseParts))
             }
-            add(
-                GeminiContent(
-                    role = "user",
-                    parts = listOf(GeminiPart(text = userQuery)),
-                ),
-            )
-        }
 
-        val request = GeminiGenerateRequest(
-            systemInstruction = GeminiContent(
-                role = "system",
-                parts = listOf(GeminiPart(text = systemInstruction)),
-            ),
-            contents = conversationContents,
-            generationConfig = GeminiGenerationConfig(
-                temperature = 0.35,
-                maxOutputTokens = 2048,
-                responseMimeType = "application/json",
-            ),
-        )
+            if (finalReply.isBlank()) {
+                val fallback = localFallback.generateCatalogReply(
+                    userQuery = userQuery,
+                    catalog = catalog,
+                    categories = categories,
+                    credentials = credentials,
+                    sessionContext = workingContext,
+                    history = history,
+                    toolExecutor = toolExecutor,
+                    lastSyncError = lastSyncError,
+                )
+                return@withContext fallback.copy(
+                    isPlaceholderResponse = true,
+                    diagnosticNote = lastError,
+                )
+            }
 
-        return withContext(Dispatchers.IO) {
-            var lastError: String? = null
-            for (model in modelCandidates) {
-                try {
-                    val response = geminiService.generateContent(
-                        model = model,
-                        apiKey = geminiCreds.apiKey,
-                        request = request,
-                    )
-                    if (response.isSuccessful) {
-                        val rawText = response.body()
-                            ?.candidates
-                            ?.firstOrNull()
-                            ?.content
-                            ?.parts
-                            ?.mapNotNull { it.text }
-                            ?.joinToString("\n")
-                            .orEmpty()
+            val cleanReply = if (turnProducts.isNotEmpty()) {
+                MudeefPromptAndTools.stripRawImageLinks(finalReply)
+            } else {
+                finalReply
+            }
 
-                        if (rawText.isNotBlank()) {
-                            val parsed = GeminiResponseParser.parseStructuredResponse(rawText, catalog)
-                            if (parsed.text.isNotBlank()) {
-                                return@withContext parsed
-                            }
-                        }
-                        lastError = "Empty Gemini response from $model"
-                    } else {
-                        val errRaw = response.errorBody()?.string().orEmpty()
-                        lastError = "Gemini HTTP ${response.code()} ($model): ${errRaw.take(160)}"
-                        // Do not retry on auth/bad-key errors
-                        if (response.code() in listOf(400, 401, 403)) break
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    lastError = e.message ?: "Network error calling $model"
+            val finalArabic = (detectedLang ?: workingContext.lang) == "ar"
+            val quickReplies = when {
+                addedToCartInTurn && !completedOrderInTurn -> if (finalArabic) {
+                    listOf("🛒 فتح السلة والأرشيف", "🔍 أبحث عن صنف آخر", "🗑️ مسح السلة")
+                } else {
+                    listOf("🛒 Open Cart & Archive", "🔍 Search another item", "🗑️ Clear cart")
                 }
+                turnCategories.isNotEmpty() -> if (finalArabic) {
+                    listOf("✨ المتاجر المتاحة", "🍕 أبي أطلب وجبة")
+                } else {
+                    listOf("✨ Active stores", "🍕 Order food")
+                }
+                else -> emptyList()
             }
 
-            val fallback = localFallback.generateCatalogReply(
-                userQuery = userQuery,
-                catalog = catalog,
-                credentials = credentials,
-                isArabicLocale = prefersArabic,
-                history = history,
-                cartItems = cartItems,
-                lastSyncError = lastSyncError,
-            )
-            fallback.copy(
-                isPlaceholderResponse = true,
-                diagnosticNote = lastError,
+            SmartChatReply(
+                text = cleanReply,
+                matchedItems = turnProducts,
+                categories = turnCategories,
+                quickReplies = quickReplies,
+                isPlaceholderResponse = false,
+                openCartRequested = openCartRequested,
+                openAuthRequested = openAuthRequested,
+                updatedLang = detectedLang,
+                updatedGuestArea = updatedArea,
+                updatedAddress = updatedAddress,
             )
         }
     }
 
-    private fun buildSystemPrompt(
-        prefersArabic: Boolean,
+    private data class ToolOutcome(
+        val payload: Map<String, Any?>,
+        val products: List<CatalogItem> = emptyList(),
+        val categories: List<ChatCategoryCard> = emptyList(),
+        val newlyFetchedItems: List<CatalogItem> = emptyList(),
+        val addedToCart: Boolean = false,
+        val completedOrder: Boolean = false,
+        val openCart: Boolean = false,
+        val openAuth: Boolean = false,
+        val updatedLang: String? = null,
+        val updatedGuestArea: String? = null,
+        val updatedAddress: DeliveryAddress? = null,
+        val updatedCart: List<CartItem>? = null,
+    )
+
+    private suspend fun executeToolCall(
+        call: GeminiFunctionCall,
         catalog: List<CatalogItem>,
-        cartItems: List<CartItem>,
-        supabaseConnected: Boolean,
-        lastSyncError: String?,
-    ): String {
-        val compactCatalog = catalog.take(60).map { item ->
-            GeminiCatalogPromptItem(
-                id = item.id,
-                type = item.type.code,
-                name_en = item.name,
-                name_ar = item.nameAr,
-                store = item.parentName,
-                category = item.category,
-                price = item.price,
-                discounted_price = item.discountedPrice,
-                currency = item.currency,
-                location = item.location,
-                available = item.isAvailable,
-                description = item.description,
-            )
-        }
-        val catalogJson = promptCatalogAdapter.toJson(compactCatalog)
-        val cartSummary = if (cartItems.isEmpty()) {
-            "Cart is currently empty."
-        } else {
-            val total = cartItems.sumOf { it.lineTotal }
-            val curr = cartItems.firstOrNull()?.currency ?: "KWD"
-            cartItems.joinToString("; ") {
-                "${it.nameAr.ifBlank { it.name }} x${it.qty} (${String.format(Locale.US, "%.3f", it.lineTotal)} $curr)"
-            } + " | Subtotal: ${String.format(Locale.US, "%.3f", total)} $curr"
-        }
+        categories: List<ChatCategoryCard>,
+        context: MudeefSessionContext,
+        toolExecutor: MudeefToolExecutor?,
+    ): ToolOutcome {
+        val args = call.args.orEmpty()
+        val preferArabic = (args["lang"]?.toString() ?: context.lang) == "ar"
+        val currencyMeta = CountryCurrencyMeta.forCountry(context.countryCode)
 
-        val responseLangRule = if (prefersArabic) {
-            "Respond naturally in friendly Gulf Arabic (مُضيف concierge tone, warm and concise)."
-        } else {
-            "Respond naturally in friendly, concise English (Mudeef concierge tone)."
-        }
-
-        return """
-            You are Mudeef (مُضيف), an AI shopping, restaurant, meal, and local services concierge connected directly to the live Supabase catalog.
-            $responseLangRule
-            
-            STRICT DATA GROUNDING RULES:
-            1. ONLY recommend or quote stores, restaurants, meals, products, areas, or prices that exist in the LIVE SUPABASE CATALOG JSON below.
-            2. NEVER invent restaurants, menu items, prices, stock, or delivery fees that are not present in the catalog.
-            3. If `items` are empty or a user asks for a category not currently populated in Supabase, clearly tell the user what IS currently in Supabase (e.g. active stores/restaurants) and invite them to explore those or ask another question.
-            4. Reference matching records accurately using their exact `id` values in `matchedIds` (max 6 IDs) so the app displays interactive cards right under your message.
-            5. Suggest 2 to 4 concise, helpful `quickReplies` strings in the user's language (no more than 4 words each).
-            6. Set `openCart` to true ONLY if the user explicitly asks to open/review their cart or checkout.
-            
-            Supabase status: ${if (supabaseConnected) "connected" else "not configured"} ${lastSyncError?.let { "| sync note: $it" }.orEmpty()}
-            Total live records: ${catalog.size}
-            CURRENT USER CART: $cartSummary
-            
-            LIVE SUPABASE CATALOG JSON:
-            $catalogJson
-            
-            Return ONLY a valid JSON object matching this exact schema:
-            {
-              "reply": "Conversational concierge answer in user's language",
-              "matchedIds": ["store:...", "item:..."],
-              "quickReplies": ["chip 1", "chip 2"],
-              "openCart": false
+        return when (call.name) {
+            "update_session_language" -> {
+                val lang = if (args["lang"]?.toString() == "en") "en" else "ar"
+                ToolOutcome(
+                    payload = mapOf("ok" to true, "lang" to lang),
+                    updatedLang = lang,
+                )
             }
-        """.trimIndent()
+
+            "set_guest_area" -> {
+                val area = args["area"]?.toString()?.trim().orEmpty()
+                ToolOutcome(
+                    payload = mapOf("ok" to area.isNotEmpty(), "area" to area),
+                    updatedGuestArea = area.takeIf { it.isNotEmpty() },
+                )
+            }
+
+            "list_catalog_entities" -> {
+                val entityType = args["entity_type"]?.toString()?.lowercase() ?: "all"
+                val areaFilter = args["area"]?.toString()?.trim().orEmpty()
+                val activeEntities = catalog
+                    .filter { it.isAvailable && it.id.startsWith("store:") }
+                    .filter {
+                        when (entityType) {
+                            "restaurant", "cafe" -> it.type == CatalogType.RESTAURANT
+                            "store" -> it.type == CatalogType.STORE
+                            "company" -> it.type == CatalogType.SERVICE || it.type == CatalogType.STORE
+                            else -> true
+                        }
+                    }
+                    .sortedByDescending {
+                        if (areaFilter.isNotEmpty() && it.location.contains(areaFilter, ignoreCase = true)) 1 else 0
+                    }
+                    .take(8)
+
+                ToolOutcome(
+                    payload = mapOf(
+                        "ok" to true,
+                        "count" to activeEntities.size,
+                        "entities" to activeEntities.map { serializeCatalogItem(it, preferArabic) },
+                    ),
+                    products = activeEntities,
+                )
+            }
+
+            "browse_store_categories" -> {
+                val storeId = args["store_id"]?.toString()?.trim()?.removePrefix("store:").orEmpty()
+                val parentCatId = args["parent_category_id"]?.toString()?.trim().orEmpty()
+                val ikeaStore = catalog.firstOrNull { it.id.startsWith("store:") && IkeaRapidApiClient.isIkeaStore(it) }
+                val ikeaNode = IkeaRapidApiClient.findCategoryNode(parentCatId)
+                val isIkeaTarget = (ikeaStore != null && storeId == ikeaStore.storeId) ||
+                    storeId.equals("ikea", ignoreCase = true) ||
+                    ikeaNode != null
+
+                val filteredCats = categories.filter { cat ->
+                    val matchesStore = storeId.isEmpty() || cat.storeId == storeId
+                    val matchesParent = if (parentCatId.isEmpty()) {
+                        cat.parentId.isBlank()
+                    } else {
+                        cat.parentId == parentCatId
+                    }
+                    matchesStore && matchesParent
+                }.take(10)
+
+                if (filteredCats.isNotEmpty()) {
+                    ToolOutcome(
+                        payload = mapOf(
+                            "ok" to true,
+                            "categories_count" to filteredCats.size,
+                            "categories" to filteredCats.map {
+                                mapOf(
+                                    "id" to it.id,
+                                    "name" to it.displayName(preferArabic),
+                                    "store_id" to it.storeId,
+                                    "store_name" to it.storeName,
+                                    "child_count" to it.childCount,
+                                )
+                            },
+                            "items_count" to 0,
+                            "items" to emptyList<Any>(),
+                        ),
+                        categories = filteredCats,
+                    )
+                } else if (isIkeaTarget) {
+                    val resolvedStoreId = ikeaStore?.storeId?.ifBlank { "ikea" } ?: "ikea"
+                    val resolvedStoreName = ikeaStore?.displayName(preferArabic)
+                        ?: if (preferArabic) "ايكيا" else "IKEA"
+                    val resolvedCountry = ikeaStore?.countryCode?.ifBlank { context.countryCode } ?: context.countryCode
+
+                    if (parentCatId.isEmpty()) {
+                        val catResp = ikeaClient.fetchIkeaCategoriesLive(
+                            countryCode = resolvedCountry,
+                            lang = if (preferArabic) "ar" else "en",
+                        )
+                        val cards = IkeaRapidApiClient.toChatCategoryCards(
+                            nodes = catResp.categories,
+                            storeId = resolvedStoreId,
+                            storeName = resolvedStoreName,
+                        )
+                        ToolOutcome(
+                            payload = mapOf(
+                                "ok" to true,
+                                "source" to catResp.source,
+                                "categories_count" to cards.size,
+                                "categories" to cards.map {
+                                    mapOf(
+                                        "id" to it.id,
+                                        "name" to it.displayName(preferArabic),
+                                        "store_id" to it.storeId,
+                                        "store_name" to it.storeName,
+                                        "child_count" to it.childCount,
+                                    )
+                                },
+                                "items_count" to 0,
+                                "items" to emptyList<Any>(),
+                            ),
+                            categories = cards,
+                        )
+                    } else if (ikeaNode != null && ikeaNode.children.isNotEmpty()) {
+                        val childCards = IkeaRapidApiClient.toChatCategoryCards(
+                            nodes = ikeaNode.children,
+                            storeId = resolvedStoreId,
+                            storeName = resolvedStoreName,
+                            parentId = ikeaNode.id,
+                        )
+                        ToolOutcome(
+                            payload = mapOf(
+                                "ok" to true,
+                                "categories_count" to childCards.size,
+                                "categories" to childCards.map {
+                                    mapOf(
+                                        "id" to it.id,
+                                        "name" to it.displayName(preferArabic),
+                                        "store_id" to it.storeId,
+                                        "store_name" to it.storeName,
+                                        "child_count" to it.childCount,
+                                    )
+                                },
+                                "items_count" to 0,
+                                "items" to emptyList<Any>(),
+                            ),
+                            categories = childCards,
+                        )
+                    } else {
+                        val queryTerm = if (preferArabic) {
+                            ikeaNode?.queryAr?.ifBlank { ikeaNode.nameAr } ?: parentCatId
+                        } else {
+                            ikeaNode?.queryEn?.ifBlank { ikeaNode.nameEn } ?: parentCatId
+                        }
+                        val ikeaRes = ikeaClient.searchIkeaLive(
+                            query = queryTerm,
+                            countryCode = resolvedCountry,
+                            lang = if (preferArabic) "ar" else "en",
+                            limit = 8,
+                            endpointUrl = ikeaStore?.posEndpointUrl,
+                            categoryId = ikeaNode?.categoryId,
+                        )
+                        val mappedItems = ikeaRes.items.map {
+                            it.toCatalogItem(
+                                storeId = resolvedStoreId,
+                                storeNameAr = ikeaStore?.nameAr.orEmpty().ifBlank { "ايكيا" },
+                                storeNameEn = ikeaStore?.name.orEmpty().ifBlank { "IKEA" },
+                                countryCode = resolvedCountry,
+                                preferArabic = preferArabic,
+                            )
+                        }
+                        ToolOutcome(
+                            payload = mapOf(
+                                "ok" to ikeaRes.ok,
+                                "ikea_configured" to ikeaRes.configured,
+                                "ikea_not_configured" to !ikeaRes.configured,
+                                "error" to ikeaRes.error,
+                                "categories_count" to 0,
+                                "categories" to emptyList<Any>(),
+                                "items_count" to mappedItems.size,
+                                "items" to mappedItems.map { serializeCatalogItem(it, preferArabic) },
+                            ),
+                            products = mappedItems,
+                            newlyFetchedItems = mappedItems,
+                        )
+                    }
+                } else {
+                    val catItems = catalog.filter { item ->
+                        item.isAvailable &&
+                            (item.id.startsWith("item:") || item.id.startsWith("ikea_")) &&
+                            (storeId.isEmpty() || item.storeId == storeId) &&
+                            (parentCatId.isEmpty() || item.categoryId == parentCatId)
+                    }.take(8)
+                    ToolOutcome(
+                        payload = mapOf(
+                            "ok" to true,
+                            "categories_count" to 0,
+                            "categories" to emptyList<Any>(),
+                            "items_count" to catItems.size,
+                            "items" to catItems.map { serializeCatalogItem(it, preferArabic) },
+                        ),
+                        products = catItems,
+                    )
+                }
+            }
+
+            "search_catalog_and_promos" -> {
+                val query = args["query"]?.toString().orEmpty()
+                val storeId = args["store_id"]?.toString()?.trim()?.removePrefix("store:").orEmpty()
+                val entityType = args["entity_type"]?.toString()?.lowercase() ?: "all"
+                val area = args["area"]?.toString()?.trim() ?: context.guestArea.orEmpty()
+                val ikeaStore = catalog.firstOrNull { it.id.startsWith("store:") && IkeaRapidApiClient.isIkeaStore(it) }
+
+                val basePool = catalog
+                    .filter { it.isAvailable }
+                    .filter { storeId.isEmpty() || it.storeId == storeId }
+                    .filter {
+                        when (entityType) {
+                            "restaurant", "cafe" -> it.type == CatalogType.RESTAURANT || it.type == CatalogType.MEAL
+                            "store" -> it.type == CatalogType.STORE || it.id.startsWith("item:") || it.id.startsWith("ikea_")
+                            "meal" -> it.type == CatalogType.MEAL
+                            "service", "company" -> it.type == CatalogType.SERVICE || it.type == CatalogType.STORE
+                            else -> true
+                        }
+                    }
+
+                val localMatched = if (query.isBlank()) {
+                    basePool
+                } else {
+                    localFallback.rankMatches("$query $area".trim(), basePool)
+                }
+
+                val targetsIkea = (ikeaStore != null && storeId == ikeaStore.storeId) ||
+                    storeId.equals("ikea", ignoreCase = true) ||
+                    IkeaRapidApiClient.looksLikeIkeaQuery(query)
+
+                if (targetsIkea) {
+                    val resolvedStoreId = ikeaStore?.storeId?.ifBlank { "ikea" } ?: "ikea"
+                    val resolvedCountry = ikeaStore?.countryCode?.ifBlank { context.countryCode } ?: context.countryCode
+                    val ikeaRes = ikeaClient.searchIkeaLive(
+                        query = query,
+                        countryCode = resolvedCountry,
+                        lang = if (preferArabic) "ar" else "en",
+                        limit = 8,
+                        endpointUrl = ikeaStore?.posEndpointUrl,
+                    )
+                    val liveItems = ikeaRes.items.map {
+                        it.toCatalogItem(
+                            storeId = resolvedStoreId,
+                            storeNameAr = ikeaStore?.nameAr.orEmpty().ifBlank { "ايكيا" },
+                            storeNameEn = ikeaStore?.name.orEmpty().ifBlank { "IKEA" },
+                            countryCode = resolvedCountry,
+                            preferArabic = preferArabic,
+                        )
+                    }
+                    val combined = (liveItems + localMatched)
+                        .distinctBy { it.id }
+                        .take(8)
+                    val fallbackCategories = if (!ikeaRes.configured || liveItems.isEmpty()) {
+                        IkeaRapidApiClient.toChatCategoryCards(
+                            nodes = IkeaRapidApiClient.DEFAULT_IKEA_CATEGORIES,
+                            storeId = resolvedStoreId,
+                            storeName = ikeaStore?.displayName(preferArabic)
+                                ?: if (preferArabic) "ايكيا" else "IKEA",
+                        )
+                    } else {
+                        emptyList()
+                    }
+                    ToolOutcome(
+                        payload = mapOf(
+                            "ok" to (ikeaRes.ok || combined.isNotEmpty()),
+                            "ikea_configured" to ikeaRes.configured,
+                            "ikea_not_configured" to !ikeaRes.configured,
+                            "ikea_error" to ikeaRes.error,
+                            "total" to combined.size,
+                            "items" to combined.map { serializeCatalogItem(it, preferArabic) },
+                        ),
+                        products = combined,
+                        categories = fallbackCategories,
+                        newlyFetchedItems = liveItems,
+                    )
+                } else {
+                    val ranked = localMatched.ifEmpty { basePool }.take(8)
+                    ToolOutcome(
+                        payload = mapOf(
+                            "ok" to true,
+                            "total" to ranked.size,
+                            "items" to ranked.map { serializeCatalogItem(it, preferArabic) },
+                        ),
+                        products = ranked,
+                    )
+                }
+            }
+
+            "add_to_cart" -> {
+                val rawId = args["item_id"]?.toString()?.trim().orEmpty()
+                val qty = (args["qty"] as? Number)?.toInt()?.coerceAtLeast(1) ?: 1
+                val target = catalog.firstOrNull {
+                    it.id == rawId || it.id.substringAfter(":") == rawId
+                }
+                if (target == null || toolExecutor == null) {
+                    ToolOutcome(
+                        payload = mapOf("ok" to false, "error" to "Item not found in catalog: $rawId"),
+                    )
+                } else {
+                    val result = toolExecutor.addToCart(target, qty)
+                    val updatedCart = context.cartItems
+                        .filterNot { result.replacedPreviousStore || it.itemId == result.addedItem.itemId } +
+                        result.addedItem
+                    ToolOutcome(
+                        payload = mapOf(
+                            "ok" to true,
+                            "added" to result.addedItem.displayName(preferArabic),
+                            "qty" to result.addedItem.qty,
+                            "unit_price" to result.addedItem.unitPrice,
+                            "subtotal" to result.subtotal,
+                            "item_count" to result.itemCount,
+                            "currency_code" to result.addedItem.currency,
+                            "replaced_previous_store_cart" to result.replacedPreviousStore,
+                        ),
+                        addedToCart = true,
+                        updatedCart = updatedCart,
+                    )
+                }
+            }
+
+            "clear_cart" -> {
+                toolExecutor?.clearCart()
+                ToolOutcome(
+                    payload = mapOf("ok" to true, "cart_count" to 0),
+                    updatedCart = emptyList(),
+                )
+            }
+
+            "archive_current_cart" -> {
+                val archived = toolExecutor?.archiveCurrentCart() ?: false
+                ToolOutcome(
+                    payload = mapOf("ok" to archived),
+                    updatedCart = if (archived) emptyList() else null,
+                )
+            }
+
+            "set_delivery_address" -> {
+                val addr = DeliveryAddress(
+                    area = args["area"]?.toString().orEmpty(),
+                    block = args["block"]?.toString().orEmpty(),
+                    street = args["street"]?.toString().orEmpty(),
+                    house = args["house"]?.toString().orEmpty(),
+                )
+                ToolOutcome(
+                    payload = mapOf("ok" to true, "address" to addr.summary()),
+                    updatedGuestArea = addr.area.takeIf { it.isNotBlank() },
+                    updatedAddress = addr,
+                )
+            }
+
+            "calculate_final_checkout" -> {
+                val cart = context.cartItems
+                val storeId = cart.firstOrNull()?.storeId.orEmpty()
+                val matchingStore = catalog.firstOrNull {
+                    it.id == "store:$storeId" || it.storeId == storeId
+                }
+                val deliveryFee = matchingStore?.deliveryFee ?: 0.0
+                val subtotal = cart.sumOf { it.lineTotal }
+                val total = subtotal + deliveryFee
+                ToolOutcome(
+                    payload = mapOf(
+                        "ok" to cart.isNotEmpty(),
+                        "store_name" to (matchingStore?.displayName(preferArabic) ?: cart.firstOrNull()?.storeName.orEmpty()),
+                        "subtotal" to subtotal,
+                        "delivery_fee" to deliveryFee,
+                        "total" to total,
+                        "currency_code" to (cart.firstOrNull()?.currency ?: currencyMeta.currencyCode),
+                        "eta_mins" to (matchingStore?.avgEtaMins ?: 40),
+                    ),
+                )
+            }
+
+            "complete_order_checkout" -> {
+                val method = args["payment_method"]?.toString()?.lowercase() ?: "cash"
+                val cart = context.cartItems
+                if (cart.isEmpty() || toolExecutor == null) {
+                    ToolOutcome(payload = mapOf("ok" to false, "error" to "Cart is empty"))
+                } else if (context.currentUser == null) {
+                    ToolOutcome(
+                        payload = mapOf(
+                            "ok" to false,
+                            "auth_required" to true,
+                            "error" to "User must sign in with Email/Password or Google before completing checkout.",
+                        ),
+                        openAuth = true,
+                    )
+                } else {
+                    val storeId = cart.firstOrNull()?.storeId.orEmpty()
+                    val matchingStore = catalog.firstOrNull {
+                        it.id == "store:$storeId" || it.storeId == storeId
+                    }
+                    val fee = matchingStore?.deliveryFee ?: 0.0
+                    val defaultSaved = context.savedAddresses.firstOrNull { it.isDefault }
+                        ?: context.savedAddresses.firstOrNull()
+                    val addr = context.deliveryAddress ?: defaultSaved?.toDeliveryAddress()
+                    val status = toolExecutor.submitOrder(
+                        area = addr?.area ?: context.guestArea.orEmpty(),
+                        address = addr?.summary().orEmpty(),
+                        paymentMethod = method,
+                        deliveryFee = fee,
+                    )
+                    ToolOutcome(
+                        payload = mapOf(
+                            "ok" to (status != null),
+                            "status" to (status ?: "error"),
+                            "payment_method" to method,
+                            "eta_mins" to (matchingStore?.avgEtaMins ?: 40),
+                            "total" to (cart.sumOf { it.lineTotal } + fee),
+                            "currency_code" to (cart.firstOrNull()?.currency ?: currencyMeta.currencyCode),
+                        ),
+                        completedOrder = status != null,
+                        updatedCart = if (status != null) emptyList() else null,
+                    )
+                }
+            }
+
+            "get_customer_insights" -> {
+                val past = context.archivedOrders
+                val favStore = past.groupingBy { it.storeName }
+                    .eachCount()
+                    .maxByOrNull { it.value }
+                    ?.key
+                ToolOutcome(
+                    payload = mapOf(
+                        "ok" to true,
+                        "total_orders" to past.size,
+                        "favorite_store" to (favStore ?: ""),
+                    ),
+                )
+            }
+
+            else -> ToolOutcome(payload = mapOf("error" to "Unknown tool: ${call.name}"))
+        }
+    }
+
+    private fun serializeCatalogItem(item: CatalogItem, preferArabic: Boolean): Map<String, Any?> =
+        mapOf(
+            "item_id" to item.id,
+            "store_id" to item.storeId,
+            "type" to item.type.code,
+            "name" to item.displayName(preferArabic),
+            "name_en" to item.name,
+            "name_ar" to item.nameAr,
+            "store_name" to item.parentName,
+            "category" to item.category,
+            "price" to item.price,
+            "discounted_price" to item.discountedPrice,
+            "delivery_fee" to item.deliveryFee,
+            "eta_mins" to item.avgEtaMins,
+            "currency_code" to item.currency,
+            "location" to item.location,
+            "available" to item.isAvailable,
+            "description" to item.description,
+        )
+
+    private fun isFallbackEligibleError(statusCode: Int, message: String?): Boolean {
+        if (statusCode in listOf(404, 429, 500, 502, 503, 504)) return true
+        val msg = message.orEmpty().lowercase()
+        return listOf(
+            "404", "429", "500", "502", "503", "504",
+            "unavailable", "resource_exhausted", "not_found",
+            "overloaded", "timeout", "failed",
+        ).any { msg.contains(it) }
     }
 
     private fun containsArabic(text: String): Boolean =
@@ -368,18 +849,153 @@ class GeminiSmartChatRepository(
  * Local bilingual (Arabic + English) smart-search engine wired directly to the live
  * Supabase catalog (`stores`, `items`, `categories`). Used as offline/unconfigured fallback.
  */
-class PlaceholderSmartChatRepository : AiRepository {
+class PlaceholderSmartChatRepository(
+    private val ikeaClient: IkeaRapidApiClient = IkeaRapidApiClient(),
+) : AiRepository {
 
     override suspend fun generateCatalogReply(
         userQuery: String,
         catalog: List<CatalogItem>,
+        categories: List<ChatCategoryCard>,
         credentials: SupabaseCredentials,
-        isArabicLocale: Boolean,
+        sessionContext: MudeefSessionContext,
         history: List<ChatMessage>,
-        cartItems: List<CartItem>,
+        toolExecutor: MudeefToolExecutor?,
         lastSyncError: String?,
     ): SmartChatReply {
-        val prefersArabic = isArabicLocale || containsArabic(userQuery)
+        val prefersArabic = sessionContext.lang == "ar" || containsArabic(userQuery)
+        val ikeaStore = catalog.firstOrNull { it.id.startsWith("store:") && IkeaRapidApiClient.isIkeaStore(it) }
+        val resolvedIkeaStoreId = ikeaStore?.storeId?.ifBlank { "ikea" } ?: "ikea"
+        val resolvedIkeaStoreName = ikeaStore?.displayName(prefersArabic)
+            ?: if (prefersArabic) "ايكيا" else "IKEA"
+        val resolvedCountry = ikeaStore?.countryCode?.ifBlank { sessionContext.countryCode }
+            ?: sessionContext.countryCode
+
+        val catIdMatch = Regex("category_id:\\s*([A-Za-z0-9_-]+)").find(userQuery)?.groupValues?.getOrNull(1)
+        val ikeaCatNode = catIdMatch?.let { IkeaRapidApiClient.findCategoryNode(it) }
+        if (ikeaCatNode != null) {
+            if (ikeaCatNode.children.isNotEmpty()) {
+                val childCards = IkeaRapidApiClient.toChatCategoryCards(
+                    nodes = ikeaCatNode.children,
+                    storeId = resolvedIkeaStoreId,
+                    storeName = resolvedIkeaStoreName,
+                    parentId = ikeaCatNode.id,
+                )
+                return SmartChatReply(
+                    text = if (prefersArabic) {
+                        "أقسام ${ikeaCatNode.nameAr} في $resolvedIkeaStoreName:"
+                    } else {
+                        "${ikeaCatNode.nameEn} departments in $resolvedIkeaStoreName:"
+                    },
+                    matchedItems = emptyList(),
+                    categories = childCards,
+                    quickReplies = defaultQuickReplies(prefersArabic),
+                    isPlaceholderResponse = false,
+                )
+            } else {
+                val queryTerm = if (prefersArabic) {
+                    ikeaCatNode.queryAr.ifBlank { ikeaCatNode.nameAr }
+                } else {
+                    ikeaCatNode.queryEn.ifBlank { ikeaCatNode.nameEn }
+                }
+                val ikeaRes = ikeaClient.searchIkeaLive(
+                    query = queryTerm,
+                    countryCode = resolvedCountry,
+                    lang = if (prefersArabic) "ar" else "en",
+                    limit = 8,
+                    endpointUrl = ikeaStore?.posEndpointUrl,
+                    categoryId = ikeaCatNode.categoryId,
+                )
+                if (ikeaRes.ok && ikeaRes.items.isNotEmpty()) {
+                    val liveItems = ikeaRes.items.map {
+                        it.toCatalogItem(
+                            storeId = resolvedIkeaStoreId,
+                            storeNameAr = ikeaStore?.nameAr.orEmpty().ifBlank { "ايكيا" },
+                            storeNameEn = ikeaStore?.name.orEmpty().ifBlank { "IKEA" },
+                            countryCode = resolvedCountry,
+                            preferArabic = prefersArabic,
+                        )
+                    }
+                    toolExecutor?.cacheExternalItems(liveItems)
+                    return SmartChatReply(
+                        text = if (prefersArabic) {
+                            "نتائج ${ikeaCatNode.nameAr} المباشرة من إيكيا (${liveItems.size}):"
+                        } else {
+                            "Live IKEA ${ikeaCatNode.nameEn} results (${liveItems.size}):"
+                        },
+                        matchedItems = liveItems,
+                        quickReplies = defaultQuickReplies(prefersArabic),
+                        isPlaceholderResponse = false,
+                    )
+                } else if (!ikeaRes.configured) {
+                    return SmartChatReply(
+                        text = if (prefersArabic) {
+                            "لتفعيل البحث المباشر في منتجات إيكيا وعرض الأسعار والتوفر، أضف RAPIDAPI_KEY في لوحة Secrets."
+                        } else {
+                            "Add RAPIDAPI_KEY in the Secrets panel to fetch live IKEA prices and availability."
+                        },
+                        matchedItems = listOfNotNull(ikeaStore),
+                        quickReplies = defaultQuickReplies(prefersArabic),
+                        isPlaceholderResponse = true,
+                    )
+                }
+            }
+        }
+
+        if (IkeaRapidApiClient.looksLikeIkeaQuery(userQuery)) {
+            val ikeaRes = ikeaClient.searchIkeaLive(
+                query = userQuery,
+                countryCode = resolvedCountry,
+                lang = if (prefersArabic) "ar" else "en",
+                limit = 8,
+                endpointUrl = ikeaStore?.posEndpointUrl,
+            )
+            if (ikeaRes.ok && ikeaRes.items.isNotEmpty()) {
+                val liveItems = ikeaRes.items.map {
+                    it.toCatalogItem(
+                        storeId = resolvedIkeaStoreId,
+                        storeNameAr = ikeaStore?.nameAr.orEmpty().ifBlank { "ايكيا" },
+                        storeNameEn = ikeaStore?.name.orEmpty().ifBlank { "IKEA" },
+                        countryCode = resolvedCountry,
+                        preferArabic = prefersArabic,
+                    )
+                }
+                toolExecutor?.cacheExternalItems(liveItems)
+                return SmartChatReply(
+                    text = if (prefersArabic) {
+                        "نتائج البحث المباشر من إيكيا (${liveItems.size} منتج):"
+                    } else {
+                        "Live IKEA catalog results (${liveItems.size} items):"
+                    },
+                    matchedItems = liveItems,
+                    categories = IkeaRapidApiClient.toChatCategoryCards(
+                        nodes = IkeaRapidApiClient.DEFAULT_IKEA_CATEGORIES,
+                        storeId = resolvedIkeaStoreId,
+                        storeName = resolvedIkeaStoreName,
+                    ),
+                    quickReplies = defaultQuickReplies(prefersArabic),
+                    isPlaceholderResponse = false,
+                )
+            }
+            if (!ikeaRes.configured) {
+                val topCats = IkeaRapidApiClient.toChatCategoryCards(
+                    nodes = IkeaRapidApiClient.DEFAULT_IKEA_CATEGORIES,
+                    storeId = resolvedIkeaStoreId,
+                    storeName = resolvedIkeaStoreName,
+                )
+                return SmartChatReply(
+                    text = if (prefersArabic) {
+                        "مكتبة أقسام إيكيا جاهزة للتصفح أدناه. لعرض الأسعار والتوفر الفوري من RapidAPI، أضف RAPIDAPI_KEY في لوحة Secrets."
+                    } else {
+                        "IKEA departments are ready below. Add RAPIDAPI_KEY in the Secrets panel to load live IKEA pricing and stock."
+                    },
+                    matchedItems = listOfNotNull(ikeaStore),
+                    categories = topCats,
+                    quickReplies = defaultQuickReplies(prefersArabic),
+                    isPlaceholderResponse = true,
+                )
+            }
+        }
 
         if (!credentials.isConfigured && catalog.isEmpty()) {
             val text = if (prefersArabic) {

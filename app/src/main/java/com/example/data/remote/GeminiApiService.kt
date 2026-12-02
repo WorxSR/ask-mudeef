@@ -13,8 +13,20 @@ import retrofit2.http.POST
 import retrofit2.http.Path
 import java.util.concurrent.TimeUnit
 
+data class GeminiFunctionCall(
+    val name: String,
+    val args: Map<String, @JvmSuppressWildcards Any?>? = null,
+)
+
+data class GeminiFunctionResponse(
+    val name: String,
+    val response: Map<String, @JvmSuppressWildcards Any?>,
+)
+
 data class GeminiPart(
-    val text: String,
+    val text: String? = null,
+    val functionCall: GeminiFunctionCall? = null,
+    val functionResponse: GeminiFunctionResponse? = null,
 )
 
 data class GeminiContent(
@@ -22,15 +34,34 @@ data class GeminiContent(
     val parts: List<GeminiPart>,
 )
 
+data class GeminiSchema(
+    val type: String,
+    val description: String? = null,
+    val enum: List<String>? = null,
+    val properties: Map<String, GeminiSchema>? = null,
+    val required: List<String>? = null,
+)
+
+data class GeminiFunctionDeclaration(
+    val name: String,
+    val description: String,
+    val parameters: GeminiSchema,
+)
+
+data class GeminiTool(
+    val functionDeclarations: List<GeminiFunctionDeclaration>,
+)
+
 data class GeminiGenerationConfig(
-    val temperature: Double = 0.4,
-    val maxOutputTokens: Int = 2048,
-    val responseMimeType: String = "application/json",
+    val temperature: Double? = null,
+    val maxOutputTokens: Int = 1024,
+    val responseMimeType: String? = null,
 )
 
 data class GeminiGenerateRequest(
     val systemInstruction: GeminiContent? = null,
     val contents: List<GeminiContent>,
+    val tools: List<GeminiTool>? = null,
     val generationConfig: GeminiGenerationConfig = GeminiGenerationConfig(),
 )
 
@@ -68,7 +99,7 @@ object GeminiServiceFactory {
         }
         val client = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(35, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .addInterceptor(logging)
             .build()

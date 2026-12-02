@@ -1,0 +1,406 @@
+package com.example.ui.components
+
+import android.content.Context
+import android.view.inputmethod.InputMethodManager
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Backspace
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.KeyboardHide
+import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.SpaceBar
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.ui.theme.LocalMudeefColors
+
+object ArabicKeyboardHelper {
+    fun insertAtSelection(current: TextFieldValue, insertion: String): TextFieldValue {
+        val text = current.text
+        val start = current.selection.min.coerceIn(0, text.length)
+        val end = current.selection.max.coerceIn(start, text.length)
+        val updated = buildString {
+            append(text.substring(0, start))
+            append(insertion)
+            append(text.substring(end))
+        }
+        val cursor = start + insertion.length
+        return TextFieldValue(
+            text = updated,
+            selection = TextRange(cursor),
+        )
+    }
+
+    fun backspaceAtSelection(current: TextFieldValue): TextFieldValue {
+        val text = current.text
+        if (text.isEmpty()) return current
+        val start = current.selection.min.coerceIn(0, text.length)
+        val end = current.selection.max.coerceIn(start, text.length)
+        return if (start != end) {
+            val updated = text.removeRange(start, end)
+            TextFieldValue(text = updated, selection = TextRange(start))
+        } else if (start > 0) {
+            val deleteFrom = Character.offsetByCodePoints(text, start, -1)
+            val updated = text.removeRange(deleteFrom, start)
+            TextFieldValue(text = updated, selection = TextRange(deleteFrom))
+        } else {
+            current
+        }
+    }
+
+    fun showSystemInputMethodPicker(context: Context) {
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.showInputMethodPicker()
+    }
+}
+
+@Composable
+fun ArabicKeyboardPanel(
+    canSend: Boolean,
+    preferArabic: Boolean,
+    onInsert: (String) -> Unit,
+    onBackspace: () -> Unit,
+    onSend: () -> Unit,
+    onHide: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val semanticColors = LocalMudeefColors.current
+    val context = LocalContext.current
+    var symbolsMode by remember { mutableStateOf(false) }
+
+    val row1 = if (!symbolsMode) {
+        listOf("ض", "ص", "ث", "ق", "ف", "غ", "ع", "ه", "خ", "ح", "ج", "د")
+    } else {
+        listOf("١", "٢", "٣", "٤", "٥", "٦", "٧", "٨", "٩", "٠", "؟", "،")
+    }
+
+    val row2 = if (!symbolsMode) {
+        listOf("ش", "س", "ي", "ب", "ل", "ا", "ت", "ن", "م", "ك", "ط")
+    } else {
+        listOf("أ", "إ", "آ", "لأ", "لإ", "ؤ", "ئ", "ء", "؛", ":", "!")
+    }
+
+    val row3 = if (!symbolsMode) {
+        listOf("ئ", "ء", "ؤ", "ر", "لا", "ى", "ة", "و", "ز", "ظ")
+    } else {
+        listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("builtin_arabic_keyboard"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            HorizontalDivider(color = semanticColors.hairline)
+
+            // Compact top strip: label + switch system IME picker + close
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = if (preferArabic) "لوحة المفاتيح العربية" else "Arabic Keyboard",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(
+                        onClick = { ArabicKeyboardHelper.showSystemInputMethodPicker(context) },
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, semanticColors.hairline),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Language,
+                                contentDescription = if (preferArabic) "تبديل لوحة النظام" else "System keyboards",
+                                modifier = Modifier.size(14.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = if (preferArabic) "لغات النظام" else "System IME",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = onHide,
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, semanticColors.hairline),
+                        modifier = Modifier.testTag("arabic_keyboard_hide_button"),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.KeyboardHide,
+                                contentDescription = if (preferArabic) "إخفاء لوحة المفاتيح" else "Hide keyboard",
+                                modifier = Modifier.size(14.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = if (preferArabic) "إغلاق" else "Hide",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Force standard left-to-right physical key grid so Arabic QWERTY columns match Gboard
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        row1.forEach { keyChar ->
+                            KeyboardCharKey(
+                                label = keyChar,
+                                onClick = { onInsert(keyChar) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        row2.forEach { keyChar ->
+                            KeyboardCharKey(
+                                label = keyChar,
+                                onClick = { onInsert(keyChar) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Surface(
+                            onClick = { symbolsMode = !symbolsMode },
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (symbolsMode) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            },
+                            border = BorderStroke(1.dp, semanticColors.hairline),
+                            modifier = Modifier
+                                .weight(1.35f)
+                                .height(42.dp)
+                                .testTag("arabic_keyboard_symbols_toggle"),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = if (symbolsMode) "أبج" else "أ/١٢",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (symbolsMode) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                )
+                            }
+                        }
+
+                        row3.forEach { keyChar ->
+                            KeyboardCharKey(
+                                label = keyChar,
+                                onClick = { onInsert(keyChar) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+
+                        Surface(
+                            onClick = onBackspace,
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, semanticColors.hairline),
+                            modifier = Modifier
+                                .weight(1.35f)
+                                .height(42.dp)
+                                .testTag("arabic_keyboard_backspace"),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.Backspace,
+                                    contentDescription = if (preferArabic) "حذف" else "Backspace",
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        KeyboardCharKey(
+                            label = "،",
+                            onClick = { onInsert("، ") },
+                            modifier = Modifier.weight(1f),
+                        )
+
+                        Surface(
+                            onClick = { onInsert(" ") },
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, semanticColors.hairline),
+                            modifier = Modifier
+                                .weight(4.2f)
+                                .height(42.dp)
+                                .testTag("arabic_keyboard_space"),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.SpaceBar,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = " عربي ",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+
+                        KeyboardCharKey(
+                            label = "؟",
+                            onClick = { onInsert("؟") },
+                            modifier = Modifier.weight(1f),
+                        )
+
+                        Surface(
+                            onClick = { if (canSend) onSend() },
+                            enabled = canSend,
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (canSend) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            modifier = Modifier
+                                .weight(1.6f)
+                                .height(42.dp)
+                                .testTag("arabic_keyboard_send"),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                                    contentDescription = if (preferArabic) "إرسال" else "Send",
+                                    modifier = Modifier.size(18.dp),
+                                    tint = if (canSend) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeyboardCharKey(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val semanticColors = LocalMudeefColors.current
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(0.5.dp, semanticColors.hairline),
+        modifier = modifier.height(42.dp),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.background(MaterialTheme.colorScheme.surface),
+        ) {
+            Text(
+                text = label,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+            )
+        }
+    }
+}

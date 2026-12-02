@@ -2,6 +2,7 @@ package com.example.data.remote
 
 import com.example.data.model.CatalogItem
 import com.example.data.model.CatalogType
+import com.example.data.model.ChatCategoryCard
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import okhttp3.OkHttpClient
@@ -29,6 +30,7 @@ interface SupabaseApiService {
     @POST("rest/v1/orders")
     suspend fun createOrder(
         @Body payload: Map<String, @JvmSuppressWildcards Any?>,
+        @retrofit2.http.Header("Authorization") authorization: String? = null,
     ): Response<List<Map<String, Any?>>>
 }
 
@@ -91,12 +93,16 @@ object SupabaseRecordMapper {
         val areaAr = firstString(row, "area_ar").orEmpty()
         val area = if (preferArabic && areaAr.isNotBlank()) areaAr else areaEn.ifBlank { areaAr }
 
-        val country = firstString(row, "country_code").orEmpty().uppercase()
+        val country = firstString(row, "country_code").orEmpty().uppercase().ifBlank { "KW" }
         val currency = firstString(row, "currency", "currency_code").orEmpty().ifBlank {
             when (country) {
                 "KW" -> "KWD"
                 "AE" -> "AED"
                 "SA" -> "SAR"
+                "BH" -> "BHD"
+                "QA" -> "QAR"
+                "OM" -> "OMR"
+                "EG" -> "EGP"
                 else -> "KWD"
             }
         }
@@ -123,12 +129,18 @@ object SupabaseRecordMapper {
             description = firstString(row, "description", "description_ar")
                 ?: descriptionParts.joinToString(" · "),
             price = deliveryFee,
+            deliveryFee = deliveryFee,
+            minOrderAmount = minOrder,
+            avgEtaMins = eta,
+            countryCode = country,
             currency = currency,
             rating = firstDouble(row, "rating", "stars"),
             imageUrl = firstString(row, "cover_url", "logo_url", "image_url", "image"),
             location = area,
             parentName = "",
             storeId = rawId,
+            posProvider = firstString(row, "pos_provider").orEmpty(),
+            posEndpointUrl = firstString(row, "pos_endpoint_url").orEmpty(),
             isAvailable = isActive,
             updatedAt = System.currentTimeMillis(),
         )
@@ -153,7 +165,7 @@ object SupabaseRecordMapper {
         }
 
         val storeId = firstString(row, "store_id").orEmpty()
-        val categoryId = firstString(row, "category_id")
+        val categoryId = firstString(row, "category_id").orEmpty()
         val status = firstString(row, "status").orEmpty().lowercase()
         val inStock = firstBoolean(row, "in_stock", "is_available", "available", "is_active")
         val isAvailable = when {
@@ -171,11 +183,13 @@ object SupabaseRecordMapper {
             type = mappedType,
             name = nameEn.ifBlank { nameAr },
             nameAr = nameAr,
-            category = categoryId?.let { categoryNameById[it] }
+            category = categoryId.takeIf { it.isNotBlank() }?.let { categoryNameById[it] }
                 ?: firstString(row, "category", "category_name", "tag").orEmpty(),
+            categoryId = categoryId,
             description = firstString(row, "description_ar", "description_en", "description", "desc", "details").orEmpty(),
             price = price,
             discountedPrice = discounted,
+            countryCode = firstString(row, "country_code").orEmpty().uppercase().ifBlank { "KW" },
             currency = firstString(row, "currency", "currency_code").orEmpty().ifBlank { "KWD" },
             rating = firstDouble(row, "rating", "stars"),
             imageUrl = firstString(row, "image_url", "image", "photo_url"),
@@ -188,6 +202,29 @@ object SupabaseRecordMapper {
             stockLabel = firstString(row, "stock_label").orEmpty(),
             isAvailable = isAvailable,
             updatedAt = System.currentTimeMillis(),
+        )
+    }
+
+    fun mapCategoryRow(
+        row: Map<String, Any?>,
+        storeNameById: Map<String, String> = emptyMap(),
+        childCountByParent: Map<String, Int> = emptyMap(),
+    ): ChatCategoryCard? {
+        val rawId = firstString(row, "id", "uuid") ?: return null
+        val nameEn = firstString(row, "name_en", "name", "title").orEmpty()
+        val nameAr = firstString(row, "name_ar", "title_ar").orEmpty()
+        if (nameEn.isBlank() && nameAr.isBlank()) return null
+
+        val storeId = firstString(row, "store_id").orEmpty()
+        val parentId = firstString(row, "parent_id", "parent_category_id").orEmpty()
+        return ChatCategoryCard(
+            id = rawId,
+            name = nameEn.ifBlank { nameAr },
+            nameAr = nameAr,
+            storeId = storeId,
+            storeName = storeNameById[storeId].orEmpty(),
+            parentId = parentId,
+            childCount = childCountByParent[rawId] ?: 0,
         )
     }
 

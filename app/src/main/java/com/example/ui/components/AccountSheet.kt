@@ -1,0 +1,387 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.AddLocationAlt
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.intl.LocaleList
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.model.SavedAddress
+import com.example.data.model.UserSession
+import com.example.ui.theme.LocalMudeefColors
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AccountSheet(
+    user: UserSession,
+    savedAddresses: List<SavedAddress>,
+    preferArabic: Boolean,
+    onDismiss: () -> Unit,
+    onUpdateContact: (fullName: String, phone: String) -> Unit,
+    onAddAddress: (label: String, area: String, block: String, street: String, house: String, phone: String) -> Unit,
+    onSelectAddress: (String) -> Unit,
+    onDeleteAddress: (String) -> Unit,
+    onSignOut: () -> Unit,
+) {
+    val semanticColors = LocalMudeefColors.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var editName by remember(user.fullName) { mutableStateOf(user.fullName) }
+    var editPhone by remember(user.phone) { mutableStateOf(user.phone) }
+    var contactSavedNotice by remember { mutableStateOf(false) }
+
+    var showNewAddressForm by remember { mutableStateOf(false) }
+    var newLabel by remember { mutableStateOf("") }
+    var newArea by remember { mutableStateOf("") }
+    var newBlock by remember { mutableStateOf("") }
+    var newStreet by remember { mutableStateOf("") }
+    var newHouse by remember { mutableStateOf("") }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .navigationBarsPadding()
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Person,
+                        contentDescription = null,
+                        tint = semanticColors.syncActive,
+                    )
+                    Column {
+                        Text(
+                            text = user.displayName,
+                            style = MaterialTheme.typography.titleLarge,
+                        )
+                        Text(
+                            text = user.email,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = semanticColors.syncContainer,
+                ) {
+                    Text(
+                        text = if (user.provider == "google") "Google" else "Email",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = semanticColors.syncActive,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
+            HorizontalDivider(color = semanticColors.hairline)
+
+            Text(
+                text = if (preferArabic) "بيانات الاتصال المسجلة" else "Saved Contact Info",
+                style = MaterialTheme.typography.titleSmall,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = editName,
+                    onValueChange = { editName = it; contactSavedNotice = false },
+                    label = { Text(if (preferArabic) "الاسم" else "Name") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        hintLocales = if (preferArabic) LocaleList("ar,en") else LocaleList("en,ar"),
+                    ),
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = editPhone,
+                    onValueChange = { editPhone = it; contactSavedNotice = false },
+                    label = { Text(if (preferArabic) "الهاتف" else "Phone") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (contactSavedNotice) {
+                    Text(
+                        text = if (preferArabic) "تم حفظ بيانات الاتصال ✅" else "Contact info updated ✅",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = semanticColors.syncActive,
+                    )
+                } else {
+                    Spacer(modifier = Modifier.width(4.dp))
+                }
+                OutlinedButton(
+                    onClick = {
+                        onUpdateContact(editName, editPhone)
+                        contactSavedNotice = true
+                    },
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.height(42.dp),
+                ) {
+                    Text(if (preferArabic) "حفظ البيانات" else "Save Contact")
+                }
+            }
+
+            HorizontalDivider(color = semanticColors.hairline)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (preferArabic) "العناوين المسجلة (${savedAddresses.size})" else "Saved Addresses (${savedAddresses.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                OutlinedButton(
+                    onClick = { showNewAddressForm = !showNewAddressForm },
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.height(40.dp),
+                ) {
+                    Icon(Icons.Outlined.AddLocationAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (preferArabic) "إضافة عنوان آخر" else "Add Address")
+                }
+            }
+
+            if (showNewAddressForm) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.background,
+                    border = BorderStroke(1.dp, semanticColors.hairline),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val textHintLocales = if (preferArabic) LocaleList("ar,en") else LocaleList("en,ar")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = newLabel,
+                                onValueChange = { newLabel = it },
+                                placeholder = { Text(if (preferArabic) "التسمية (المنزل)" else "Label (Home)") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(hintLocales = textHintLocales),
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedTextField(
+                                value = newArea,
+                                onValueChange = { newArea = it },
+                                placeholder = { Text(if (preferArabic) "المنطقة *" else "Area *") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(hintLocales = textHintLocales),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = newBlock,
+                                onValueChange = { newBlock = it },
+                                placeholder = { Text(if (preferArabic) "القطعة" else "Block") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(hintLocales = textHintLocales),
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedTextField(
+                                value = newStreet,
+                                onValueChange = { newStreet = it },
+                                placeholder = { Text(if (preferArabic) "الشارع" else "Street") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(hintLocales = textHintLocales),
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedTextField(
+                                value = newHouse,
+                                onValueChange = { newHouse = it },
+                                placeholder = { Text(if (preferArabic) "المبنى" else "House") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(hintLocales = textHintLocales),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                if (newArea.isNotBlank()) {
+                                    onAddAddress(newLabel, newArea, newBlock, newStreet, newHouse, editPhone)
+                                    newLabel = ""; newArea = ""; newBlock = ""; newStreet = ""; newHouse = ""
+                                    showNewAddressForm = false
+                                }
+                            },
+                            enabled = newArea.isNotBlank(),
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp),
+                        ) {
+                            Text(if (preferArabic) "حفظ العنوان" else "Save Address")
+                        }
+                    }
+                }
+            }
+
+            if (savedAddresses.isEmpty()) {
+                Text(
+                    text = if (preferArabic) "لا توجد عناوين محفوظة بعد." else "No saved addresses yet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 180.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(savedAddresses, key = { it.id }) { addr ->
+                        Surface(
+                            onClick = { onSelectAddress(addr.id) },
+                            shape = MaterialTheme.shapes.small,
+                            color = if (addr.isDefault) semanticColors.syncContainer.copy(alpha = 0.4f) else MaterialTheme.colorScheme.background,
+                            border = BorderStroke(
+                                1.dp,
+                                if (addr.isDefault) semanticColors.syncActive else semanticColors.hairline,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (addr.isDefault) Icons.Outlined.CheckCircle else Icons.Outlined.LocationOn,
+                                        contentDescription = null,
+                                        tint = if (addr.isDefault) semanticColors.syncActive else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Column {
+                                        Text(
+                                            text = addr.label.ifBlank { addr.area },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = addr.summary(),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { onDeleteAddress(addr.id) },
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.DeleteOutline,
+                                        contentDescription = if (preferArabic) "حذف العنوان" else "Delete address",
+                                        tint = semanticColors.priorityHigh,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            OutlinedButton(
+                onClick = onSignOut,
+                shape = RoundedCornerShape(50),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("account_signout_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.Logout,
+                    contentDescription = null,
+                    tint = semanticColors.priorityHigh,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (preferArabic) "تسجيل الخروج" else "Sign Out",
+                    color = semanticColors.priorityHigh,
+                )
+            }
+        }
+    }
+}

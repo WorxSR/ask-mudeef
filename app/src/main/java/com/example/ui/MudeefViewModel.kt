@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -8,12 +9,23 @@ import com.example.data.model.CartItem
 import com.example.data.model.CatalogFilter
 import com.example.data.model.CatalogItem
 import com.example.data.model.CatalogType
+import com.example.data.model.ChatCategoryCard
 import com.example.data.model.ChatMessage
+import com.example.data.model.DeliveryAddress
+import com.example.data.model.SavedAddress
 import com.example.data.model.SyncOverview
+import com.example.data.model.UserSession
+import com.example.data.remote.AuthConfig
 import com.example.data.remote.GeminiConfig
+import com.example.data.remote.GoogleCredentialCancelledException
+import com.example.data.remote.GoogleSignInHelper
 import com.example.data.remote.SupabaseConfig
 import com.example.data.repository.AiRepository
+import com.example.data.repository.AuthRepository
+import com.example.data.repository.CartAddResult
 import com.example.data.repository.MudeefRepository
+import com.example.data.repository.MudeefSessionContext
+import com.example.data.repository.MudeefToolExecutor
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -21,6 +33,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.Locale
+import java.util.UUID
 
 enum class MudeefTab {
     CHAT,
@@ -45,8 +58,17 @@ data class MudeefUiState(
     val searchQuery: String = "",
     val isSending: Boolean = false,
     val isArabic: Boolean = Locale.getDefault().language == "ar",
+    val guestArea: String = "",
     val isCartSheetOpen: Boolean = false,
     val cartSheetTab: CartSheetTab = CartSheetTab.CART,
+    val currentUser: UserSession? = null,
+    val savedAddresses: List<SavedAddress> = emptyList(),
+    val isAuthScreenOpen: Boolean = false,
+    val isAccountSheetOpen: Boolean = false,
+    val pendingCheckoutAfterAuth: Boolean = false,
+    val authIsLoading: Boolean = false,
+    val authError: String? = null,
+    val authNotice: String? = null,
     val isSupabaseConfigured: Boolean = SupabaseConfig.current().isConfigured,
     val isGeminiConfigured: Boolean = GeminiConfig.current().isConfigured,
 ) {
@@ -58,16 +80,60 @@ data class MudeefUiState(
 class MudeefViewModel(
     private val repository: MudeefRepository,
     private val aiRepository: AiRepository,
+    private val authRepository: AuthRepository,
 ) : ViewModel() {
 
+    private val sessionKey = "s_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
     private val selectedTab = MutableStateFlow(MudeefTab.CHAT)
     private val activeFilter = MutableStateFlow(CatalogFilter.ALL)
     private val availableOnly = MutableStateFlow(false)
     private val searchQuery = MutableStateFlow("")
     private val isSending = MutableStateFlow(false)
     private val isArabic = MutableStateFlow(Locale.getDefault().language == "ar")
+    private val guestArea = MutableStateFlow("")
+    private val deliveryAddress = MutableStateFlow<DeliveryAddress?>(null)
     private val isCartSheetOpen = MutableStateFlow(false)
     private val cartSheetTab = MutableStateFlow(CartSheetTab.CART)
+
+    private val isAuthScreenOpen = MutableStateFlow(false)
+    private val isAccountSheetOpen = MutableStateFlow(false)
+    private val pendingCheckoutAfterAuth = MutableStateFlow(false)
+
+    private val toolExecutor = object : MudeefToolExecutor {
+        override suspend fun addToCart(item: CatalogItem, qty: Int): CartAddResult =
+            repository.addToCart(item, qty)
+
+        override suspend fun clearCart() {
+            repository.clearCart()
+        }
+
+        override suspend fun archiveCurrentCart(): Boolean =
+            repository.archiveCurrentCart() != null
+
+        override suspend fun submitOrder(
+            area: String,
+            address: String,
+            paymentMethod: String,
+            deliveryFee: Double,
+        ): String? {
+            val user = authRepository.currentUser.value ?: return null
+            return repository.submitOrSaveOrder(
+                customerArea = area,
+                customerAddress = address,
+                paymentMethod = paymentMethod,
+                deliveryFee = deliveryFee,
+                customerName = user.displayName,
+                customerPhone = user.phone,
+                customerEmail = user.email,
+                userId = user.userId,
+                userAccessToken = user.accessToken,
+            )?.status
+        }
+
+        override suspend fun cacheExternalItems(items: List<CatalogItem>) {
+            repository.upsertExternalCatalogItems(items)
+        }
+    }
 
     init {
         repository.startRealtimeIfConfigured()
@@ -83,8 +149,31 @@ class MudeefViewModel(
     private data class ChatSessionParams(
         val sending: Boolean,
         val arabic: Boolean,
+        val area: String,
         val cartOpen: Boolean,
         val cartTab: CartSheetTab,
+    )
+
+    private data class DataBundle(
+        val catalog: List<CatalogItem>,
+        val messages: List<ChatMessage>,
+        val cart: List<CartItem>,
+        val archived: List<ArchivedOrder>,
+        val overview: SyncOverview,
+    )
+
+    private data class AuthUiFlags(
+        val authOpen: Boolean,
+        val accountOpen: Boolean,
+        val pendingCheckout: Boolean,
+    )
+
+    private data class AuthBundle(
+        val user: UserSession?,
+        val addresses: List<SavedAddress>,
+        val loading: Boolean,
+        val error: String?,
+        val notice: String?,
     )
 
     private val exploreParamsFlow = combine(
@@ -99,19 +188,12 @@ class MudeefViewModel(
     private val chatSessionParamsFlow = combine(
         isSending,
         isArabic,
+        guestArea,
         isCartSheetOpen,
         cartSheetTab,
-    ) { sending, arabic, cartOpen, cartTab ->
-        ChatSessionParams(sending, arabic, cartOpen, cartTab)
+    ) { sending, arabic, area, cartOpen, cartTab ->
+        ChatSessionParams(sending, arabic, area, cartOpen, cartTab)
     }
-
-    private data class DataBundle(
-        val catalog: List<CatalogItem>,
-        val messages: List<ChatMessage>,
-        val cart: List<CartItem>,
-        val archived: List<ArchivedOrder>,
-        val overview: SyncOverview,
-    )
 
     private val dataBundleFlow = combine(
         repository.catalogFlow,
@@ -123,11 +205,31 @@ class MudeefViewModel(
         DataBundle(catalog, messages, cart, archived, overview)
     }
 
+    private val authUiFlagsFlow = combine(
+        isAuthScreenOpen,
+        isAccountSheetOpen,
+        pendingCheckoutAfterAuth,
+    ) { authOpen, accountOpen, pendingCheckout ->
+        AuthUiFlags(authOpen, accountOpen, pendingCheckout)
+    }
+
+    private val authBundleFlow = combine(
+        authRepository.currentUser,
+        authRepository.savedAddresses,
+        authRepository.isLoading,
+        authRepository.authError,
+        authRepository.authNotice,
+    ) { user, addresses, loading, error, notice ->
+        AuthBundle(user, addresses, loading, error, notice)
+    }
+
     val uiState: StateFlow<MudeefUiState> = combine(
         dataBundleFlow,
         exploreParamsFlow,
         chatSessionParamsFlow,
-    ) { data, params, session ->
+        authUiFlagsFlow,
+        authBundleFlow,
+    ) { data, params, session, authFlags, auth ->
         val q = params.query.trim().lowercase()
         val filtered = data.catalog.filter { item ->
             val matchesType = when (params.filter) {
@@ -163,8 +265,17 @@ class MudeefViewModel(
             searchQuery = params.query,
             isSending = session.sending,
             isArabic = session.arabic,
+            guestArea = session.area,
             isCartSheetOpen = session.cartOpen,
             cartSheetTab = session.cartTab,
+            currentUser = auth.user,
+            savedAddresses = auth.addresses,
+            isAuthScreenOpen = authFlags.authOpen,
+            isAccountSheetOpen = authFlags.accountOpen,
+            pendingCheckoutAfterAuth = authFlags.pendingCheckout,
+            authIsLoading = auth.loading,
+            authError = auth.error,
+            authNotice = auth.notice,
             isSupabaseConfigured = SupabaseConfig.current().isConfigured,
             isGeminiConfigured = GeminiConfig.current().isConfigured,
         )
@@ -207,17 +318,171 @@ class MudeefViewModel(
         cartSheetTab.value = tab
     }
 
+    fun openAccountOrAuth() {
+        if (authRepository.currentUser.value != null) {
+            isAccountSheetOpen.value = true
+        } else {
+            pendingCheckoutAfterAuth.value = false
+            authRepository.clearMessages()
+            isAuthScreenOpen.value = true
+        }
+    }
+
+    fun openAuthForCheckout() {
+        isCartSheetOpen.value = false
+        pendingCheckoutAfterAuth.value = true
+        authRepository.clearMessages()
+        isAuthScreenOpen.value = true
+    }
+
+    fun closeAuthScreen() {
+        isAuthScreenOpen.value = false
+        pendingCheckoutAfterAuth.value = false
+        authRepository.clearMessages()
+    }
+
+    fun closeAccountSheet() {
+        isAccountSheetOpen.value = false
+    }
+
+    fun clearAuthMessages() {
+        authRepository.clearMessages()
+    }
+
+    fun signInWithEmail(email: String, password: String) {
+        val arabic = isArabic.value
+        viewModelScope.launch {
+            val ok = authRepository.signInWithEmail(email, password, arabic)
+            if (ok) onAuthSucceeded()
+        }
+    }
+
+    fun signUpWithEmail(fullName: String, phone: String, email: String, password: String) {
+        val arabic = isArabic.value
+        viewModelScope.launch {
+            val ok = authRepository.signUpWithEmail(fullName, phone, email, password, arabic)
+            if (ok) onAuthSucceeded()
+        }
+    }
+
+    fun signInWithGoogle(activityContext: Context) {
+        val arabic = isArabic.value
+        viewModelScope.launch {
+            val googleConfig = AuthConfig.googleConfig()
+            if (googleConfig.isConfigured) {
+                val credResult = GoogleSignInHelper.requestGoogleIdToken(
+                    activityContext = activityContext,
+                    webClientId = googleConfig.webClientId,
+                )
+                credResult.onSuccess { res ->
+                    val ok = authRepository.signInWithGoogleIdToken(
+                        idToken = res.idToken,
+                        rawNonce = res.rawNonce,
+                        fallbackName = res.displayName,
+                        preferArabic = arabic,
+                    )
+                    if (ok) onAuthSucceeded()
+                    return@launch
+                }.onFailure { err ->
+                    if (err is GoogleCredentialCancelledException) {
+                        return@launch
+                    }
+                    // Otherwise fall through to Supabase PKCE browser flow
+                }
+            }
+
+            val authUrl = authRepository.prepareGoogleOAuthUrl(arabic) ?: return@launch
+            GoogleSignInHelper.launchOAuthBrowser(activityContext, authUrl)
+        }
+    }
+
+    fun handleOAuthCallback(uriString: String) {
+        if (!uriString.startsWith(AuthConfig.OAUTH_REDIRECT_URI)) return
+        val arabic = isArabic.value
+        viewModelScope.launch {
+            val ok = authRepository.handleOAuthCallbackUri(uriString, arabic)
+            if (ok) onAuthSucceeded()
+        }
+    }
+
+    private fun onAuthSucceeded() {
+        isAuthScreenOpen.value = false
+        if (pendingCheckoutAfterAuth.value) {
+            pendingCheckoutAfterAuth.value = false
+            cartSheetTab.value = CartSheetTab.CART
+            isCartSheetOpen.value = true
+        }
+    }
+
+    fun updateContactInfo(fullName: String, phone: String) {
+        viewModelScope.launch {
+            authRepository.updateContactInfo(fullName, phone)
+        }
+    }
+
+    fun addSavedAddress(
+        label: String,
+        area: String,
+        block: String,
+        street: String,
+        house: String,
+        phone: String,
+    ) {
+        viewModelScope.launch {
+            authRepository.addSavedAddress(label, area, block, street, house, phone, makeDefault = true)
+        }
+    }
+
+    fun selectSavedAddress(addressId: String) {
+        viewModelScope.launch {
+            authRepository.selectDefaultAddress(addressId)
+        }
+    }
+
+    fun deleteSavedAddress(addressId: String) {
+        viewModelScope.launch {
+            authRepository.deleteSavedAddress(addressId)
+        }
+    }
+
+    fun signOut(context: Context) {
+        viewModelScope.launch {
+            isAccountSheetOpen.value = false
+            authRepository.signOut()
+            GoogleSignInHelper.clearCredentials(context)
+        }
+    }
+
     fun refreshCatalog() {
         viewModelScope.launch {
             repository.syncFromSupabase()
         }
     }
 
+    fun browseCategory(category: ChatCategoryCard) {
+        val arabic = isArabic.value
+        val catLabel = category.displayName(arabic)
+        val searchHint = if (arabic) category.queryAr else category.queryEn
+        val query = if (category.childCount == 0 && searchHint.isNotBlank()) {
+            if (arabic) {
+                "ابحث لي عن منتجات \"$catLabel\" ($searchHint) (category_id: ${category.id}, store_id: ${category.storeId})"
+            } else {
+                "Search \"$catLabel\" items ($searchHint) (category_id: ${category.id}, store_id: ${category.storeId})"
+            }
+        } else {
+            if (arabic) {
+                "اعرض لي أقسام أو منتجات تصنيف \"$catLabel\" (category_id: ${category.id}, store_id: ${category.storeId})"
+            } else {
+                "Browse subcategories or items in \"$catLabel\" (category_id: ${category.id}, store_id: ${category.storeId})"
+            }
+        }
+        sendChatMessage(query)
+    }
+
     fun sendChatMessage(rawQuery: String) {
         val cleanQuery = rawQuery.trim()
         if (cleanQuery.isEmpty() || isSending.value) return
 
-        // Handle quick-reply cart/archive actions converted from ChatWidget.tsx
         when (cleanQuery) {
             "🛒 فتح السلة والأرشيف", "🛒 Open Cart & Archive", "🛒 مراجعة السلة", "🛒 Review Cart" -> {
                 openCartSheet(CartSheetTab.CART)
@@ -233,7 +498,6 @@ class MudeefViewModel(
             }
         }
 
-        // Auto-detect language on user message (matching ChatWidget.tsx)
         val hasArabic = cleanQuery.any { it in '\u0600'..'\u06FF' }
         val arabicMode = if (uiState.value.chatMessages.isEmpty()) {
             hasArabic.also { isArabic.value = it }
@@ -246,6 +510,7 @@ class MudeefViewModel(
             try {
                 val previousHistory = repository.getChatHistorySnapshot()
                 val currentCart = repository.getCartSnapshot()
+                val archivedOrders = uiState.value.archivedOrders
                 repository.saveUserMessage(cleanQuery)
 
                 val creds = SupabaseConfig.current()
@@ -254,22 +519,45 @@ class MudeefViewModel(
                     repository.syncFromSupabase()
                     liveCatalog = repository.getCatalogSnapshot()
                 }
+                val liveCategories = repository.getCategoriesSnapshot()
+                val sessionContext = MudeefSessionContext(
+                    sessionKey = sessionKey,
+                    countryCode = liveCatalog.firstOrNull()?.countryCode ?: "KW",
+                    lang = if (arabicMode) "ar" else "en",
+                    guestArea = guestArea.value.takeIf { it.isNotBlank() },
+                    deliveryAddress = deliveryAddress.value,
+                    checkoutStep = if (currentCart.isEmpty()) "browsing" else "cart_ready",
+                    cartItems = currentCart,
+                    archivedOrders = archivedOrders,
+                    currentUser = authRepository.currentUser.value,
+                    savedAddresses = authRepository.savedAddresses.value,
+                )
+
                 val reply = aiRepository.generateCatalogReply(
                     userQuery = cleanQuery,
                     catalog = liveCatalog,
+                    categories = liveCategories,
                     credentials = creds,
-                    isArabicLocale = arabicMode,
+                    sessionContext = sessionContext,
                     history = previousHistory,
-                    cartItems = currentCart,
+                    toolExecutor = toolExecutor,
                     lastSyncError = repository.syncOverview.value.statusMessage,
                 )
+
+                reply.updatedLang?.let { isArabic.value = (it == "ar") }
+                reply.updatedGuestArea?.let { guestArea.value = it }
+                reply.updatedAddress?.let { deliveryAddress.value = it }
+
                 repository.saveAssistantMessage(
                     text = reply.text,
                     matchedItems = reply.matchedItems,
+                    categories = reply.categories,
                     quickReplies = reply.quickReplies,
                     isAiPlaceholder = reply.isPlaceholderResponse,
                 )
-                if (reply.openCartRequested) {
+                if (reply.openAuthRequested && authRepository.currentUser.value == null) {
+                    openAuthForCheckout()
+                } else if (reply.openCartRequested) {
                     openCartSheet(CartSheetTab.CART)
                 }
             } finally {
@@ -381,10 +669,23 @@ class MudeefViewModel(
         }
     }
 
-    fun submitOrder(customerArea: String, customerAddress: String) {
+    fun submitOrder(customerArea: String, customerAddress: String, contactPhone: String = "") {
+        val user = authRepository.currentUser.value
+        if (user == null) {
+            openAuthForCheckout()
+            return
+        }
         val arabic = isArabic.value
         viewModelScope.launch {
-            val saved = repository.submitOrSaveOrder(customerArea, customerAddress)
+            val saved = repository.submitOrSaveOrder(
+                customerArea = customerArea,
+                customerAddress = customerAddress,
+                customerName = user.displayName,
+                customerPhone = contactPhone.ifBlank { user.phone },
+                customerEmail = user.email,
+                userId = user.userId,
+                userAccessToken = user.accessToken,
+            )
             if (saved != null) {
                 cartSheetTab.value = CartSheetTab.ARCHIVE
                 val totalFormatted = String.format(Locale.US, "%.3f", saved.totalAmount)
@@ -395,9 +696,9 @@ class MudeefViewModel(
                 }
                 repository.saveAssistantMessage(
                     text = if (arabic) {
-                        "تم تأكيد الطلب بقيمة $totalFormatted ${saved.currency} $syncedText! 📦"
+                        "تم تأكيد الطلب بقيمة $totalFormatted ${saved.currency} $syncedText! 📦\nالعنوان: $customerAddress"
                     } else {
-                        "Order confirmed for $totalFormatted ${saved.currency} $syncedText! 📦"
+                        "Order confirmed for $totalFormatted ${saved.currency} $syncedText! 📦\nAddress: $customerAddress"
                     },
                     matchedItems = emptyList(),
                     quickReplies = if (arabic) {
@@ -439,10 +740,11 @@ class MudeefViewModel(
         fun factory(
             repository: MudeefRepository,
             aiRepository: AiRepository,
+            authRepository: AuthRepository,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                return MudeefViewModel(repository, aiRepository) as T
+                return MudeefViewModel(repository, aiRepository, authRepository) as T
             }
         }
     }

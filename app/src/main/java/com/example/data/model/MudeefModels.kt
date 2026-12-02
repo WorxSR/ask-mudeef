@@ -36,15 +36,40 @@ enum class RealtimeStatus {
     ERROR,
 }
 
+data class CountryCurrencyMeta(
+    val countryCode: String,
+    val currencyCode: String,
+    val currencySymbolAr: String,
+    val currencyDecimals: Int,
+    val paymentMethods: List<String>,
+) {
+    companion object {
+        fun forCountry(code: String?): CountryCurrencyMeta = when (code?.trim()?.uppercase()) {
+            "SA" -> CountryCurrencyMeta("SA", "SAR", "ر.س", 2, listOf("cash", "mada", "apple_pay", "card"))
+            "AE" -> CountryCurrencyMeta("AE", "AED", "د.إ", 2, listOf("cash", "apple_pay", "card"))
+            "BH" -> CountryCurrencyMeta("BH", "BHD", "د.ب", 3, listOf("cash", "benefit", "card"))
+            "QA" -> CountryCurrencyMeta("QA", "QAR", "ر.ق", 2, listOf("cash", "naps", "card"))
+            "OM" -> CountryCurrencyMeta("OM", "OMR", "ر.ع", 3, listOf("cash", "thawani", "card"))
+            "EG" -> CountryCurrencyMeta("EG", "EGP", "ج.م", 2, listOf("cash", "instapay"))
+            else -> CountryCurrencyMeta("KW", "KWD", "د.ك", 3, listOf("cash", "knet", "apple_pay", "card"))
+        }
+    }
+}
+
 data class CatalogItem(
     val id: String,
     val type: CatalogType,
     val name: String,
     val nameAr: String = "",
     val category: String = "",
+    val categoryId: String = "",
     val description: String = "",
     val price: Double? = null,
     val discountedPrice: Double? = null,
+    val deliveryFee: Double? = null,
+    val minOrderAmount: Double? = null,
+    val avgEtaMins: Int? = null,
+    val countryCode: String = "KW",
     val currency: String = "KWD",
     val rating: Double? = null,
     val imageUrl: String? = null,
@@ -54,6 +79,9 @@ data class CatalogItem(
     val externalSku: String = "",
     val calories: Int? = null,
     val stockLabel: String = "",
+    val posProvider: String = "",
+    val posEndpointUrl: String = "",
+    val productUrl: String? = null,
     val isAvailable: Boolean = true,
     val updatedAt: Long = System.currentTimeMillis(),
 ) {
@@ -64,11 +92,78 @@ data class CatalogItem(
         if (preferArabic && nameAr.isNotBlank()) nameAr else name.ifBlank { nameAr }
 }
 
+data class ChatCategoryCard(
+    val id: String,
+    val name: String,
+    val nameAr: String = "",
+    val storeId: String = "",
+    val storeName: String = "",
+    val parentId: String = "",
+    val childCount: Int = 0,
+    val icon: String = "",
+    val queryAr: String = "",
+    val queryEn: String = "",
+) {
+    fun displayName(preferArabic: Boolean): String =
+        if (preferArabic && nameAr.isNotBlank()) nameAr else name.ifBlank { nameAr }
+}
+
+data class DeliveryAddress(
+    val area: String = "",
+    val block: String = "",
+    val street: String = "",
+    val house: String = "",
+) {
+    fun summary(): String = listOf(area, block, street, house)
+        .filter { it.isNotBlank() }
+        .joinToString(", ")
+}
+
+data class UserSession(
+    val userId: String,
+    val email: String,
+    val fullName: String = "",
+    val phone: String = "",
+    val avatarUrl: String? = null,
+    val provider: String = "email",
+    val accessToken: String,
+    val refreshToken: String = "",
+    val expiresAtEpochSec: Long = 0L,
+) {
+    val displayName: String
+        get() = fullName.ifBlank { email.substringBefore("@").ifBlank { "User" } }
+}
+
+data class SavedAddress(
+    val id: String,
+    val userId: String = "",
+    val label: String = "",
+    val area: String,
+    val block: String = "",
+    val street: String = "",
+    val house: String = "",
+    val phone: String = "",
+    val isDefault: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
+) {
+    fun summary(): String = listOf(area, block, street, house)
+        .filter { it.isNotBlank() }
+        .joinToString(", ")
+
+    fun toDeliveryAddress(): DeliveryAddress = DeliveryAddress(
+        area = area,
+        block = block,
+        street = street,
+        house = house,
+    )
+}
+
 data class ChatMessage(
     val id: String,
     val isUser: Boolean,
     val text: String,
     val matchedItems: List<CatalogItem> = emptyList(),
+    val categories: List<ChatCategoryCard> = emptyList(),
     val quickReplies: List<String> = emptyList(),
     val isAiPlaceholder: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
@@ -137,6 +232,16 @@ internal object MudeefMoshi {
         instance.adapter<List<CartItem>>(type)
     }
 
+    private val categoryListAdapter by lazy {
+        val type = Types.newParameterizedType(List::class.java, ChatCategoryCard::class.java)
+        instance.adapter<List<ChatCategoryCard>>(type)
+    }
+
+    private val savedAddressListAdapter by lazy {
+        val type = Types.newParameterizedType(List::class.java, SavedAddress::class.java)
+        instance.adapter<List<SavedAddress>>(type)
+    }
+
     fun encodeStrings(items: List<String>): String =
         if (items.isEmpty()) "" else stringListAdapter.toJson(items)
 
@@ -155,6 +260,26 @@ internal object MudeefMoshi {
         } else {
             runCatching { cartListAdapter.fromJson(raw).orEmpty() }.getOrDefault(emptyList())
         }
+
+    fun encodeCategories(items: List<ChatCategoryCard>): String =
+        if (items.isEmpty()) "" else categoryListAdapter.toJson(items)
+
+    fun decodeCategories(raw: String): List<ChatCategoryCard> =
+        if (raw.isBlank()) {
+            emptyList()
+        } else {
+            runCatching { categoryListAdapter.fromJson(raw).orEmpty() }.getOrDefault(emptyList())
+        }
+
+    fun encodeSavedAddresses(items: List<SavedAddress>): String =
+        if (items.isEmpty()) "" else savedAddressListAdapter.toJson(items)
+
+    fun decodeSavedAddresses(raw: String): List<SavedAddress> =
+        if (raw.isBlank()) {
+            emptyList()
+        } else {
+            runCatching { savedAddressListAdapter.fromJson(raw).orEmpty() }.getOrDefault(emptyList())
+        }
 }
 
 fun CatalogItemEntity.toDomain(): CatalogItem = CatalogItem(
@@ -163,9 +288,14 @@ fun CatalogItemEntity.toDomain(): CatalogItem = CatalogItem(
     name = name,
     nameAr = nameAr,
     category = category,
+    categoryId = categoryId,
     description = description,
     price = price,
     discountedPrice = discountedPrice,
+    deliveryFee = deliveryFee,
+    minOrderAmount = minOrderAmount,
+    avgEtaMins = avgEtaMins,
+    countryCode = countryCode,
     currency = currency,
     rating = rating,
     imageUrl = imageUrl,
@@ -175,6 +305,9 @@ fun CatalogItemEntity.toDomain(): CatalogItem = CatalogItem(
     externalSku = externalSku,
     calories = calories,
     stockLabel = stockLabel,
+    posProvider = posProvider,
+    posEndpointUrl = posEndpointUrl,
+    productUrl = productUrl,
     isAvailable = isAvailable,
     updatedAt = updatedAt,
 )
@@ -185,9 +318,14 @@ fun CatalogItem.toEntity(): CatalogItemEntity = CatalogItemEntity(
     name = name,
     nameAr = nameAr,
     category = category,
+    categoryId = categoryId,
     description = description,
     price = price,
     discountedPrice = discountedPrice,
+    deliveryFee = deliveryFee,
+    minOrderAmount = minOrderAmount,
+    avgEtaMins = avgEtaMins,
+    countryCode = countryCode,
     currency = currency,
     rating = rating,
     imageUrl = imageUrl,
@@ -197,6 +335,9 @@ fun CatalogItem.toEntity(): CatalogItemEntity = CatalogItemEntity(
     externalSku = externalSku,
     calories = calories,
     stockLabel = stockLabel,
+    posProvider = posProvider,
+    posEndpointUrl = posEndpointUrl,
+    productUrl = productUrl,
     isAvailable = isAvailable,
     updatedAt = updatedAt,
 )
@@ -212,6 +353,7 @@ fun ChatMessageEntity.toDomain(catalogById: Map<String, CatalogItem>): ChatMessa
         isUser = isUser,
         text = text,
         matchedItems = items,
+        categories = MudeefMoshi.decodeCategories(categoriesSerialized),
         quickReplies = MudeefMoshi.decodeStrings(quickRepliesSerialized),
         isAiPlaceholder = isAiPlaceholder,
         createdAt = createdAt,

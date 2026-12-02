@@ -65,15 +65,18 @@ fun CatalogItemCard(
         null
     }
     val ratingLabel = DateFormatters.formatRating(item.rating)
+    val isIkeaProduct = item.id.startsWith("ikea_")
     val isOrderableItem = item.id.startsWith("item:") ||
+        isIkeaProduct ||
         item.type == CatalogType.MEAL ||
         item.type == CatalogType.SERVICE
 
-    val typeLabel = when (item.type) {
-        CatalogType.RESTAURANT -> stringResource(R.string.badge_restaurant)
-        CatalogType.STORE -> stringResource(R.string.badge_store)
-        CatalogType.MEAL -> stringResource(R.string.badge_meal)
-        CatalogType.SERVICE -> stringResource(R.string.badge_service)
+    val typeLabel = when {
+        isIkeaProduct -> if (preferArabic) "إيكيا" else stringResource(R.string.badge_product)
+        item.type == CatalogType.RESTAURANT -> stringResource(R.string.badge_restaurant)
+        item.type == CatalogType.STORE -> stringResource(R.string.badge_store)
+        item.type == CatalogType.MEAL -> stringResource(R.string.badge_meal)
+        else -> stringResource(R.string.badge_service)
     }
     val typeIcon = when (item.type) {
         CatalogType.RESTAURANT -> Icons.Outlined.Storefront

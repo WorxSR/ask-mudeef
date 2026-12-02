@@ -30,6 +30,7 @@
 
     <string name="badge_restaurant">RESTAURANT</string>
     <string name="badge_store">STORE</string>
+    <string name="badge_product">PRODUCT</string>
     <string name="badge_meal">MEAL</string>
     <string name="badge_service">SERVICE</string>
     <string name="badge_available">ACTIVE</string>
@@ -71,4 +72,16 @@
     <string name="cd_item_image">Catalog item photo</string>
     <string name="cd_open_cart">Open cart and order archive</string>
     <string name="cd_switch_lang">Switch language</string>
+    <string name="cd_open_account">Open account or sign in</string>
+
+    <string name="auth_sign_in">Sign In</string>
+    <string name="auth_sign_up">Create Account</string>
+    <string name="auth_google_continue">Continue with Google</string>
+    <string name="auth_email_hint">Email address</string>
+    <string name="auth_password_hint">Password (6+ chars)</string>
+    <string name="auth_name_hint">Full name</string>
+    <string name="auth_phone_hint">Phone number</string>
+    <string name="auth_sign_out">Sign Out</string>
+    <string name="cd_toggle_arabic_keyboard">Toggle built-in Arabic keyboard</string>
+    <string name="chat_scroll_bottom">Latest</string>
 </resources>
