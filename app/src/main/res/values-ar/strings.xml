@@ -1,7 +1,8 @@
 <resources>
     <string name="app_name">مضيف</string>
     <string name="nav_chat">المحادثة الذكية</string>
-    <string name="nav_explore">الدليل المباشر</string>
+    <string name="nav_explore">المجموعات</string>
+    <string name="cd_mudeef_logo">قائمة مضيف</string>
     <string name="status_live">متصل مباشر</string>
     <string name="status_syncing">جاري المزامنة</string>
     <string name="status_setup_needed">ربط القاعدة</string>

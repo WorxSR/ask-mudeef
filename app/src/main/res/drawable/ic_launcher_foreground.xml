@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/mudeef_icon_fg_1796238033363"
+        android:drawable="@drawable/mudeef_emerald_branch_icon"
         android:gravity="center" />
 </layer-list>

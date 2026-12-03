@@ -3,10 +3,12 @@ package com.example.data.repository
 import com.example.data.model.ArchivedOrder
 import com.example.data.model.CartItem
 import com.example.data.model.CountryCurrencyMeta
+import com.example.data.model.CountrySetting
 import com.example.data.model.DeliveryAddress
 import com.example.data.model.SavedAddress
 import com.example.data.model.UserSession
 import com.example.data.remote.GeminiFunctionDeclaration
+import com.squareup.moshi.JsonClass
 import com.example.data.remote.GeminiSchema
 import com.example.data.remote.GeminiTool
 import java.util.Locale
@@ -14,6 +16,7 @@ import java.util.Locale
 data class MudeefSessionContext(
     val sessionKey: String,
     val countryCode: String = "KW",
+    val countrySetting: CountrySetting? = null,
     val lang: String = "ar",
     val guestArea: String? = null,
     val deliveryAddress: DeliveryAddress? = null,
@@ -31,7 +34,8 @@ object MudeefPromptAndTools {
     )
 
     fun buildSystemPrompt(context: MudeefSessionContext): String {
-        val currencyMeta = CountryCurrencyMeta.forCountry(context.countryCode)
+        val currencyMeta = context.countrySetting?.toCurrencyMeta()
+            ?: CountryCurrencyMeta.forCountry(context.countryCode)
         return buildString {
             append(BASE_SYSTEM_PROMPT)
             append("\n\n# CURRENT SESSION KEY\n")

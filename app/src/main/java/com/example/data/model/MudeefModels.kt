@@ -56,6 +56,120 @@ data class CountryCurrencyMeta(
     }
 }
 
+data class CountrySetting(
+    val id: String = "kw",
+    val countryCode: String = "KW",
+    val nameEn: String = "Kuwait",
+    val nameAr: String = "الكويت",
+    val flagEmoji: String = "🇰🇼",
+    val currencyCode: String = "KWD",
+    val currencySymbolEn: String = "KWD",
+    val currencySymbolAr: String = "د.ك",
+    val currencyDecimals: Int = 3,
+    val dialCode: String = "+965",
+    val defaultArea: String = "Kuwait City",
+    val defaultDeliveryFee: Double? = null,
+    val minOrderAmount: Double? = null,
+    val vatPercent: Double? = null,
+    val conciergeFeePercent: Double? = null,
+    val supportPhone: String = "",
+    val paymentMethods: List<String> = listOf("cash", "knet", "apple_pay", "card"),
+    val isActive: Boolean = true,
+    val extraSettings: Map<String, String> = emptyMap(),
+) {
+    fun displayName(preferArabic: Boolean): String =
+        if (preferArabic && nameAr.isNotBlank()) nameAr else nameEn.ifBlank { nameAr.ifBlank { countryCode } }
+
+    fun displayCurrencySymbol(preferArabic: Boolean): String =
+        if (preferArabic && currencySymbolAr.isNotBlank()) {
+            currencySymbolAr
+        } else {
+            currencySymbolEn.ifBlank { currencyCode }
+        }
+
+    fun toCurrencyMeta(): CountryCurrencyMeta = CountryCurrencyMeta(
+        countryCode = countryCode,
+        currencyCode = currencyCode.ifBlank { "KWD" },
+        currencySymbolAr = currencySymbolAr.ifBlank { currencyCode.ifBlank { "د.ك" } },
+        currencyDecimals = currencyDecimals.coerceIn(0, 3),
+        paymentMethods = paymentMethods.ifEmpty { CountryCurrencyMeta.forCountry(countryCode).paymentMethods },
+    )
+
+    companion object {
+        fun flagForCountryCode(code: String?): String {
+            val clean = code?.trim()?.uppercase().orEmpty()
+            if (clean.length != 2 || clean.any { it !in 'A'..'Z' }) return "🏳️"
+            val first = Character.toChars(0x1F1E6 + (clean[0] - 'A'))
+            val second = Character.toChars(0x1F1E6 + (clean[1] - 'A'))
+            return String(first) + String(second)
+        }
+
+        fun kuwaitDefault(): CountrySetting = CountrySetting(
+            id = "kw_default",
+            countryCode = "KW",
+            nameEn = "Kuwait",
+            nameAr = "الكويت",
+            flagEmoji = "🇰🇼",
+            currencyCode = "KWD",
+            currencySymbolEn = "KWD",
+            currencySymbolAr = "د.ك",
+            currencyDecimals = 3,
+            dialCode = "+965",
+            defaultArea = "Kuwait City",
+            paymentMethods = listOf("cash", "knet", "apple_pay", "card"),
+            isActive = true,
+        )
+
+        /**
+         * Resolves the country from Supabase `country_setting` rows for [detectedCountryCode].
+         * If the detected country is null, blank, or NOT listed in [availableCountries],
+         * falls back to Kuwait ("KW") from [availableCountries] (or built-in Kuwait default).
+         */
+        fun resolveForCountry(
+            detectedCountryCode: String?,
+            availableCountries: List<CountrySetting>,
+            detectedCountryName: String? = null,
+            locationSource: String = "default",
+        ): CountryResolution {
+            val activeRows = availableCountries.filter { it.isActive }
+            val normalizedDetected = detectedCountryCode?.trim()?.uppercase()?.takeIf { it.length == 2 }
+
+            val matched = if (normalizedDetected != null) {
+                activeRows.firstOrNull { it.countryCode.equals(normalizedDetected, ignoreCase = true) }
+            } else {
+                null
+            }
+
+            if (matched != null) {
+                return CountryResolution(
+                    activeCountry = matched,
+                    detectedCountryCode = normalizedDetected,
+                    detectedCountryName = detectedCountryName,
+                    matchedInTable = true,
+                    locationSource = locationSource,
+                )
+            }
+
+            val kuwaitFromTable = activeRows.firstOrNull { it.countryCode.equals("KW", ignoreCase = true) }
+            return CountryResolution(
+                activeCountry = kuwaitFromTable ?: kuwaitDefault(),
+                detectedCountryCode = normalizedDetected,
+                detectedCountryName = detectedCountryName,
+                matchedInTable = false,
+                locationSource = locationSource,
+            )
+        }
+    }
+}
+
+data class CountryResolution(
+    val activeCountry: CountrySetting = CountrySetting.kuwaitDefault(),
+    val detectedCountryCode: String? = null,
+    val detectedCountryName: String? = null,
+    val matchedInTable: Boolean = false,
+    val locationSource: String = "default",
+)
+
 data class CatalogItem(
     val id: String,
     val type: CatalogType,

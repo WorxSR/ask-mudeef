@@ -10,6 +10,7 @@ import com.example.data.model.CatalogItem
 import com.example.data.model.CatalogType
 import com.example.data.model.ChatCategoryCard
 import com.example.data.model.ChatMessage
+import com.example.data.model.CountrySetting
 import com.example.data.model.MudeefMoshi
 import com.example.data.model.RealtimeStatus
 import com.example.data.model.SyncOverview
@@ -55,6 +56,9 @@ class MudeefRepository(
 
     private val _categories = MutableStateFlow<List<ChatCategoryCard>>(emptyList())
     val categoriesFlow: StateFlow<List<ChatCategoryCard>> = _categories.asStateFlow()
+
+    private val _countrySettings = MutableStateFlow<List<CountrySetting>>(emptyList())
+    val countrySettingsFlow: StateFlow<List<CountrySetting>> = _countrySettings.asStateFlow()
 
     val catalogFlow: Flow<List<CatalogItem>> = dao.observeCatalog().map { list ->
         list.map { it.toDomain() }
@@ -124,6 +128,10 @@ class MudeefRepository(
                 val storeRows = fetchRawTable(api, "stores")
                 val categoryRows = fetchRawTable(api, "categories")
                 val itemRows = fetchRawTable(api, "items")
+                val countryRows = fetchCountrySettingRows(api)
+                if (countryRows.isNotEmpty()) {
+                    _countrySettings.value = countryRows
+                }
 
                 val stores = storeRows.mapNotNull { row ->
                     SupabaseRecordMapper.mapStoreRow(row, preferArabic = preferArabic)
@@ -420,6 +428,40 @@ class MudeefRepository(
 
     suspend fun deleteArchivedOrder(orderId: String) {
         dao.deleteArchivedOrder(orderId)
+    }
+
+    suspend fun syncCountrySettings(): Result<List<CountrySetting>> {
+        val creds = credentialsProvider()
+        if (!creds.isConfigured) {
+            return Result.success(_countrySettings.value)
+        }
+        return try {
+            val loaded = withContext(Dispatchers.IO) {
+                val api = apiServiceFactory(creds)
+                fetchCountrySettingRows(api)
+            }
+            if (loaded.isNotEmpty()) {
+                _countrySettings.value = loaded
+            }
+            Result.success(_countrySettings.value)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun fetchCountrySettingRows(api: SupabaseApiService): List<CountrySetting> {
+        val primary = runCatching { api.fetchTable(tableName = "country_setting") }.getOrNull()
+        val rows = when {
+            primary != null && primary.isSuccessful -> primary.body().orEmpty()
+            primary == null || primary.code() == 404 -> {
+                val secondary = runCatching { api.fetchTable(tableName = "country_settings") }.getOrNull()
+                if (secondary != null && secondary.isSuccessful) secondary.body().orEmpty() else emptyList()
+            }
+            else -> emptyList()
+        }
+        return rows.mapNotNull { SupabaseRecordMapper.mapCountrySettingRow(it) }
     }
 
     private suspend fun fetchRawTable(

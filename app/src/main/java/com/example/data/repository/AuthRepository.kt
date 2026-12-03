@@ -61,6 +61,10 @@ class AuthRepository(
         _authError.value = message
     }
 
+    fun reportNotice(message: String) {
+        _authNotice.value = message
+    }
+
     suspend fun restoreSession() {
         val restored = store.loadSession() ?: return
         _currentUser.value = restored

@@ -19,18 +19,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.VolumeOff
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.ShoppingCart
 import androidx.compose.material.icons.rounded.ChatBubble
-import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
@@ -39,9 +41,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +58,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.model.CatalogItem
@@ -61,15 +66,17 @@ import com.example.ui.components.AccountSheet
 import com.example.ui.components.AuthScreen
 import com.example.ui.components.CartSheet
 import com.example.ui.components.ChatScreen
+import com.example.ui.components.CountrySettingsSheet
 import com.example.ui.components.ExploreScreen
 import com.example.ui.components.ItemDetailSheet
+import com.example.ui.components.MudeefAnimatedSplashOverlay
+import com.example.ui.components.MudeefBranchLogo
 import com.example.ui.components.MudeefFabMenu
-import com.example.ui.components.SupabaseStatusSheet
-import com.example.ui.components.SyncStatusPill
 import com.example.ui.components.VisualSearchSheet
 import com.example.ui.theme.LocalMudeefColors
 import com.example.ui.theme.MudeefLayoutMetrics
 import com.example.ui.theme.MudeefResponsive
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -80,8 +87,18 @@ fun MudeefApp(viewModel: MudeefViewModel) {
     val layoutDirection = if (state.isArabic) LayoutDirection.Rtl else LayoutDirection.Ltr
 
     var selectedItem by remember { mutableStateOf<CatalogItem?>(null) }
-    var showSyncSheet by remember { mutableStateOf(false) }
-    var isArabicKeyboardOpen by remember { mutableStateOf(false) }
+    var showSplash by rememberSaveable { mutableStateOf(true) }
+
+    LaunchedEffect(Unit) {
+        viewModel.detectCurrentCountry(context)
+    }
+
+    LaunchedEffect(showSplash) {
+        if (showSplash) {
+            delay(2900L)
+            showSplash = false
+        }
+    }
 
     BackHandler(enabled = state.selectedTab == MudeefTab.EXPLORE) {
         viewModel.selectTab(MudeefTab.CHAT)
@@ -96,14 +113,6 @@ fun MudeefApp(viewModel: MudeefViewModel) {
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
                 contentWindowInsets = WindowInsets.systemBars,
-                bottomBar = {
-                    if (!isImeVisible && !layoutMetrics.useNavigationRail) {
-                        MudeefBottomBar(
-                            selectedTab = state.selectedTab,
-                            onSelectTab = viewModel::selectTab,
-                        )
-                    }
-                },
             ) { innerPadding ->
                 Row(
                     modifier = Modifier
@@ -138,8 +147,9 @@ fun MudeefApp(viewModel: MudeefViewModel) {
                             MudeefHeaderBar(
                                 state = state,
                                 layoutMetrics = layoutMetrics,
+                                onOpenCountrySheet = viewModel::openCountrySheet,
+                                onToggleSpeechMute = viewModel::toggleSpeechMute,
                                 onOpenCartSheet = viewModel::openCartSheet,
-                                onOpenSyncSheet = { showSyncSheet = true },
                             )
 
                             HorizontalDivider(color = LocalMudeefColors.current.hairline)
@@ -154,13 +164,14 @@ fun MudeefApp(viewModel: MudeefViewModel) {
                                         messages = state.chatMessages,
                                         isSending = state.isSending,
                                         isArabic = state.isArabic,
+                                        isSpeechMuted = state.isSpeechMuted,
                                         isSupabaseConfigured = state.isSupabaseConfigured,
                                         onSendMessage = { query -> viewModel.sendChatMessage(query) },
                                         onItemClick = { selectedItem = it },
                                         onSelectToCart = { viewModel.selectItemToCart(it) },
                                         onCategoryClick = { viewModel.browseCategory(it) },
                                         onOpenVisualSearch = viewModel::openVisualSearchSheet,
-                                        onArabicKeyboardVisibilityChange = { isArabicKeyboardOpen = it },
+                                        onToggleLanguage = viewModel::toggleLanguage,
                                     )
 
                                     MudeefTab.EXPLORE -> ExploreScreen(
@@ -181,21 +192,26 @@ fun MudeefApp(viewModel: MudeefViewModel) {
                                     )
                                 }
 
-                                if (!isImeVisible && !(state.selectedTab == MudeefTab.CHAT && isArabicKeyboardOpen)) {
+                                if (!isImeVisible) {
+                                    val fabBottomOffset = if (state.selectedTab == MudeefTab.CHAT) 120.dp else 16.dp
                                     MudeefFabMenu(
                                         currentUser = state.currentUser,
+                                        selectedTab = state.selectedTab,
+                                        activeFilter = state.activeFilter,
                                         isArabic = state.isArabic,
                                         defaultHorizontal = layoutMetrics.isShortHeight || screenWidth > screenHeight,
                                         maxMenuWidth = screenWidth,
+                                        maxMenuHeight = (screenHeight - fabBottomOffset - 130.dp).coerceAtLeast(180.dp),
+                                        onSelectTab = viewModel::selectTab,
+                                        onSelectGroup = viewModel::openCatalogGroup,
                                         onOpenProfile = viewModel::openAccountOrAuth,
                                         onNewChat = viewModel::startNewChat,
                                         onOpenImageSearch = viewModel::openVisualSearchSheet,
-                                        onToggleLanguage = viewModel::toggleLanguage,
                                         modifier = Modifier
                                             .align(Alignment.BottomEnd)
                                             .padding(
                                                 end = 14.dp,
-                                                bottom = if (state.selectedTab == MudeefTab.CHAT) 120.dp else 16.dp,
+                                                bottom = fabBottomOffset,
                                             ),
                                     )
                                 }
@@ -236,6 +252,7 @@ fun MudeefApp(viewModel: MudeefViewModel) {
             archivedOrders = state.archivedOrders,
             selectedTab = state.cartSheetTab,
             preferArabic = state.isArabic,
+            defaultCurrency = state.activeCountry.currencyCode,
             currentUser = state.currentUser,
             savedAddresses = state.savedAddresses,
             onSelectTab = viewModel::switchCartSheetTab,
@@ -281,18 +298,10 @@ fun MudeefApp(viewModel: MudeefViewModel) {
             onSignInEmail = viewModel::signInWithEmail,
             onSignUpEmail = viewModel::signUpWithEmail,
             onGoogleSignIn = { viewModel.signInWithGoogle(context) },
+            onGoogleBrowserSignIn = { viewModel.signInWithGoogle(context, forceBrowserFallback = true) },
             onClearMessages = viewModel::clearAuthMessages,
         )
     }
-
-        if (showSyncSheet) {
-            SupabaseStatusSheet(
-                overview = state.syncOverview,
-                isConfigured = state.isSupabaseConfigured,
-                onDismiss = { showSyncSheet = false },
-                onRefreshNow = viewModel::refreshCatalog,
-            )
-        }
 
         if (state.isVisualSearchSheetOpen) {
             VisualSearchSheet(
@@ -301,6 +310,27 @@ fun MudeefApp(viewModel: MudeefViewModel) {
                 onImageSelected = { uri -> viewModel.searchByImageUri(context, uri) },
             )
         }
+
+        if (state.isCountrySheetOpen) {
+            CountrySettingsSheet(
+                resolution = state.countryResolution,
+                availableCountries = state.availableCountries,
+                preferArabic = state.isArabic,
+                isDetecting = state.isDetectingCountry,
+                onDetectLocation = {
+                    viewModel.detectCurrentCountry(context, forceClearManualOverride = true)
+                },
+                onSelectCountry = viewModel::selectCountry,
+                onToggleLanguage = viewModel::toggleLanguage,
+                onDismiss = viewModel::closeCountrySheet,
+            )
+        }
+
+        MudeefAnimatedSplashOverlay(
+            visible = showSplash,
+            isArabic = state.isArabic,
+            onDismiss = { showSplash = false },
+        )
     }
 }
 
@@ -308,12 +338,15 @@ fun MudeefApp(viewModel: MudeefViewModel) {
 private fun MudeefHeaderBar(
     state: MudeefUiState,
     layoutMetrics: MudeefLayoutMetrics,
+    onOpenCountrySheet: () -> Unit,
+    onToggleSpeechMute: () -> Unit,
     onOpenCartSheet: (CartSheetTab) -> Unit,
-    onOpenSyncSheet: () -> Unit,
 ) {
-    val pillMinHeight = if (layoutMetrics.isUltraNarrowPhone) 36.dp else 40.dp
-    val pillMinWidth = if (layoutMetrics.isUltraNarrowPhone) 38.dp else 44.dp
+    val semanticColors = LocalMudeefColors.current
+    val pillMinHeight = if (layoutMetrics.isUltraNarrowPhone) 38.dp else 40.dp
+    val pillMinWidth = if (layoutMetrics.isUltraNarrowPhone) 40.dp else 44.dp
     val pillHorizontalPad = if (layoutMetrics.isNarrowPhone) 8.dp else 10.dp
+    val activeCountry = state.activeCountry
 
     Row(
         modifier = Modifier
@@ -327,21 +360,139 @@ private fun MudeefHeaderBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(
-            text = if (state.isArabic) "مضيف" else stringResource(R.string.app_name),
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onBackground,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .weight(1f)
-                .testTag("brand_logo_title"),
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.weight(1f),
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = semanticColors.syncContainer,
+                modifier = Modifier
+                    .size(30.dp)
+                    .testTag("header_mudeef_logo"),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    MudeefBranchLogo(
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+            }
+
+            Text(
+                text = if (state.isArabic) "مضيف" else stringResource(R.string.app_name),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("brand_logo_title"),
+            )
+        }
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(layoutMetrics.headerPillSpacing),
         ) {
+            // Current Country Flag & Country Settings Pill (from country_setting table, default Kuwait)
+            val countryDesc = if (state.isArabic) {
+                "إعدادات الدولة: ${activeCountry.displayName(true)} (${activeCountry.currencyCode})"
+            } else {
+                "Country settings: ${activeCountry.displayName(false)} (${activeCountry.currencyCode})"
+            }
+            Surface(
+                onClick = onOpenCountrySheet,
+                shape = RoundedCornerShape(50),
+                color = semanticColors.syncContainer,
+                border = BorderStroke(1.dp, semanticColors.syncActive.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .defaultMinSize(minWidth = pillMinWidth, minHeight = pillMinHeight)
+                    .semantics { contentDescription = countryDesc }
+                    .testTag("header_country_pill"),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.padding(
+                        horizontal = if (layoutMetrics.isUltraNarrowPhone) 7.dp else pillHorizontalPad,
+                        vertical = 6.dp,
+                    ),
+                ) {
+                    Text(
+                        text = activeCountry.flagEmoji,
+                        fontSize = if (layoutMetrics.isUltraNarrowPhone) 15.sp else 16.sp,
+                        modifier = Modifier.testTag("header_country_flag"),
+                    )
+                    if (!layoutMetrics.isUltraNarrowPhone) {
+                        Text(
+                            text = if (layoutMetrics.isTabletOrLandscape) {
+                                "${activeCountry.displayName(state.isArabic)} · ${activeCountry.currencyCode}"
+                            } else {
+                                activeCountry.currencyCode
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = semanticColors.syncActive,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("header_country_label"),
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Outlined.Settings,
+                        contentDescription = null,
+                        tint = semanticColors.syncActive,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+
+            // Speaker Mute / Unmute button
+            val muteDesc = if (state.isSpeechMuted) {
+                if (state.isArabic) "إلغاء كتم الصوت" else "Unmute speech"
+            } else {
+                if (state.isArabic) "كتم الصوت" else "Mute speech"
+            }
+            Surface(
+                onClick = onToggleSpeechMute,
+                shape = CircleShape,
+                color = if (state.isSpeechMuted) {
+                    semanticColors.priorityHighContainer
+                } else {
+                    semanticColors.syncContainer
+                },
+                border = BorderStroke(
+                    1.dp,
+                    if (state.isSpeechMuted) {
+                        semanticColors.priorityHigh.copy(alpha = 0.55f)
+                    } else {
+                        semanticColors.syncActive.copy(alpha = 0.55f)
+                    },
+                ),
+                modifier = Modifier
+                    .defaultMinSize(minWidth = pillMinWidth, minHeight = pillMinHeight)
+                    .semantics { contentDescription = muteDesc }
+                    .testTag("header_speech_mute_button"),
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = pillHorizontalPad, vertical = 6.dp),
+                ) {
+                    Icon(
+                        imageVector = if (state.isSpeechMuted) {
+                            Icons.AutoMirrored.Outlined.VolumeOff
+                        } else {
+                            Icons.AutoMirrored.Outlined.VolumeUp
+                        },
+                        contentDescription = null,
+                        tint = if (state.isSpeechMuted) {
+                            semanticColors.priorityHigh
+                        } else {
+                            semanticColors.syncActive
+                        },
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
             // Cart & Archive Pill
             val cartDesc = stringResource(R.string.cd_open_cart)
             val hasCartOrArchive = state.cartCount > 0 || state.archivedOrders.isNotEmpty()
@@ -399,57 +550,7 @@ private fun MudeefHeaderBar(
                     }
                 }
             }
-
-            SyncStatusPill(
-                status = state.syncOverview.status,
-                onClick = onOpenSyncSheet,
-                compact = layoutMetrics.isNarrowPhone,
-            )
         }
-    }
-}
-
-@Composable
-private fun MudeefBottomBar(
-    selectedTab: MudeefTab,
-    onSelectTab: (MudeefTab) -> Unit,
-) {
-    NavigationBar(
-        containerColor = MaterialTheme.colorScheme.surface,
-        tonalElevation = 0.dp,
-    ) {
-        NavigationBarItem(
-            selected = selectedTab == MudeefTab.CHAT,
-            onClick = { onSelectTab(MudeefTab.CHAT) },
-            icon = {
-                Icon(
-                    imageVector = if (selectedTab == MudeefTab.CHAT) {
-                        Icons.Rounded.ChatBubble
-                    } else {
-                        Icons.Outlined.ChatBubbleOutline
-                    },
-                    contentDescription = null,
-                )
-            },
-            label = { Text(stringResource(R.string.nav_chat)) },
-            modifier = Modifier.testTag("nav_tab_chat"),
-        )
-        NavigationBarItem(
-            selected = selectedTab == MudeefTab.EXPLORE,
-            onClick = { onSelectTab(MudeefTab.EXPLORE) },
-            icon = {
-                Icon(
-                    imageVector = if (selectedTab == MudeefTab.EXPLORE) {
-                        Icons.Rounded.Explore
-                    } else {
-                        Icons.Outlined.Explore
-                    },
-                    contentDescription = null,
-                )
-            },
-            label = { Text(stringResource(R.string.nav_explore)) },
-            modifier = Modifier.testTag("nav_tab_explore"),
-        )
     }
 }
 
@@ -483,9 +584,9 @@ private fun MudeefNavigationRail(
             icon = {
                 Icon(
                     imageVector = if (selectedTab == MudeefTab.EXPLORE) {
-                        Icons.Rounded.Explore
+                        Icons.Rounded.GridView
                     } else {
-                        Icons.Outlined.Explore
+                        Icons.Outlined.GridView
                     },
                     contentDescription = null,
                 )

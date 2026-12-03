@@ -12,6 +12,8 @@ import com.example.data.model.CatalogItem
 import com.example.data.model.CatalogType
 import com.example.data.model.ChatCategoryCard
 import com.example.data.model.ChatMessage
+import com.example.data.model.CountryResolution
+import com.example.data.model.CountrySetting
 import com.example.data.model.DeliveryAddress
 import com.example.data.model.SavedAddress
 import com.example.data.model.SyncOverview
@@ -28,6 +30,7 @@ import com.example.data.repository.MudeefRepository
 import com.example.data.repository.MudeefSessionContext
 import com.example.data.repository.MudeefToolExecutor
 import com.example.data.repository.SmartChatReply
+import com.example.ui.util.CountryLocationHelper
 import com.example.ui.util.VisualSearchHelper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -61,6 +64,7 @@ data class MudeefUiState(
     val searchQuery: String = "",
     val isSending: Boolean = false,
     val isArabic: Boolean = Locale.getDefault().language == "ar",
+    val isSpeechMuted: Boolean = false,
     val guestArea: String = "",
     val isCartSheetOpen: Boolean = false,
     val cartSheetTab: CartSheetTab = CartSheetTab.CART,
@@ -73,12 +77,17 @@ data class MudeefUiState(
     val authIsLoading: Boolean = false,
     val authError: String? = null,
     val authNotice: String? = null,
+    val availableCountries: List<CountrySetting> = emptyList(),
+    val countryResolution: CountryResolution = CountryResolution(),
+    val isCountrySheetOpen: Boolean = false,
+    val isDetectingCountry: Boolean = false,
     val isSupabaseConfigured: Boolean = SupabaseConfig.current().isConfigured,
     val isGeminiConfigured: Boolean = GeminiConfig.current().isConfigured,
 ) {
+    val activeCountry: CountrySetting get() = countryResolution.activeCountry
     val cartCount: Int get() = cartItems.sumOf { it.qty }
     val cartSubtotal: Double get() = cartItems.sumOf { it.lineTotal }
-    val cartCurrency: String get() = cartItems.firstOrNull()?.currency ?: "KWD"
+    val cartCurrency: String get() = cartItems.firstOrNull()?.currency ?: activeCountry.currencyCode
 }
 
 class MudeefViewModel(
@@ -94,6 +103,7 @@ class MudeefViewModel(
     private val searchQuery = MutableStateFlow("")
     private val isSending = MutableStateFlow(false)
     private val isArabic = MutableStateFlow(Locale.getDefault().language == "ar")
+    private val isSpeechMuted = MutableStateFlow(false)
     private val guestArea = MutableStateFlow("")
     private val deliveryAddress = MutableStateFlow<DeliveryAddress?>(null)
     private val isCartSheetOpen = MutableStateFlow(false)
@@ -103,6 +113,10 @@ class MudeefViewModel(
     private val isAccountSheetOpen = MutableStateFlow(false)
     private val isVisualSearchSheetOpen = MutableStateFlow(false)
     private val pendingCheckoutAfterAuth = MutableStateFlow(false)
+    private val detectedLocationInfo = MutableStateFlow<Triple<String?, String?, String>>(Triple(null, null, "default"))
+    private val manualCountryCode = MutableStateFlow<String?>(null)
+    private val isCountrySheetOpen = MutableStateFlow(false)
+    private val isDetectingCountry = MutableStateFlow(false)
     private var lastHandledOAuthUri: String? = null
 
     private val toolExecutor = object : MudeefToolExecutor {
@@ -155,6 +169,7 @@ class MudeefViewModel(
     private data class ChatSessionParams(
         val sending: Boolean,
         val arabic: Boolean,
+        val speechMuted: Boolean,
         val area: String,
         val cartOpen: Boolean,
         val cartTab: CartSheetTab,
@@ -173,6 +188,14 @@ class MudeefViewModel(
         val accountOpen: Boolean,
         val visualSearchOpen: Boolean,
         val pendingCheckout: Boolean,
+        val countryBundle: CountryBundle,
+    )
+
+    private data class CountryBundle(
+        val tableRows: List<CountrySetting>,
+        val resolution: CountryResolution,
+        val sheetOpen: Boolean,
+        val detecting: Boolean,
     )
 
     private data class AuthBundle(
@@ -194,12 +217,19 @@ class MudeefViewModel(
 
     private val chatSessionParamsFlow = combine(
         isSending,
-        isArabic,
+        combine(isArabic, isSpeechMuted) { arabic, muted -> arabic to muted },
         guestArea,
         isCartSheetOpen,
         cartSheetTab,
-    ) { sending, arabic, area, cartOpen, cartTab ->
-        ChatSessionParams(sending, arabic, area, cartOpen, cartTab)
+    ) { sending, langAndMute, area, cartOpen, cartTab ->
+        ChatSessionParams(
+            sending = sending,
+            arabic = langAndMute.first,
+            speechMuted = langAndMute.second,
+            area = area,
+            cartOpen = cartOpen,
+            cartTab = cartTab,
+        )
     }
 
     private val dataBundleFlow = combine(
@@ -212,13 +242,45 @@ class MudeefViewModel(
         DataBundle(catalog, messages, cart, archived, overview)
     }
 
+    private val countryBundleFlow = combine(
+        repository.countrySettingsFlow,
+        detectedLocationInfo,
+        manualCountryCode,
+        isCountrySheetOpen,
+        isDetectingCountry,
+    ) { rows, detected, manualCode, sheetOpen, detecting ->
+        val (detectedCode, detectedName, source) = detected
+        val effectiveTarget = manualCode ?: detectedCode
+        val effectiveSource = if (manualCode != null) "manual" else source
+        val resolution = CountrySetting.resolveForCountry(
+            detectedCountryCode = effectiveTarget,
+            availableCountries = rows,
+            detectedCountryName = if (manualCode != null) null else detectedName,
+            locationSource = effectiveSource,
+        )
+        val selectable = buildList {
+            val activeRows = rows.filter { it.isActive }
+            if (activeRows.none { it.countryCode.equals("KW", ignoreCase = true) }) {
+                add(CountrySetting.kuwaitDefault())
+            }
+            addAll(activeRows)
+        }
+        CountryBundle(
+            tableRows = selectable,
+            resolution = resolution,
+            sheetOpen = sheetOpen,
+            detecting = detecting,
+        )
+    }
+
     private val authUiFlagsFlow = combine(
         isAuthScreenOpen,
         isAccountSheetOpen,
         isVisualSearchSheetOpen,
         pendingCheckoutAfterAuth,
-    ) { authOpen, accountOpen, visualSearchOpen, pendingCheckout ->
-        AuthUiFlags(authOpen, accountOpen, visualSearchOpen, pendingCheckout)
+        countryBundleFlow,
+    ) { authOpen, accountOpen, visualSearchOpen, pendingCheckout, countryBundle ->
+        AuthUiFlags(authOpen, accountOpen, visualSearchOpen, pendingCheckout, countryBundle)
     }
 
     private val authBundleFlow = combine(
@@ -273,6 +335,7 @@ class MudeefViewModel(
             searchQuery = params.query,
             isSending = session.sending,
             isArabic = session.arabic,
+            isSpeechMuted = session.speechMuted,
             guestArea = session.area,
             isCartSheetOpen = session.cartOpen,
             cartSheetTab = session.cartTab,
@@ -285,6 +348,10 @@ class MudeefViewModel(
             authIsLoading = auth.loading,
             authError = auth.error,
             authNotice = auth.notice,
+            availableCountries = authFlags.countryBundle.tableRows,
+            countryResolution = authFlags.countryBundle.resolution,
+            isCountrySheetOpen = authFlags.countryBundle.sheetOpen,
+            isDetectingCountry = authFlags.countryBundle.detecting,
             isSupabaseConfigured = SupabaseConfig.current().isConfigured,
             isGeminiConfigured = GeminiConfig.current().isConfigured,
         )
@@ -296,6 +363,11 @@ class MudeefViewModel(
 
     fun selectTab(tab: MudeefTab) {
         selectedTab.value = tab
+    }
+
+    fun openCatalogGroup(filter: CatalogFilter = CatalogFilter.ALL) {
+        activeFilter.value = filter
+        selectedTab.value = MudeefTab.EXPLORE
     }
 
     fun setFilter(filter: CatalogFilter) {
@@ -312,6 +384,10 @@ class MudeefViewModel(
 
     fun toggleLanguage() {
         isArabic.value = !isArabic.value
+    }
+
+    fun toggleSpeechMute() {
+        isSpeechMuted.value = !isSpeechMuted.value
     }
 
     fun openCartSheet(tab: CartSheetTab = CartSheetTab.CART) {
@@ -362,6 +438,43 @@ class MudeefViewModel(
         isVisualSearchSheetOpen.value = false
     }
 
+    fun openCountrySheet() {
+        isCountrySheetOpen.value = true
+        viewModelScope.launch {
+            repository.syncCountrySettings()
+        }
+    }
+
+    fun closeCountrySheet() {
+        isCountrySheetOpen.value = false
+    }
+
+    fun selectCountry(countryCode: String) {
+        manualCountryCode.value = countryCode.trim().uppercase()
+    }
+
+    fun detectCurrentCountry(context: Context, forceClearManualOverride: Boolean = false) {
+        if (forceClearManualOverride) {
+            manualCountryCode.value = null
+        }
+        viewModelScope.launch {
+            isDetectingCountry.value = true
+            try {
+                if (repository.countrySettingsFlow.value.isEmpty()) {
+                    repository.syncCountrySettings()
+                }
+                val detected = CountryLocationHelper.detectCurrentCountry(context)
+                detectedLocationInfo.value = Triple(
+                    detected.countryCode,
+                    detected.countryName,
+                    detected.source,
+                )
+            } finally {
+                isDetectingCountry.value = false
+            }
+        }
+    }
+
     fun startNewChat() {
         selectedTab.value = MudeefTab.CHAT
         clearChat()
@@ -387,14 +500,14 @@ class MudeefViewModel(
         }
     }
 
-    fun signInWithGoogle(activityContext: Context) {
+    fun signInWithGoogle(activityContext: Context, forceBrowserFallback: Boolean = false) {
         val arabic = isArabic.value
         viewModelScope.launch {
             authRepository.clearMessages()
             lastHandledOAuthUri = null
 
             val googleConfig = AuthConfig.googleConfig()
-            if (googleConfig.isConfigured) {
+            if (!forceBrowserFallback && googleConfig.isConfigured) {
                 authRepository.setLoading(true)
                 val credResult = GoogleSignInHelper.requestGoogleIdToken(
                     activityContext = activityContext,
@@ -413,23 +526,42 @@ class MudeefViewModel(
                     )
                     if (ok) onAuthSucceeded()
                 }.onFailure { err ->
-                    // Respect explicit user dismissal after dialog was shown; if Play Services aborted
-                    // immediately (< 450ms) or is unavailable, fall through to Supabase OAuth browser.
-                    if (err is GoogleCredentialCancelledException && err.elapsedMs >= 450L) {
+                    // Only skip browser fallback if user explicitly held open and dismissed the native sheet
+                    if (err is GoogleCredentialCancelledException && err.elapsedMs >= 1800L) {
                         handled = true
+                        authRepository.reportNotice(
+                            if (arabic) {
+                                "تم إلغاء نافذة جوجل. يمكنك تسجيل الدخول عبر المتصفح أو بالبريد الإلكتروني."
+                            } else {
+                                "Google prompt dismissed. You can try Google via browser or use Email."
+                            },
+                        )
                     }
                 }
                 if (handled) return@launch
             }
 
-            val authUrl = authRepository.prepareGoogleOAuthUrl(arabic) ?: return@launch
+            authRepository.setLoading(true)
+            val authUrl = authRepository.prepareGoogleOAuthUrl(arabic)
+            authRepository.setLoading(false)
+            if (authUrl == null) return@launch
+
             GoogleSignInHelper.launchOAuthBrowser(activityContext, authUrl)
+                .onSuccess {
+                    authRepository.reportNotice(
+                        if (arabic) {
+                            "تم فتح تسجيل الدخول بحساب جوجل في المتصفح — أكمل الدخول للعودة تلقائياً."
+                        } else {
+                            "Opened Google Sign-In in your browser — complete sign-in to return automatically."
+                        },
+                    )
+                }
                 .onFailure {
                     authRepository.reportError(
                         if (arabic) {
-                            "تعذر فتح المتصفح لإتمام الدخول بحساب جوجل. تأكد من توفر متصفح على الجهاز."
+                            "تعذر فتح المتصفح لإتمام الدخول بحساب جوجل. تأكد من توفر متصفح على الجهاز أو سجل بالبريد الإلكتروني."
                         } else {
-                            "Could not open a browser for Google Sign-In. Ensure a browser app is installed."
+                            "Could not open a browser for Google Sign-In. Ensure a browser app is installed or use Email sign-in."
                         },
                     )
                 }
@@ -647,9 +779,11 @@ class MudeefViewModel(
     ): MudeefSessionContext {
         val currentCart = repository.getCartSnapshot()
         val archivedOrders = uiState.value.archivedOrders
+        val activeCountry = uiState.value.activeCountry
         return MudeefSessionContext(
             sessionKey = sessionKey,
-            countryCode = liveCatalog.firstOrNull()?.countryCode ?: "KW",
+            countryCode = activeCountry.countryCode,
+            countrySetting = activeCountry,
             lang = if (arabicMode) "ar" else "en",
             guestArea = guestArea.value.takeIf { it.isNotBlank() },
             deliveryAddress = deliveryAddress.value,

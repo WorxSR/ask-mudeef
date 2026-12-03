@@ -95,7 +95,15 @@ class MudeefSmartSearchTest {
 
     @Test
     fun `smart chat fallback repository filters restaurants stores and meals in Arabic and English`() = runBlocking {
-        val ai = PlaceholderSmartChatRepository()
+        val offlineHttp = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { throw java.io.IOException("Offline unit test") }
+            .build()
+        val ai = PlaceholderSmartChatRepository(
+            ikeaClient = IkeaRapidApiClient(
+                credentialsProvider = { IkeaRapidApiCredentials("") },
+                httpClient = offlineHttp,
+            ),
+        )
         val creds = SupabaseCredentials(url = "https://demo.supabase.co", anonKey = "public-anon-key")
         val catalog = sampleCatalog()
 

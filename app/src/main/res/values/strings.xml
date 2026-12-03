@@ -1,7 +1,8 @@
 <resources>
     <string name="app_name">Mudeef</string>
     <string name="nav_chat">Smart Chat</string>
-    <string name="nav_explore">Catalog</string>
+    <string name="nav_explore">Groups</string>
+    <string name="cd_mudeef_logo">Mudeef menu</string>
     <string name="status_live">LIVE SYNC</string>
     <string name="status_syncing">SYNCING</string>
     <string name="status_setup_needed">CONNECT DB</string>

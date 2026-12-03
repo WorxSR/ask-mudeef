@@ -78,6 +78,7 @@ fun CartSheet(
     archivedOrders: List<ArchivedOrder>,
     selectedTab: CartSheetTab,
     preferArabic: Boolean,
+    defaultCurrency: String = "KWD",
     currentUser: UserSession?,
     savedAddresses: List<SavedAddress>,
     onSelectTab: (CartSheetTab) -> Unit,
@@ -124,7 +125,7 @@ fun CartSheet(
     var validationMessage by remember { mutableStateOf<String?>(null) }
 
     val subtotal = cartItems.sumOf { it.lineTotal }
-    val currency = cartItems.firstOrNull()?.currency ?: "KWD"
+    val currency = cartItems.firstOrNull()?.currency ?: defaultCurrency
     val subtotalLabel = String.format(Locale.US, "%.3f %s", subtotal, currency)
 
     ModalBottomSheet(

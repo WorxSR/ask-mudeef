@@ -3,6 +3,8 @@ package com.example.data.remote
 import com.example.data.model.CatalogItem
 import com.example.data.model.CatalogType
 import com.example.data.model.ChatCategoryCard
+import com.example.data.model.CountryCurrencyMeta
+import com.example.data.model.CountrySetting
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import okhttp3.OkHttpClient
@@ -226,6 +228,134 @@ object SupabaseRecordMapper {
             parentId = parentId,
             childCount = childCountByParent[rawId] ?: 0,
         )
+    }
+
+    fun mapCountrySettingRow(row: Map<String, Any?>): CountrySetting? {
+        val rawCode = firstString(row, "country_code", "code", "iso_code", "iso2")
+            ?.uppercase()
+            ?.takeIf { it.length == 2 }
+            ?: return null
+
+        val defaults = CountryCurrencyMeta.forCountry(rawCode)
+        val isActive = when {
+            row.containsKey("is_active") -> firstBoolean(row, "is_active") ?: true
+            row.containsKey("active") -> firstBoolean(row, "active") ?: true
+            row.containsKey("enabled") -> firstBoolean(row, "enabled") ?: true
+            row.containsKey("status") -> {
+                val st = firstString(row, "status").orEmpty().lowercase()
+                st.isEmpty() || st == "active" || st == "enabled" || st == "open"
+            }
+            else -> true
+        }
+
+        val nameEn = firstString(row, "country_name_en", "name_en", "name", "country_name")
+            ?: when (rawCode) {
+                "KW" -> "Kuwait"
+                "SA" -> "Saudi Arabia"
+                "AE" -> "United Arab Emirates"
+                "BH" -> "Bahrain"
+                "QA" -> "Qatar"
+                "OM" -> "Oman"
+                "EG" -> "Egypt"
+                else -> rawCode
+            }
+        val nameAr = firstString(row, "country_name_ar", "name_ar")
+            ?: when (rawCode) {
+                "KW" -> "الكويت"
+                "SA" -> "السعودية"
+                "AE" -> "الإمارات"
+                "BH" -> "البحرين"
+                "QA" -> "قطر"
+                "OM" -> "عُمان"
+                "EG" -> "مصر"
+                else -> nameEn
+            }
+
+        val flagEmoji = firstString(row, "flag_emoji", "flag", "emoji")
+            ?.takeIf { it.isNotBlank() }
+            ?: CountrySetting.flagForCountryCode(rawCode)
+
+        val currencyCode = firstString(row, "currency_code", "currency")
+            ?.uppercase()
+            ?: defaults.currencyCode
+        val currencySymbolEn = firstString(row, "currency_symbol_en", "currency_symbol")
+            ?: currencyCode
+        val currencySymbolAr = firstString(row, "currency_symbol_ar")
+            ?: defaults.currencySymbolAr
+        val decimals = firstDouble(row, "currency_decimals", "decimals")?.toInt()?.coerceIn(0, 3)
+            ?: defaults.currencyDecimals
+
+        val dialCode = firstString(row, "dial_code", "phone_code", "calling_code").orEmpty()
+        val defaultArea = firstString(row, "default_area", "default_city", "capital").orEmpty()
+        val deliveryFee = firstDouble(row, "delivery_fee", "default_delivery_fee")
+        val minOrder = firstDouble(row, "min_order_amount", "min_order")
+        val vatPercent = firstDouble(row, "vat_percent", "vat_rate", "tax_rate", "tax_percent")
+        val conciergeFeePercent = firstDouble(row, "concierge_fee_percent", "service_fee_percent")
+        val supportPhone = firstString(row, "support_phone", "whatsapp", "customer_care_phone").orEmpty()
+
+        val paymentMethods = parseStringList(row["payment_methods"] ?: row["enabled_payment_methods"])
+            .ifEmpty { defaults.paymentMethods }
+
+        val knownKeys = setOf(
+            "id", "uuid", "created_at", "updated_at",
+            "country_code", "code", "iso_code", "iso2",
+            "country_name_en", "name_en", "name", "country_name",
+            "country_name_ar", "name_ar",
+            "flag_emoji", "flag", "emoji",
+            "currency_code", "currency",
+            "currency_symbol_en", "currency_symbol", "currency_symbol_ar",
+            "currency_decimals", "decimals",
+            "dial_code", "phone_code", "calling_code",
+            "default_area", "default_city", "capital",
+            "delivery_fee", "default_delivery_fee",
+            "min_order_amount", "min_order",
+            "vat_percent", "vat_rate", "tax_rate", "tax_percent",
+            "concierge_fee_percent", "service_fee_percent",
+            "support_phone", "whatsapp", "customer_care_phone",
+            "payment_methods", "enabled_payment_methods",
+            "is_active", "active", "enabled", "status",
+        )
+        val extras = buildMap {
+            row.forEach { (k, v) ->
+                if (k !in knownKeys && v != null) {
+                    val str = v.toString().trim()
+                    if (str.isNotEmpty() && str != "null") {
+                        put(k, str)
+                    }
+                }
+            }
+        }
+
+        return CountrySetting(
+            id = firstString(row, "id", "uuid") ?: rawCode.lowercase(),
+            countryCode = rawCode,
+            nameEn = nameEn,
+            nameAr = nameAr,
+            flagEmoji = flagEmoji,
+            currencyCode = currencyCode,
+            currencySymbolEn = currencySymbolEn,
+            currencySymbolAr = currencySymbolAr,
+            currencyDecimals = decimals,
+            dialCode = dialCode,
+            defaultArea = defaultArea,
+            defaultDeliveryFee = deliveryFee,
+            minOrderAmount = minOrder,
+            vatPercent = vatPercent,
+            conciergeFeePercent = conciergeFeePercent,
+            supportPhone = supportPhone,
+            paymentMethods = paymentMethods,
+            isActive = isActive,
+            extraSettings = extras,
+        )
+    }
+
+    private fun parseStringList(raw: Any?): List<String> = when (raw) {
+        is List<*> -> raw.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() && s != "null" } }
+        is String -> raw.removePrefix("[").removeSuffix("]")
+            .split(",")
+            .map { it.trim().trim('"', '\'') }
+            .filter { it.isNotEmpty() && it != "null" }
+        else -> emptyList()
     }
 
     private fun firstString(row: Map<String, Any?>, vararg keys: String): String? {

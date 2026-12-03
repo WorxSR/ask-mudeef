@@ -66,10 +66,12 @@ object GoogleSignInHelper {
                 .build()
 
             val credentialManager = CredentialManager.create(hostActivity)
-            val response = credentialManager.getCredential(
-                context = hostActivity,
-                request = request,
-            )
+            val response = kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+                credentialManager.getCredential(
+                    context = hostActivity,
+                    request = request,
+                )
+            } ?: return Result.failure(GoogleCredentialUnavailableException("Credential Manager timed out"))
             val credential = response.credential
             if (credential is CustomCredential &&
                 credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
@@ -99,6 +101,7 @@ object GoogleSignInHelper {
         val uri = runCatching { Uri.parse(authUrl) }.getOrNull()
             ?: return Result.failure(IllegalArgumentException("Invalid OAuth URL"))
         val hostActivity = context.findActivity()
+        val pm = context.packageManager
 
         // Prefer Chrome Custom Tabs inside the same Activity task so OAuth callback returns smoothly
         val customTabsAttempt = runCatching {
@@ -108,6 +111,9 @@ object GoogleSignInHelper {
                 if (hostActivity == null) {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
+            }
+            if (customTabsIntent.resolveActivity(pm) == null) {
+                error("No browser available for Custom Tabs")
             }
             (hostActivity ?: context).startActivity(customTabsIntent)
         }
@@ -120,6 +126,9 @@ object GoogleSignInHelper {
             val fallbackIntent = Intent(Intent.ACTION_VIEW, uri).apply {
                 addCategory(Intent.CATEGORY_BROWSABLE)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (fallbackIntent.resolveActivity(pm) == null) {
+                error("No browser app found to open Google Sign-In")
             }
             context.startActivity(fallbackIntent)
         }

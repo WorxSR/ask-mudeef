@@ -2,7 +2,6 @@ package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -34,10 +33,10 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.StopCircle
@@ -66,9 +65,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -99,18 +95,19 @@ fun ChatScreen(
     messages: List<ChatMessage>,
     isSending: Boolean,
     isArabic: Boolean,
+    isSpeechMuted: Boolean = false,
     isSupabaseConfigured: Boolean,
     onSendMessage: (String) -> Unit,
     onItemClick: (CatalogItem) -> Unit,
     onSelectToCart: (CatalogItem) -> Unit,
     onCategoryClick: (com.example.data.model.ChatCategoryCard) -> Unit = {},
     onOpenVisualSearch: () -> Unit = {},
+    onToggleLanguage: () -> Unit = {},
     onArabicKeyboardVisibilityChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val semanticColors = LocalMudeefColors.current
     var draftValue by remember { mutableStateOf(TextFieldValue("")) }
-    var showArabicKeyboard by remember { mutableStateOf(false) }
     var voiceErrorNotice by remember { mutableStateOf<String?>(null) }
     var autoSpeakNextReply by remember { mutableStateOf(false) }
     var lastSpokenMessageId by remember { mutableStateOf<String?>(null) }
@@ -137,17 +134,19 @@ fun ChatScreen(
     )
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
-    val keyboardController = LocalSoftwareKeyboardController.current
     val inputFocusRequester = remember { FocusRequester() }
     val isImeVisible = WindowInsets.isImeVisible
 
-    LaunchedEffect(showArabicKeyboard) {
-        onArabicKeyboardVisibilityChange(showArabicKeyboard)
+    LaunchedEffect(isSpeechMuted) {
+        if (isSpeechMuted) {
+            autoSpeakNextReply = false
+            voiceSpeaker.stop()
+        }
     }
 
-    LaunchedEffect(messages.size, messages.lastOrNull()?.id, isSending) {
+    LaunchedEffect(messages.size, messages.lastOrNull()?.id, isSending, isSpeechMuted) {
         val lastMsg = messages.lastOrNull()
-        if (autoSpeakNextReply && !isSending && lastMsg != null && !lastMsg.isUser && lastMsg.id != lastSpokenMessageId) {
+        if (!isSpeechMuted && autoSpeakNextReply && !isSending && lastMsg != null && !lastMsg.isUser && lastMsg.id != lastSpokenMessageId) {
             lastSpokenMessageId = lastMsg.id
             autoSpeakNextReply = false
             voiceSpeaker.speak(lastMsg.id, lastMsg.text, isArabic)
@@ -159,12 +158,6 @@ fun ChatScreen(
     val showScrollToBottom by remember(messages.size, isSending) {
         derivedStateOf {
             messages.isNotEmpty() && listState.canScrollForward
-        }
-    }
-
-    LaunchedEffect(isImeVisible) {
-        if (isImeVisible && showArabicKeyboard) {
-            showArabicKeyboard = false
         }
     }
 
@@ -223,7 +216,7 @@ fun ChatScreen(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .then(if (!showArabicKeyboard) Modifier.imePadding() else Modifier),
+            .imePadding(),
     ) {
         val layoutMetrics = MudeefResponsive.metrics(maxWidth, maxHeight)
         val horizontalPad = layoutMetrics.horizontalPadding
@@ -252,12 +245,30 @@ fun ChatScreen(
                         verticalArrangement = Arrangement.spacedBy(if (layoutMetrics.isShortHeight) 8.dp else 14.dp),
                         modifier = Modifier.widthIn(max = 520.dp),
                     ) {
-                        MinimalConciergeEmblem(emblemSize = if (layoutMetrics.isShortHeight) 52.dp else 72.dp)
+                        val welcomeLogoSize = when {
+                            layoutMetrics.isShortHeight -> 86.dp
+                            layoutMetrics.isTabletOrLandscape -> 136.dp
+                            else -> 118.dp
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = semanticColors.syncContainer,
+                            border = BorderStroke(1.5.dp, semanticColors.syncActive.copy(alpha = 0.25f)),
+                            modifier = Modifier
+                                .size(welcomeLogoSize)
+                                .testTag("welcome_mudeef_logo"),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                MudeefBranchLogo(
+                                    modifier = Modifier.size(welcomeLogoSize * 0.72f),
+                                )
+                            }
+                        }
                         Text(
                             text = if (isArabic) {
-                                "هلا والله فيك في مُضيف! 🌿"
+                                "هلا والله فيك في مُضيف!"
                             } else {
-                                "Welcome to Mudeef! 🌿"
+                                "Welcome to Mudeef!"
                             },
                             style = if (layoutMetrics.isNarrowPhone) {
                                 MaterialTheme.typography.titleLarge
@@ -298,10 +309,13 @@ fun ChatScreen(
                                 message = message,
                                 preferArabic = isArabic,
                                 isSending = isSending,
+                                isSpeechMuted = isSpeechMuted,
                                 isSpeaking = voiceSpeaker.speakingMessageId == message.id,
                                 layoutMetrics = layoutMetrics,
                                 onToggleSpeak = {
-                                    voiceSpeaker.speak(message.id, message.text, isArabic)
+                                    if (!isSpeechMuted) {
+                                        voiceSpeaker.speak(message.id, message.text, isArabic)
+                                    }
                                 },
                                 onItemClick = onItemClick,
                                 onSelectToCart = onSelectToCart,
@@ -361,7 +375,7 @@ fun ChatScreen(
             }
 
             // Quick search starter chips (collapse while typing on non-empty chat to keep messages visible)
-            AnimatedVisibility(visible = messages.isEmpty() || (!isImeVisible && !showArabicKeyboard)) {
+            AnimatedVisibility(visible = messages.isEmpty() || !isImeVisible) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -429,7 +443,7 @@ fun ChatScreen(
                 }
             }
 
-            // Composer bar: Arabic keyboard + Barcode/QR/Image + Input + Voice Mic + Send
+            // Composer bar: Barcode/QR/Image + Input + Voice Mic + Send
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -437,63 +451,11 @@ fun ChatScreen(
                         start = if (layoutMetrics.isNarrowPhone) 8.dp else 14.dp,
                         end = if (layoutMetrics.isNarrowPhone) 8.dp else 14.dp,
                         top = 4.dp,
-                        bottom = if (showArabicKeyboard) 6.dp else 12.dp,
+                        bottom = 12.dp,
                     ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(composerGap),
             ) {
-                Surface(
-                    onClick = {
-                        val next = !showArabicKeyboard
-                        showArabicKeyboard = next
-                        if (next) {
-                            keyboardController?.hide()
-                        } else {
-                            inputFocusRequester.requestFocus()
-                            keyboardController?.show()
-                        }
-                    },
-                    shape = CircleShape,
-                    color = if (showArabicKeyboard) {
-                        semanticColors.syncContainer
-                    } else {
-                        MaterialTheme.colorScheme.surface
-                    },
-                    border = BorderStroke(
-                        1.dp,
-                        if (showArabicKeyboard) semanticColors.syncActive else semanticColors.hairline,
-                    ),
-                    modifier = Modifier
-                        .size(composerButtonSize)
-                        .testTag("toggle_arabic_keyboard_button"),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                imageVector = Icons.Outlined.Keyboard,
-                                contentDescription = stringResource(R.string.cd_toggle_arabic_keyboard),
-                                tint = if (showArabicKeyboard) {
-                                    semanticColors.syncActive
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                modifier = Modifier.size(composerIconSize),
-                            )
-                            Text(
-                                text = "ع",
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (showArabicKeyboard) {
-                                    semanticColors.syncActive
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                lineHeight = 9.sp,
-                            )
-                        }
-                    }
-                }
-
                 // Unified Barcode / QR / Image Search button
                 Surface(
                     onClick = onOpenVisualSearch,
@@ -522,7 +484,6 @@ fun ChatScreen(
                 OutlinedTextField(
                     value = draftValue,
                     onValueChange = { draftValue = it },
-                    readOnly = showArabicKeyboard,
                     placeholder = {
                         Text(
                             text = if (voiceInput.isListening) {
@@ -629,22 +590,6 @@ fun ChatScreen(
                     }
                 }
             }
-
-            AnimatedVisibility(visible = showArabicKeyboard) {
-                ArabicKeyboardPanel(
-                    canSend = draftValue.text.isNotBlank() && !isSending,
-                    preferArabic = isArabic,
-                    onInsert = { charToInsert ->
-                        draftValue = ArabicKeyboardHelper.insertAtSelection(draftValue, charToInsert)
-                    },
-                    onBackspace = {
-                        draftValue = ArabicKeyboardHelper.backspaceAtSelection(draftValue)
-                    },
-                    onSend = submit,
-                    onHide = { showArabicKeyboard = false },
-                    compactHeight = layoutMetrics.isShortHeight,
-                )
-            }
         }
     }
 }
@@ -655,6 +600,7 @@ private fun ChatBubbleItem(
     message: ChatMessage,
     preferArabic: Boolean,
     isSending: Boolean,
+    isSpeechMuted: Boolean,
     isSpeaking: Boolean,
     layoutMetrics: MudeefLayoutMetrics,
     onToggleSpeak: () -> Unit,
@@ -725,20 +671,20 @@ private fun ChatBubbleItem(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                             ) {
                                 Icon(
-                                    imageVector = if (isSpeaking) {
-                                        Icons.Outlined.StopCircle
-                                    } else {
-                                        Icons.AutoMirrored.Outlined.VolumeUp
+                                    imageVector = when {
+                                        isSpeechMuted -> Icons.AutoMirrored.Outlined.VolumeOff
+                                        isSpeaking -> Icons.Outlined.StopCircle
+                                        else -> Icons.AutoMirrored.Outlined.VolumeUp
                                     },
                                     contentDescription = null,
                                     tint = if (isSpeaking) semanticColors.syncActive else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(15.dp),
                                 )
                                 Text(
-                                    text = if (isSpeaking) {
-                                        if (preferArabic) "إيقاف" else "Stop"
-                                    } else {
-                                        if (preferArabic) "استماع" else "Listen"
+                                    text = when {
+                                        isSpeechMuted -> if (preferArabic) "مكتوم" else "Muted"
+                                        isSpeaking -> if (preferArabic) "إيقاف" else "Stop"
+                                        else -> if (preferArabic) "استماع" else "Listen"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (isSpeaking) semanticColors.syncActive else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -940,48 +886,6 @@ fun SupabaseSetupBanner(modifier: Modifier = Modifier) {
                 color = MaterialTheme.colorScheme.onSurface,
             )
         }
-    }
-}
-
-@Composable
-private fun MinimalConciergeEmblem(emblemSize: androidx.compose.ui.unit.Dp = 72.dp) {
-    val strokeColor = MaterialTheme.colorScheme.outline
-    val accentColor = LocalMudeefColors.current.priorityHigh
-    val syncColor = LocalMudeefColors.current.syncActive
-
-    Canvas(modifier = Modifier.size(emblemSize)) {
-        val w = size.width
-        val h = size.height
-        drawCircle(
-            color = strokeColor,
-            radius = w * 0.40f,
-            center = Offset(w * 0.5f, h * 0.5f),
-            style = Stroke(width = 3f),
-        )
-        drawLine(
-            color = strokeColor,
-            start = Offset(w * 0.32f, h * 0.45f),
-            end = Offset(w * 0.68f, h * 0.45f),
-            strokeWidth = 4f,
-            cap = StrokeCap.Round,
-        )
-        drawLine(
-            color = strokeColor,
-            start = Offset(w * 0.32f, h * 0.58f),
-            end = Offset(w * 0.55f, h * 0.58f),
-            strokeWidth = 4f,
-            cap = StrokeCap.Round,
-        )
-        drawCircle(
-            color = accentColor,
-            radius = w * 0.06f,
-            center = Offset(w * 0.66f, h * 0.58f),
-        )
-        drawCircle(
-            color = syncColor,
-            radius = w * 0.05f,
-            center = Offset(w * 0.78f, h * 0.22f),
-        )
     }
 }
 

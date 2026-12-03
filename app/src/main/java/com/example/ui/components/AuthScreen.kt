@@ -80,6 +80,7 @@ fun AuthScreen(
     onSignInEmail: (email: String, password: String) -> Unit,
     onSignUpEmail: (fullName: String, phone: String, email: String, password: String) -> Unit,
     onGoogleSignIn: () -> Unit,
+    onGoogleBrowserSignIn: () -> Unit = onGoogleSignIn,
     onClearMessages: () -> Unit,
 ) {
     BackHandler(enabled = true) { onBack() }
@@ -195,13 +196,82 @@ fun AuthScreen(
                     .height(52.dp)
                     .testTag("auth_google_button"),
             ) {
-                GoogleLogoGlyph(modifier = Modifier.size(20.dp))
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = if (preferArabic) "المتابعة بحساب جوجل" else "Continue with Google",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = if (preferArabic) "جاري الاتصال بجوجل…" else "Connecting to Google…",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                } else {
+                    GoogleLogoGlyph(modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = if (preferArabic) "المتابعة بحساب جوجل" else "Continue with Google",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+
+            if (!errorMessage.isNullOrBlank()) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = semanticColors.priorityHighContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("auth_error_banner"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = semanticColors.priorityHigh,
+                        )
+                    }
+                }
+            }
+
+            if (!noticeMessage.isNullOrBlank()) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = semanticColors.syncContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("auth_notice_banner"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = noticeMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = semanticColors.syncActive,
+                        )
+                        OutlinedButton(
+                            onClick = onGoogleBrowserSignIn,
+                            enabled = !isLoading,
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, semanticColors.syncActive.copy(alpha = 0.5f)),
+                            modifier = Modifier.testTag("auth_google_browser_button"),
+                        ) {
+                            Text(
+                                text = if (preferArabic) "فتح جوجل عبر المتصفح" else "Open Google in Browser",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = semanticColors.syncActive,
+                            )
+                        }
+                    }
+                }
             }
 
             Row(
@@ -323,36 +393,6 @@ fun AuthScreen(
                             .fillMaxWidth()
                             .testTag("auth_password_input"),
                     )
-
-                    if (!errorMessage.isNullOrBlank()) {
-                        Surface(
-                            shape = MaterialTheme.shapes.small,
-                            color = semanticColors.priorityHighContainer,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = errorMessage,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = semanticColors.priorityHigh,
-                                modifier = Modifier.padding(12.dp),
-                            )
-                        }
-                    }
-
-                    if (!noticeMessage.isNullOrBlank()) {
-                        Surface(
-                            shape = MaterialTheme.shapes.small,
-                            color = semanticColors.syncContainer,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = noticeMessage,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = semanticColors.syncActive,
-                                modifier = Modifier.padding(12.dp),
-                            )
-                        }
-                    }
 
                     Button(
                         onClick = submitAction,
