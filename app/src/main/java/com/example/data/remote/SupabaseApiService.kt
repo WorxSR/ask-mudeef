@@ -296,6 +296,18 @@ object SupabaseRecordMapper {
         val paymentMethods = parseStringList(row["payment_methods"] ?: row["enabled_payment_methods"])
             .ifEmpty { defaults.paymentMethods }
 
+        val termsUrl = firstString(row, "terms_url", "terms_of_service_url", "tos_url", "terms_link").orEmpty()
+        val refundUrl = firstString(row, "refund_url", "refund_policy_url", "returns_url", "refund_link").orEmpty()
+        val privacyUrl = firstString(row, "privacy_url", "privacy_policy_url", "privacy_link").orEmpty()
+        val termsContentAr = firstString(row, "terms_ar", "terms_content_ar", "terms_of_service_ar").orEmpty()
+        val termsContentEn = firstString(row, "terms_en", "terms_content_en", "terms_content", "terms_of_service").orEmpty()
+        val refundContentAr = firstString(row, "refund_ar", "refund_policy_ar", "refund_content_ar").orEmpty()
+        val refundContentEn = firstString(row, "refund_en", "refund_policy_en", "refund_policy", "refund_content").orEmpty()
+        val privacyContentAr = firstString(row, "privacy_ar", "privacy_content_ar", "privacy_policy_ar").orEmpty()
+        val privacyContentEn = firstString(row, "privacy_en", "privacy_content_en", "privacy_policy", "privacy_content").orEmpty()
+        val legalEntity = firstString(row, "legal_entity", "company_name", "operator_name").orEmpty()
+        val governingLaw = firstString(row, "governing_law", "jurisdiction").orEmpty()
+
         val knownKeys = setOf(
             "id", "uuid", "created_at", "updated_at",
             "country_code", "code", "iso_code", "iso2",
@@ -314,6 +326,17 @@ object SupabaseRecordMapper {
             "support_phone", "whatsapp", "customer_care_phone",
             "payment_methods", "enabled_payment_methods",
             "is_active", "active", "enabled", "status",
+            "terms_url", "terms_of_service_url", "tos_url", "terms_link",
+            "refund_url", "refund_policy_url", "returns_url", "refund_link",
+            "privacy_url", "privacy_policy_url", "privacy_link",
+            "terms_ar", "terms_content_ar", "terms_of_service_ar",
+            "terms_en", "terms_content_en", "terms_content", "terms_of_service",
+            "refund_ar", "refund_policy_ar", "refund_content_ar",
+            "refund_en", "refund_policy_en", "refund_policy", "refund_content",
+            "privacy_ar", "privacy_content_ar", "privacy_policy_ar",
+            "privacy_en", "privacy_content_en", "privacy_policy", "privacy_content",
+            "legal_entity", "company_name", "operator_name",
+            "governing_law", "jurisdiction",
         )
         val extras = buildMap {
             row.forEach { (k, v) ->
@@ -345,6 +368,17 @@ object SupabaseRecordMapper {
             supportPhone = supportPhone,
             paymentMethods = paymentMethods,
             isActive = isActive,
+            termsUrl = termsUrl,
+            refundUrl = refundUrl,
+            privacyUrl = privacyUrl,
+            termsContentAr = termsContentAr,
+            termsContentEn = termsContentEn,
+            refundContentAr = refundContentAr,
+            refundContentEn = refundContentEn,
+            privacyContentAr = privacyContentAr,
+            privacyContentEn = privacyContentEn,
+            legalEntity = legalEntity,
+            governingLaw = governingLaw,
             extraSettings = extras,
         )
     }

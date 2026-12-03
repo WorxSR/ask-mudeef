@@ -51,8 +51,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.style.TextDecoration
 import com.example.data.model.CountryResolution
 import com.example.data.model.CountrySetting
+import com.example.data.model.LegalDocumentType
 import com.example.ui.theme.LocalMudeefColors
 import com.example.ui.util.CountryLocationHelper
 import java.util.Locale
@@ -74,6 +76,7 @@ fun CountrySettingsSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val active = resolution.activeCountry
     var permissionDeniedNote by remember { mutableStateOf(false) }
+    var activeLegalDoc by remember { mutableStateOf<LegalDocumentType?>(null) }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -378,6 +381,46 @@ fun CountrySettingsSheet(
                                 }
                             }
                         }
+
+                        HorizontalDivider(color = semanticColors.hairline)
+                        Text(
+                            text = if (preferArabic) "الشروط والسياسات المعتمدة" else "Terms & Policies",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf(
+                                LegalDocumentType.TERMS to "country_link_terms",
+                                LegalDocumentType.REFUND to "country_link_refund",
+                                LegalDocumentType.PRIVACY to "country_link_privacy",
+                            ).forEach { (docType, tag) ->
+                                Surface(
+                                    onClick = { activeLegalDoc = docType },
+                                    shape = RoundedCornerShape(50),
+                                    color = semanticColors.syncContainer.copy(alpha = 0.7f),
+                                    border = BorderStroke(1.dp, semanticColors.syncActive.copy(alpha = 0.35f)),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag(tag),
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    ) {
+                                        Text(
+                                            text = docType.title(preferArabic),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                textDecoration = TextDecoration.Underline,
+                                            ),
+                                            color = semanticColors.syncActive,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -449,6 +492,15 @@ fun CountrySettingsSheet(
                 }
             }
         }
+    }
+
+    activeLegalDoc?.let { docType ->
+        LegalPolicySheet(
+            initialType = docType,
+            activeCountry = active,
+            preferArabic = preferArabic,
+            onDismiss = { activeLegalDoc = null },
+        )
     }
 }
 

@@ -56,6 +56,25 @@ data class CountryCurrencyMeta(
     }
 }
 
+enum class LegalDocumentType {
+    TERMS,
+    REFUND,
+    PRIVACY,
+    ;
+
+    fun title(preferArabic: Boolean): String = when (this) {
+        TERMS -> if (preferArabic) "شروط الخدمة" else "Terms of Service"
+        REFUND -> if (preferArabic) "سياسة الاسترداد" else "Refund Policy"
+        PRIVACY -> if (preferArabic) "سياسة الخصوصية" else "Privacy Policy"
+    }
+
+    fun defaultUrl(): String = when (this) {
+        TERMS -> "https://mudeef.me/terms"
+        REFUND -> "https://mudeef.me/terms"
+        PRIVACY -> "https://mudeef.me/privacy"
+    }
+}
+
 data class CountrySetting(
     val id: String = "kw",
     val countryCode: String = "KW",
@@ -75,6 +94,17 @@ data class CountrySetting(
     val supportPhone: String = "",
     val paymentMethods: List<String> = listOf("cash", "knet", "apple_pay", "card"),
     val isActive: Boolean = true,
+    val termsUrl: String = "",
+    val refundUrl: String = "",
+    val privacyUrl: String = "",
+    val termsContentAr: String = "",
+    val termsContentEn: String = "",
+    val refundContentAr: String = "",
+    val refundContentEn: String = "",
+    val privacyContentAr: String = "",
+    val privacyContentEn: String = "",
+    val legalEntity: String = "",
+    val governingLaw: String = "",
     val extraSettings: Map<String, String> = emptyMap(),
 ) {
     fun displayName(preferArabic: Boolean): String =
@@ -86,6 +116,35 @@ data class CountrySetting(
         } else {
             currencySymbolEn.ifBlank { currencyCode }
         }
+
+    fun resolvePolicyUrl(type: LegalDocumentType): String = when (type) {
+        LegalDocumentType.TERMS -> termsUrl.trim().takeIf { it.startsWith("http") } ?: type.defaultUrl()
+        LegalDocumentType.REFUND -> refundUrl.trim().takeIf { it.startsWith("http") }
+            ?: termsUrl.trim().takeIf { it.startsWith("http") }
+            ?: type.defaultUrl()
+        LegalDocumentType.PRIVACY -> privacyUrl.trim().takeIf { it.startsWith("http") } ?: type.defaultUrl()
+    }
+
+    fun customPolicyContent(type: LegalDocumentType, preferArabic: Boolean): String? {
+        val raw = when (type) {
+            LegalDocumentType.TERMS -> if (preferArabic) {
+                termsContentAr.ifBlank { termsContentEn }
+            } else {
+                termsContentEn.ifBlank { termsContentAr }
+            }
+            LegalDocumentType.REFUND -> if (preferArabic) {
+                refundContentAr.ifBlank { refundContentEn }
+            } else {
+                refundContentEn.ifBlank { refundContentAr }
+            }
+            LegalDocumentType.PRIVACY -> if (preferArabic) {
+                privacyContentAr.ifBlank { privacyContentEn }
+            } else {
+                privacyContentEn.ifBlank { privacyContentAr }
+            }
+        }
+        return raw.trim().takeIf { it.isNotBlank() }
+    }
 
     fun toCurrencyMeta(): CountryCurrencyMeta = CountryCurrencyMeta(
         countryCode = countryCode,

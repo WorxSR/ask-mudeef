@@ -66,9 +66,15 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.intl.LocaleList
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.ui.text.style.TextDecoration
+import com.example.data.model.CountrySetting
+import com.example.data.model.LegalDocumentType
 import com.example.ui.theme.LocalMudeefColors
 import com.example.ui.theme.MudeefResponsive
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AuthScreen(
     preferArabic: Boolean,
@@ -82,6 +88,7 @@ fun AuthScreen(
     onGoogleSignIn: () -> Unit,
     onGoogleBrowserSignIn: () -> Unit = onGoogleSignIn,
     onClearMessages: () -> Unit,
+    activeCountry: CountrySetting = CountrySetting.kuwaitDefault(),
 ) {
     BackHandler(enabled = true) { onBack() }
 
@@ -92,6 +99,7 @@ fun AuthScreen(
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
+    var activeLegalDoc by remember { mutableStateOf<LegalDocumentType?>(null) }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -420,8 +428,93 @@ fun AuthScreen(
                             )
                         }
                     }
+
+                    HorizontalDivider(
+                        color = semanticColors.hairline,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("auth_legal_footer"),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = if (preferArabic) {
+                                "بالمتابعة أو إنشاء حساب، فإنك توافق على السياسات المعتمدة لـ ${activeCountry.flagEmoji} ${activeCountry.displayName(true)}:"
+                            } else {
+                                "By signing in or creating an account, you agree to the policies for ${activeCountry.flagEmoji} ${activeCountry.displayName(false)}:"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("auth_legal_country_note"),
+                        )
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            AuthLegalLinkItem(
+                                label = LegalDocumentType.TERMS.title(preferArabic),
+                                onClick = { activeLegalDoc = LegalDocumentType.TERMS },
+                                modifier = Modifier.testTag("auth_link_terms"),
+                            )
+                            AuthLegalLinkItem(
+                                label = LegalDocumentType.REFUND.title(preferArabic),
+                                onClick = { activeLegalDoc = LegalDocumentType.REFUND },
+                                modifier = Modifier.testTag("auth_link_refund"),
+                            )
+                            AuthLegalLinkItem(
+                                label = LegalDocumentType.PRIVACY.title(preferArabic),
+                                onClick = { activeLegalDoc = LegalDocumentType.PRIVACY },
+                                modifier = Modifier.testTag("auth_link_privacy"),
+                            )
+                        }
+                    }
                 }
             }
+        }
+    }
+
+    activeLegalDoc?.let { docType ->
+        LegalPolicySheet(
+            initialType = docType,
+            activeCountry = activeCountry,
+            preferArabic = preferArabic,
+            onDismiss = { activeLegalDoc = null },
+        )
+    }
+}
+
+@Composable
+private fun AuthLegalLinkItem(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val semanticColors = LocalMudeefColors.current
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(50),
+        color = semanticColors.syncContainer.copy(alpha = 0.7f),
+        border = BorderStroke(1.dp, semanticColors.syncActive.copy(alpha = 0.35f)),
+        modifier = modifier.defaultMinSize(minHeight = 48.dp),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    textDecoration = TextDecoration.Underline,
+                ),
+                color = semanticColors.syncActive,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

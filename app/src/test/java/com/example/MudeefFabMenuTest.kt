@@ -8,11 +8,14 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import com.example.data.model.CatalogFilter
 import com.example.data.model.CountrySetting
+import com.example.data.model.LegalDocumentType
 import com.example.data.remote.SupabaseRecordMapper
 import com.example.ui.MudeefTab
+import com.example.ui.components.AuthScreen
 import com.example.ui.components.ChatScreen
 import com.example.ui.components.CountrySettingsSheet
 import com.example.ui.components.MudeefAnimatedSplashOverlay
@@ -234,5 +237,69 @@ class MudeefFabMenuTest {
         composeRule.onNodeWithTag("splash_backdrop_split", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("splash_herb_logo", useUnmergedTree = true).assertExists()
         composeRule.onNodeWithTag("splash_brand_title", useUnmergedTree = true).assertExists()
+    }
+
+    @Test
+    fun `country_setting maps custom policy urls and falls back to mudeef me`() {
+        val customSa = SupabaseRecordMapper.mapCountrySettingRow(
+            mapOf(
+                "country_code" to "SA",
+                "name_ar" to "السعودية",
+                "terms_url" to "https://mudeef.me/terms?country=SA",
+                "refund_url" to "https://mudeef.me/terms?country=SA#refund",
+                "privacy_url" to "https://mudeef.me/privacy?country=SA",
+                "governing_law" to "أنظمة المملكة العربية السعودية",
+            ),
+        )!!
+        assertEquals("https://mudeef.me/terms?country=SA", customSa.resolvePolicyUrl(LegalDocumentType.TERMS))
+        assertEquals("https://mudeef.me/terms?country=SA#refund", customSa.resolvePolicyUrl(LegalDocumentType.REFUND))
+        assertEquals("https://mudeef.me/privacy?country=SA", customSa.resolvePolicyUrl(LegalDocumentType.PRIVACY))
+        assertFalse(customSa.extraSettings.containsKey("terms_url"))
+
+        val defaultKw = CountrySetting.kuwaitDefault()
+        assertEquals("https://mudeef.me/terms", defaultKw.resolvePolicyUrl(LegalDocumentType.TERMS))
+        assertEquals("https://mudeef.me/terms", defaultKw.resolvePolicyUrl(LegalDocumentType.REFUND))
+        assertEquals("https://mudeef.me/privacy", defaultKw.resolvePolicyUrl(LegalDocumentType.PRIVACY))
+    }
+
+    @Test
+    fun `auth screen attaches terms refund and privacy links at bottom of card`() {
+        val saCountry = SupabaseRecordMapper.mapCountrySettingRow(
+            mapOf(
+                "country_code" to "SA",
+                "name_en" to "Saudi Arabia",
+                "name_ar" to "السعودية",
+                "currency_code" to "SAR",
+                "terms_ar" to "شروط مخصصة للسعودية",
+            ),
+        )!!
+
+        composeRule.setContent {
+            MudeefTheme {
+                AuthScreen(
+                    preferArabic = true,
+                    isLoading = false,
+                    pendingCheckout = false,
+                    errorMessage = null,
+                    noticeMessage = null,
+                    onBack = {},
+                    onSignInEmail = { _, _ -> },
+                    onSignUpEmail = { _, _, _, _ -> },
+                    onGoogleSignIn = {},
+                    onClearMessages = {},
+                    activeCountry = saCountry,
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("auth_legal_footer").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("auth_legal_country_note").assertTextContains("السعودية", substring = true)
+        composeRule.onNodeWithTag("auth_link_terms").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("auth_link_refund").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("auth_link_privacy").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("auth_link_terms").performScrollTo().performClick()
+        composeRule.onNodeWithTag("legal_policy_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("legal_sheet_country_subtitle").assertTextContains("السعودية", substring = true)
     }
 }

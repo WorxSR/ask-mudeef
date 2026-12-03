@@ -300,6 +300,7 @@ fun MudeefApp(viewModel: MudeefViewModel) {
             onGoogleSignIn = { viewModel.signInWithGoogle(context) },
             onGoogleBrowserSignIn = { viewModel.signInWithGoogle(context, forceBrowserFallback = true) },
             onClearMessages = viewModel::clearAuthMessages,
+            activeCountry = state.activeCountry,
         )
     }
 

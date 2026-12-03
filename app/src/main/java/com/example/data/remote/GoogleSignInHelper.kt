@@ -66,7 +66,7 @@ object GoogleSignInHelper {
                 .build()
 
             val credentialManager = CredentialManager.create(hostActivity)
-            val response = kotlinx.coroutines.withTimeoutOrNull(4_500L) {
+            val response = kotlinx.coroutines.withTimeoutOrNull(30_000L) {
                 credentialManager.getCredential(
                     context = hostActivity,
                     request = request,
