@@ -98,6 +98,7 @@ class MudeefViewModel(
     private val isAuthScreenOpen = MutableStateFlow(false)
     private val isAccountSheetOpen = MutableStateFlow(false)
     private val pendingCheckoutAfterAuth = MutableStateFlow(false)
+    private var lastHandledOAuthUri: String? = null
 
     private val toolExecutor = object : MudeefToolExecutor {
         override suspend fun addToCart(item: CatalogItem, qty: Int): CartAddResult =
@@ -368,13 +369,21 @@ class MudeefViewModel(
     fun signInWithGoogle(activityContext: Context) {
         val arabic = isArabic.value
         viewModelScope.launch {
+            authRepository.clearMessages()
+            lastHandledOAuthUri = null
+
             val googleConfig = AuthConfig.googleConfig()
             if (googleConfig.isConfigured) {
+                authRepository.setLoading(true)
                 val credResult = GoogleSignInHelper.requestGoogleIdToken(
                     activityContext = activityContext,
                     webClientId = googleConfig.webClientId,
                 )
+                authRepository.setLoading(false)
+
+                var handled = false
                 credResult.onSuccess { res ->
+                    handled = true
                     val ok = authRepository.signInWithGoogleIdToken(
                         idToken = res.idToken,
                         rawNonce = res.rawNonce,
@@ -382,26 +391,43 @@ class MudeefViewModel(
                         preferArabic = arabic,
                     )
                     if (ok) onAuthSucceeded()
-                    return@launch
                 }.onFailure { err ->
-                    if (err is GoogleCredentialCancelledException) {
-                        return@launch
+                    // Respect explicit user dismissal after dialog was shown; if Play Services aborted
+                    // immediately (< 450ms) or is unavailable, fall through to Supabase OAuth browser.
+                    if (err is GoogleCredentialCancelledException && err.elapsedMs >= 450L) {
+                        handled = true
                     }
-                    // Otherwise fall through to Supabase PKCE browser flow
                 }
+                if (handled) return@launch
             }
 
             val authUrl = authRepository.prepareGoogleOAuthUrl(arabic) ?: return@launch
             GoogleSignInHelper.launchOAuthBrowser(activityContext, authUrl)
+                .onFailure {
+                    authRepository.reportError(
+                        if (arabic) {
+                            "تعذر فتح المتصفح لإتمام الدخول بحساب جوجل. تأكد من توفر متصفح على الجهاز."
+                        } else {
+                            "Could not open a browser for Google Sign-In. Ensure a browser app is installed."
+                        },
+                    )
+                }
         }
     }
 
     fun handleOAuthCallback(uriString: String) {
         if (!uriString.startsWith(AuthConfig.OAUTH_REDIRECT_URI)) return
+        if (uriString == lastHandledOAuthUri) return
+        lastHandledOAuthUri = uriString
+
         val arabic = isArabic.value
         viewModelScope.launch {
             val ok = authRepository.handleOAuthCallbackUri(uriString, arabic)
-            if (ok) onAuthSucceeded()
+            if (ok) {
+                onAuthSucceeded()
+            } else {
+                isAuthScreenOpen.value = true
+            }
         }
     }
 

@@ -1,9 +1,11 @@
 package com.example.data.remote
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
-import android.content.MutableContextWrapper
 import android.net.Uri
+import android.os.Bundle
 import android.util.Base64
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
@@ -23,11 +25,17 @@ data class GoogleIdCredentialResult(
     val displayName: String?,
 )
 
-class GoogleCredentialCancelledException : Exception("Cancelled")
+class GoogleCredentialCancelledException(val elapsedMs: Long) : Exception("Cancelled")
 class GoogleCredentialUnavailableException(message: String) : Exception(message)
 
 object GoogleSignInHelper {
     private val secureRandom = SecureRandom()
+
+    private tailrec fun Context.findActivity(): Activity? = when (this) {
+        is Activity -> this
+        is ContextWrapper -> baseContext.findActivity()
+        else -> null
+    }
 
     private fun generateRawNonce(byteLength: Int = 32): String {
         val bytes = ByteArray(byteLength)
@@ -44,6 +52,9 @@ object GoogleSignInHelper {
         activityContext: Context,
         webClientId: String,
     ): Result<GoogleIdCredentialResult> {
+        val startedAt = System.currentTimeMillis()
+        val hostActivity = activityContext.findActivity()
+            ?: return Result.failure(GoogleCredentialUnavailableException("No Activity host for Credential Manager"))
         return try {
             val rawNonce = generateRawNonce()
             val hashedNonce = sha256Hex(rawNonce)
@@ -54,10 +65,9 @@ object GoogleSignInHelper {
                 .addCredentialOption(signInWithGoogleOption)
                 .build()
 
-            val credentialManager = CredentialManager.create(activityContext)
-            val wrappedContext = MutableContextWrapper(activityContext)
+            val credentialManager = CredentialManager.create(hostActivity)
             val response = credentialManager.getCredential(
-                context = wrappedContext,
+                context = hostActivity,
                 request = request,
             )
             val credential = response.credential
@@ -77,7 +87,7 @@ object GoogleSignInHelper {
                 Result.failure(GoogleCredentialUnavailableException("Unsupported credential type"))
             }
         } catch (_: GetCredentialCancellationException) {
-            Result.failure(GoogleCredentialCancelledException())
+            Result.failure(GoogleCredentialCancelledException(System.currentTimeMillis() - startedAt))
         } catch (e: NoCredentialException) {
             Result.failure(GoogleCredentialUnavailableException(e.message ?: "No Google account on device"))
         } catch (e: Exception) {
@@ -85,14 +95,34 @@ object GoogleSignInHelper {
         }
     }
 
-    fun launchOAuthBrowser(context: Context, authUrl: String): Boolean {
+    fun launchOAuthBrowser(context: Context, authUrl: String): Result<Unit> {
+        val uri = runCatching { Uri.parse(authUrl) }.getOrNull()
+            ?: return Result.failure(IllegalArgumentException("Invalid OAuth URL"))
+        val hostActivity = context.findActivity()
+
+        // Prefer Chrome Custom Tabs inside the same Activity task so OAuth callback returns smoothly
+        val customTabsAttempt = runCatching {
+            val customTabsIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+                putExtra("android.support.customtabs.extra.SESSION", null as Bundle?)
+                if (hostActivity == null) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            (hostActivity ?: context).startActivity(customTabsIntent)
+        }
+        if (customTabsAttempt.isSuccess) {
+            return Result.success(Unit)
+        }
+
+        // Fallback to any standard external browser
         return runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)).apply {
+            val fallbackIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(intent)
-            true
-        }.getOrDefault(false)
+            context.startActivity(fallbackIntent)
+        }
     }
 
     suspend fun clearCredentials(context: Context) {

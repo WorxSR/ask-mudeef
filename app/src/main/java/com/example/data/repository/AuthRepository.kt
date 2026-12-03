@@ -53,6 +53,14 @@ class AuthRepository(
         _authNotice.value = null
     }
 
+    fun setLoading(loading: Boolean) {
+        _isLoading.value = loading
+    }
+
+    fun reportError(message: String) {
+        _authError.value = message
+    }
+
     suspend fun restoreSession() {
         val restored = store.loadSession() ?: return
         _currentUser.value = restored
@@ -383,10 +391,17 @@ class AuthRepository(
 
     suspend fun handleOAuthCallbackUri(uriString: String, preferArabic: Boolean): Boolean {
         val creds = credentialsProvider()
-        if (!creds.isConfigured) return false
+        if (!creds.isConfigured) {
+            _authError.value = if (preferArabic) {
+                "اتصال Supabase غير مضبوط بعد."
+            } else {
+                "Supabase is not configured yet."
+            }
+            return false
+        }
         val params = SupabaseAuthParser.extractCallbackParams(uriString)
         if (!params.error.isNullOrBlank()) {
-            _authError.value = params.error
+            _authError.value = SupabaseAuthParser.parseErrorMessage(params.error, preferArabic)
             return false
         }
 
@@ -398,7 +413,7 @@ class AuthRepository(
                 val code = params.code
                 val tokenFromFragment = params.accessToken
                 if (!code.isNullOrBlank()) {
-                    val verifier = store.consumePkceVerifier()
+                    val verifier = store.peekPkceVerifier()
                     if (verifier.isNullOrBlank()) {
                         _authError.value = if (preferArabic) {
                             "انتهت جلسة التحقق، حاول تسجيل الدخول مرة أخرى."
@@ -415,17 +430,42 @@ class AuthRepository(
                         ),
                     )
                     if (res.isSuccessful) {
-                        val parsed = SupabaseAuthParser.parseAuthPayload(res.body().orEmpty())
+                        store.clearPkceVerifier()
+                        val body = res.body().orEmpty()
+                        var parsed = SupabaseAuthParser.parseAuthPayload(body)
+                        if (parsed.session == null) {
+                            val rawToken = (body["access_token"] as? String)?.trim().orEmpty()
+                            val rawRefresh = (body["refresh_token"] as? String)?.trim().orEmpty()
+                            if (rawToken.isNotBlank()) {
+                                val userRes = api.getUser("Bearer $rawToken")
+                                if (userRes.isSuccessful) {
+                                    parsed = SupabaseAuthParser.parseAuthPayload(
+                                        body = userRes.body().orEmpty(),
+                                        fallbackAccessToken = rawToken,
+                                        fallbackRefreshToken = rawRefresh,
+                                    )
+                                }
+                            }
+                        }
                         val session = parsed.session
                         if (session != null) {
                             applyAuthenticatedSession(session.copy(provider = "google"), parsed.addresses)
                             return@withContext true
                         }
+                        _authError.value = if (preferArabic) {
+                            "تعذر قراءة بيانات الحساب بعد المصادقة."
+                        } else {
+                            "Could not read user profile after Google authentication."
+                        }
                     } else {
+                        if (res.code() in 400..499) {
+                            store.clearPkceVerifier()
+                        }
                         _authError.value = SupabaseAuthParser.parseErrorMessage(res.errorBody()?.string(), preferArabic)
                     }
                     false
                 } else if (!tokenFromFragment.isNullOrBlank()) {
+                    store.clearPkceVerifier()
                     val res = api.getUser("Bearer $tokenFromFragment")
                     if (res.isSuccessful) {
                         val parsed = SupabaseAuthParser.parseAuthPayload(
@@ -443,6 +483,11 @@ class AuthRepository(
                     }
                     false
                 } else {
+                    _authError.value = if (preferArabic) {
+                        "لم يتم استلام رمز التحقق من جوجل. تأكد من إضافة رابط الرجوع في Supabase."
+                    } else {
+                        "No authorization code returned from Google. Verify Redirect URLs in Supabase."
+                    }
                     false
                 }
             }

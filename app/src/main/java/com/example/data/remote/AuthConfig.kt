@@ -15,6 +15,6 @@ object AuthConfig {
     const val OAUTH_REDIRECT_URI = "com.aistudio.mudeef.kxzqvm://auth-callback"
 
     fun googleConfig(): GoogleAuthConfig = GoogleAuthConfig(
-        webClientId = BuildConfig.GOOGLE_WEB_CLIENT_ID.trim(),
+        webClientId = BuildConfig.GOOGLE_WEB_CLIENT_ID.trim().trim('"', '\'').trim(),
     )
 }

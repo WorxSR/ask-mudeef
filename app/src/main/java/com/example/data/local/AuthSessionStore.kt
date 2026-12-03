@@ -81,10 +81,18 @@ class AuthSessionStore(private val context: Context) {
         }
     }
 
-    suspend fun consumePkceVerifier(): String? {
+    suspend fun peekPkceVerifier(): String? {
         val prefs = context.authDataStore.data.first()
-        val verifier = prefs[Keys.PKCE_VERIFIER]?.takeIf { it.isNotBlank() }
+        return prefs[Keys.PKCE_VERIFIER]?.takeIf { it.isNotBlank() }
+    }
+
+    suspend fun clearPkceVerifier() {
         context.authDataStore.edit { it.remove(Keys.PKCE_VERIFIER) }
+    }
+
+    suspend fun consumePkceVerifier(): String? {
+        val verifier = peekPkceVerifier()
+        clearPkceVerifier()
         return verifier
     }
 

@@ -425,6 +425,14 @@ class MudeefSmartSearchTest {
             SupabaseAuthParser.parseErrorMessage("""{"error":"Email not confirmed"}""", preferArabic = false)
                 .contains("confirm"),
         )
+        assertTrue(
+            SupabaseAuthParser.parseErrorMessage("""{"error":"invalid flow_state"}""", preferArabic = true)
+                .contains("جلسة التحقق"),
+        )
+        assertTrue(
+            SupabaseAuthParser.parseErrorMessage("""{"msg":"Unacceptable audience in id_token"}""", preferArabic = false)
+                .contains("Google Web Client ID"),
+        )
 
         assertFalse(GoogleAuthConfig("MY_GOOGLE_WEB_CLIENT_ID").isConfigured)
         assertFalse(GoogleAuthConfig("").isConfigured)

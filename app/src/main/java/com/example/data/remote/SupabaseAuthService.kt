@@ -282,6 +282,16 @@ object SupabaseAuthParser {
             } else {
                 "Google provider is not enabled in Supabase Auth settings yet."
             }
+            lower.contains("flow_state") || lower.contains("flow state") || lower.contains("code verifier") -> if (preferArabic) {
+                "انتهت صلاحية جلسة التحقق من جوجل. يرجى المحاولة مرة أخرى."
+            } else {
+                "Google verification session expired. Please try again."
+            }
+            lower.contains("unacceptable audience") || lower.contains("invalid id_token") -> if (preferArabic) {
+                "معرّف عميل جوجل (GOOGLE_WEB_CLIENT_ID) لا يطابق الإعدادات في Supabase."
+            } else {
+                "Google Web Client ID does not match Supabase Authorized Client IDs."
+            }
             rawMsg.isNotBlank() -> rawMsg
             else -> if (preferArabic) "تعذر إتمام المصادقة، حاول مرة أخرى." else "Authentication failed. Please try again."
         }
