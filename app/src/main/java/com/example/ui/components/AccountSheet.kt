@@ -2,20 +2,21 @@ package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AddLocationAlt
@@ -83,14 +84,20 @@ fun AccountSheet(
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .navigationBarsPadding()
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val isVeryNarrow = maxWidth < 360.dp
+            val isCompactFields = maxWidth < 440.dp
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .imePadding()
+                    .padding(horizontal = if (isVeryNarrow) 14.dp else 20.dp)
+                    .navigationBarsPadding()
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -137,10 +144,7 @@ fun AccountSheet(
                 style = MaterialTheme.typography.titleSmall,
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            val nameField: @Composable (Modifier) -> Unit = { fieldModifier ->
                 OutlinedTextField(
                     value = editName,
                     onValueChange = { editName = it; contactSavedNotice = false },
@@ -149,16 +153,35 @@ fun AccountSheet(
                     keyboardOptions = KeyboardOptions(
                         hintLocales = if (preferArabic) LocaleList("ar,en") else LocaleList("en,ar"),
                     ),
-                    modifier = Modifier.weight(1f),
+                    modifier = fieldModifier,
                 )
+            }
+            val phoneField: @Composable (Modifier) -> Unit = { fieldModifier ->
                 OutlinedTextField(
                     value = editPhone,
                     onValueChange = { editPhone = it; contactSavedNotice = false },
                     label = { Text(if (preferArabic) "الهاتف" else "Phone") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                    modifier = Modifier.weight(1f),
+                    modifier = fieldModifier,
                 )
+            }
+            if (isVeryNarrow) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    nameField(Modifier.fillMaxWidth())
+                    phoneField(Modifier.fillMaxWidth())
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    nameField(Modifier.weight(1f))
+                    phoneField(Modifier.weight(1f))
+                }
             }
 
             Row(
@@ -240,31 +263,48 @@ fun AccountSheet(
                                 modifier = Modifier.weight(1f),
                             )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val blockField: @Composable (Modifier) -> Unit = { fieldModifier ->
                             OutlinedTextField(
                                 value = newBlock,
                                 onValueChange = { newBlock = it },
                                 placeholder = { Text(if (preferArabic) "القطعة" else "Block") },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(hintLocales = textHintLocales),
-                                modifier = Modifier.weight(1f),
+                                modifier = fieldModifier,
                             )
+                        }
+                        val streetField: @Composable (Modifier) -> Unit = { fieldModifier ->
                             OutlinedTextField(
                                 value = newStreet,
                                 onValueChange = { newStreet = it },
                                 placeholder = { Text(if (preferArabic) "الشارع" else "Street") },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(hintLocales = textHintLocales),
-                                modifier = Modifier.weight(1f),
+                                modifier = fieldModifier,
                             )
+                        }
+                        val houseField: @Composable (Modifier) -> Unit = { fieldModifier ->
                             OutlinedTextField(
                                 value = newHouse,
                                 onValueChange = { newHouse = it },
                                 placeholder = { Text(if (preferArabic) "المبنى" else "House") },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(hintLocales = textHintLocales),
-                                modifier = Modifier.weight(1f),
+                                modifier = fieldModifier,
                             )
+                        }
+                        if (isCompactFields) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                blockField(Modifier.weight(1f))
+                                streetField(Modifier.weight(1f))
+                            }
+                            houseField(Modifier.fillMaxWidth())
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                blockField(Modifier.weight(1f))
+                                streetField(Modifier.weight(1f))
+                                houseField(Modifier.weight(1f))
+                            }
                         }
                         Button(
                             onClick = {
@@ -293,13 +333,11 @@ fun AccountSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 180.dp),
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(savedAddresses, key = { it.id }) { addr ->
+                    savedAddresses.forEach { addr ->
                         Surface(
                             onClick = { onSelectAddress(addr.id) },
                             shape = MaterialTheme.shapes.small,
@@ -382,6 +420,7 @@ fun AccountSheet(
                     color = semanticColors.priorityHigh,
                 )
             }
+        }
         }
     }
 }

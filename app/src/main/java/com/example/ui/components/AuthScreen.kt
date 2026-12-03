@@ -6,6 +6,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -63,8 +64,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.intl.LocaleList
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.LocalMudeefColors
+import com.example.ui.theme.MudeefResponsive
 
 @Composable
 fun AuthScreen(
@@ -89,7 +92,7 @@ fun AuthScreen(
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
@@ -97,12 +100,17 @@ fun AuthScreen(
             .imePadding(),
         contentAlignment = Alignment.TopCenter,
     ) {
+        val layoutMetrics = MudeefResponsive.metrics(maxWidth, maxHeight)
+
         Column(
             modifier = Modifier
-                .widthIn(max = 520.dp)
+                .widthIn(max = layoutMetrics.authMaxWidth)
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp),
+                .padding(
+                    horizontal = layoutMetrics.horizontalPadding,
+                    vertical = if (layoutMetrics.isTabletOrLandscape) 24.dp else 12.dp,
+                ),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Row(
@@ -405,6 +413,8 @@ private fun AuthModePill(
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -31,6 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.Info
@@ -77,6 +79,8 @@ import com.example.R
 import com.example.data.model.CatalogItem
 import com.example.data.model.ChatMessage
 import com.example.ui.theme.LocalMudeefColors
+import com.example.ui.theme.MudeefLayoutMetrics
+import com.example.ui.theme.MudeefResponsive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
@@ -168,302 +172,321 @@ fun ChatScreen(
         }
     }
 
-    Column(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .then(if (!showArabicKeyboard) Modifier.imePadding() else Modifier),
     ) {
-        if (!isSupabaseConfigured) {
-            SupabaseSetupBanner(
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-            )
-        }
+        val layoutMetrics = MudeefResponsive.metrics(maxWidth, maxHeight)
+        val horizontalPad = layoutMetrics.horizontalPadding
+        val composerButtonSize = if (layoutMetrics.isNarrowPhone) 44.dp else 48.dp
 
-        if (messages.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    MinimalConciergeEmblem()
-                    Text(
-                        text = if (isArabic) {
-                            "هلا والله فيك في مُضيف! 🌿"
-                        } else {
-                            "Welcome to Mudeef! 🌿"
-                        },
-                        style = MaterialTheme.typography.headlineMedium,
-                        textAlign = TextAlign.Center,
-                    )
-                    Text(
-                        text = if (isArabic) {
-                            "شلون أقدر أخدمك اليوم؟ اسأل عن المطاعم والمتاجر والوجبات والخدمات المتاحة لحظياً في سوبابيز."
-                        } else {
-                            "How can I help you today? Ask about restaurants, stores, meals, or services live from Supabase."
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                    )
-                }
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (!isSupabaseConfigured) {
+                SupabaseSetupBanner(
+                    modifier = Modifier.padding(horizontal = horizontalPad, vertical = 8.dp),
+                )
             }
-        } else {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-            ) {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+
+            if (messages.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = horizontalPad, vertical = 16.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    items(
-                        items = messages,
-                        key = { it.id },
-                    ) { message ->
-                        ChatBubbleItem(
-                            message = message,
-                            preferArabic = isArabic,
-                            isSending = isSending,
-                            onItemClick = onItemClick,
-                            onSelectToCart = onSelectToCart,
-                            onCategoryClick = onCategoryClick,
-                            onQuickReplyClick = onSendMessage,
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(if (layoutMetrics.isShortHeight) 8.dp else 14.dp),
+                        modifier = Modifier.widthIn(max = 520.dp),
+                    ) {
+                        MinimalConciergeEmblem(size = if (layoutMetrics.isShortHeight) 52.dp else 72.dp)
+                        Text(
+                            text = if (isArabic) {
+                                "هلا والله فيك في مُضيف! 🌿"
+                            } else {
+                                "Welcome to Mudeef! 🌿"
+                            },
+                            style = if (layoutMetrics.isNarrowPhone) {
+                                MaterialTheme.typography.titleLarge
+                            } else {
+                                MaterialTheme.typography.headlineMedium
+                            },
+                            textAlign = TextAlign.Center,
+                        )
+                        Text(
+                            text = if (isArabic) {
+                                "شلون أقدر أخدمك اليوم؟ اسأل عن المطاعم والمتاجر والوجبات والخدمات المتاحة لحظياً في سوبابيز."
+                            } else {
+                                "How can I help you today? Ask about restaurants, stores, meals, or services live from Supabase."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
                         )
                     }
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                ) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        items(
+                            items = messages,
+                            key = { it.id },
+                        ) { message ->
+                            ChatBubbleItem(
+                                message = message,
+                                preferArabic = isArabic,
+                                isSending = isSending,
+                                layoutMetrics = layoutMetrics,
+                                onItemClick = onItemClick,
+                                onSelectToCart = onSelectToCart,
+                                onCategoryClick = onCategoryClick,
+                                onQuickReplyClick = onSendMessage,
+                            )
+                        }
 
-                    if (isSending) {
-                        item(key = "typing_indicator") {
-                            TypingIndicatorBubble(isArabic = isArabic)
+                        if (isSending) {
+                            item(key = "typing_indicator") {
+                                TypingIndicatorBubble(isArabic = isArabic)
+                            }
+                        }
+
+                        item(key = "chat_bottom_anchor") {
+                            Spacer(modifier = Modifier.height(4.dp))
                         }
                     }
 
-                    item(key = "chat_bottom_anchor") {
-                        Spacer(modifier = Modifier.height(4.dp))
+                    if (showScrollToBottom) {
+                        Surface(
+                            onClick = {
+                                coroutineScope.launch {
+                                    listState.animateScrollToItem((totalListItems - 1).coerceAtLeast(0))
+                                }
+                            },
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                            border = BorderStroke(1.dp, semanticColors.hairline),
+                            shadowElevation = 3.dp,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = horizontalPad, bottom = 10.dp)
+                                .defaultMinSize(minHeight = 36.dp)
+                                .testTag("chat_scroll_to_bottom_button"),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ArrowDownward,
+                                    contentDescription = stringResource(R.string.chat_scroll_bottom),
+                                    tint = semanticColors.syncActive,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = stringResource(R.string.chat_scroll_bottom),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
                     }
                 }
+            }
 
-                if (showScrollToBottom) {
-                    Surface(
-                        onClick = {
-                            coroutineScope.launch {
-                                listState.animateScrollToItem((totalListItems - 1).coerceAtLeast(0))
-                            }
-                        },
-                        shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                        border = BorderStroke(1.dp, semanticColors.hairline),
-                        shadowElevation = 3.dp,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(end = 16.dp, bottom = 10.dp)
-                            .defaultMinSize(minHeight = 36.dp)
-                            .testTag("chat_scroll_to_bottom_button"),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            // Quick search starter chips (collapse while typing on non-empty chat to keep messages visible)
+            AnimatedVisibility(visible = messages.isEmpty() || (!isImeVisible && !showArabicKeyboard)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = horizontalPad, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    quickPrompts.forEachIndexed { index, prompt ->
+                        Surface(
+                            onClick = { if (!isSending) onSendMessage(prompt) },
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, semanticColors.hairline),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 40.dp)
+                                .testTag("quick_prompt_$index"),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ArrowDownward,
-                                contentDescription = stringResource(R.string.chat_scroll_bottom),
-                                tint = semanticColors.syncActive,
-                                modifier = Modifier.size(16.dp),
-                            )
                             Text(
-                                text = stringResource(R.string.chat_scroll_bottom),
-                                style = MaterialTheme.typography.labelMedium,
+                                text = prompt,
+                                style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                             )
                         }
                     }
                 }
             }
-        }
 
-        // Quick search starter chips (collapse while typing on non-empty chat to keep messages visible)
-        AnimatedVisibility(visible = messages.isEmpty() || (!isImeVisible && !showArabicKeyboard)) {
+            // Composer bar with built-in Arabic keyboard toggle + IME hintLocales
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(
+                        start = if (layoutMetrics.isNarrowPhone) 10.dp else 14.dp,
+                        end = if (layoutMetrics.isNarrowPhone) 10.dp else 14.dp,
+                        top = 4.dp,
+                        bottom = if (showArabicKeyboard) 6.dp else 12.dp,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (layoutMetrics.isNarrowPhone) 6.dp else 8.dp),
             ) {
-                quickPrompts.forEachIndexed { index, prompt ->
-                    Surface(
-                        onClick = { if (!isSending) onSendMessage(prompt) },
-                        shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, semanticColors.hairline),
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 40.dp)
-                            .testTag("quick_prompt_$index"),
-                    ) {
-                        Text(
-                            text = prompt,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                        )
-                    }
-                }
-            }
-        }
-
-        // Composer bar with built-in Arabic keyboard toggle + IME hintLocales
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = if (showArabicKeyboard) 6.dp else 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Surface(
-                onClick = {
-                    val next = !showArabicKeyboard
-                    showArabicKeyboard = next
-                    if (next) {
-                        keyboardController?.hide()
-                    } else {
-                        inputFocusRequester.requestFocus()
-                        keyboardController?.show()
-                    }
-                },
-                shape = CircleShape,
-                color = if (showArabicKeyboard) {
-                    semanticColors.syncContainer
-                } else {
-                    MaterialTheme.colorScheme.surface
-                },
-                border = BorderStroke(
-                    1.dp,
-                    if (showArabicKeyboard) semanticColors.syncActive else semanticColors.hairline,
-                ),
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("toggle_arabic_keyboard_button"),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            imageVector = Icons.Outlined.Keyboard,
-                            contentDescription = stringResource(R.string.cd_toggle_arabic_keyboard),
-                            tint = if (showArabicKeyboard) {
-                                semanticColors.syncActive
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            text = "ع",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (showArabicKeyboard) {
-                                semanticColors.syncActive
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            lineHeight = 10.sp,
-                        )
-                    }
-                }
-            }
-
-            OutlinedTextField(
-                value = draftValue,
-                onValueChange = { draftValue = it },
-                readOnly = showArabicKeyboard,
-                placeholder = {
-                    Text(
-                        text = if (isArabic) {
-                            "اكتب طلبك أو ابحث عن مطعم، وجبة، متجر…"
+                Surface(
+                    onClick = {
+                        val next = !showArabicKeyboard
+                        showArabicKeyboard = next
+                        if (next) {
+                            keyboardController?.hide()
                         } else {
-                            stringResource(R.string.chat_input_hint)
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                    )
-                },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.Sentences,
-                    imeAction = ImeAction.Send,
-                    hintLocales = if (isArabic) LocaleList("ar,en") else LocaleList("en,ar"),
-                ),
-                keyboardActions = KeyboardActions(onSend = { submit() }),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = semanticColors.hairline,
-                    focusedContainerColor = MaterialTheme.colorScheme.surface,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                ),
-                shape = RoundedCornerShape(26.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .focusRequester(inputFocusRequester)
-                    .testTag("chat_input"),
-            )
-
-            Surface(
-                onClick = submit,
-                enabled = draftValue.text.isNotBlank() && !isSending,
-                shape = CircleShape,
-                color = if (draftValue.text.isNotBlank() && !isSending) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.surfaceVariant
-                },
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("chat_send_button"),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    if (isSending) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
+                            inputFocusRequester.requestFocus()
+                            keyboardController?.show()
+                        }
+                    },
+                    shape = CircleShape,
+                    color = if (showArabicKeyboard) {
+                        semanticColors.syncContainer
                     } else {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Send,
-                            contentDescription = stringResource(R.string.cd_send_message),
-                            tint = if (draftValue.text.isNotBlank()) {
-                                MaterialTheme.colorScheme.onPrimary
+                        MaterialTheme.colorScheme.surface
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (showArabicKeyboard) semanticColors.syncActive else semanticColors.hairline,
+                    ),
+                    modifier = Modifier
+                        .size(composerButtonSize)
+                        .testTag("toggle_arabic_keyboard_button"),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = Icons.Outlined.Keyboard,
+                                contentDescription = stringResource(R.string.cd_toggle_arabic_keyboard),
+                                tint = if (showArabicKeyboard) {
+                                    semanticColors.syncActive
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "ع",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (showArabicKeyboard) {
+                                    semanticColors.syncActive
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                lineHeight = 10.sp,
+                            )
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = draftValue,
+                    onValueChange = { draftValue = it },
+                    readOnly = showArabicKeyboard,
+                    placeholder = {
+                        Text(
+                            text = if (isArabic) {
+                                "اكتب طلبك أو ابحث عن مطعم، وجبة، متجر…"
                             } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
+                                stringResource(R.string.chat_input_hint)
                             },
-                            modifier = Modifier.size(20.dp),
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
                         )
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Sentences,
+                        imeAction = ImeAction.Send,
+                        hintLocales = if (isArabic) LocaleList("ar,en") else LocaleList("en,ar"),
+                    ),
+                    keyboardActions = KeyboardActions(onSend = { submit() }),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = semanticColors.hairline,
+                        focusedContainerColor = MaterialTheme.colorScheme.surface,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                    ),
+                    shape = RoundedCornerShape(26.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(inputFocusRequester)
+                        .testTag("chat_input"),
+                )
+
+                Surface(
+                    onClick = submit,
+                    enabled = draftValue.text.isNotBlank() && !isSending,
+                    shape = CircleShape,
+                    color = if (draftValue.text.isNotBlank() && !isSending) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                    modifier = Modifier
+                        .size(composerButtonSize)
+                        .testTag("chat_send_button"),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (isSending) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Send,
+                                contentDescription = stringResource(R.string.cd_send_message),
+                                tint = if (draftValue.text.isNotBlank()) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        AnimatedVisibility(visible = showArabicKeyboard) {
-            ArabicKeyboardPanel(
-                canSend = draftValue.text.isNotBlank() && !isSending,
-                preferArabic = isArabic,
-                onInsert = { charToInsert ->
-                    draftValue = ArabicKeyboardHelper.insertAtSelection(draftValue, charToInsert)
-                },
-                onBackspace = {
-                    draftValue = ArabicKeyboardHelper.backspaceAtSelection(draftValue)
-                },
-                onSend = submit,
-                onHide = { showArabicKeyboard = false },
-            )
+            AnimatedVisibility(visible = showArabicKeyboard) {
+                ArabicKeyboardPanel(
+                    canSend = draftValue.text.isNotBlank() && !isSending,
+                    preferArabic = isArabic,
+                    onInsert = { charToInsert ->
+                        draftValue = ArabicKeyboardHelper.insertAtSelection(draftValue, charToInsert)
+                    },
+                    onBackspace = {
+                        draftValue = ArabicKeyboardHelper.backspaceAtSelection(draftValue)
+                    },
+                    onSend = submit,
+                    onHide = { showArabicKeyboard = false },
+                    compactHeight = layoutMetrics.isShortHeight,
+                )
+            }
         }
     }
 }
@@ -474,6 +497,7 @@ private fun ChatBubbleItem(
     message: ChatMessage,
     preferArabic: Boolean,
     isSending: Boolean,
+    layoutMetrics: MudeefLayoutMetrics,
     onItemClick: (CatalogItem) -> Unit,
     onSelectToCart: (CatalogItem) -> Unit,
     onCategoryClick: (com.example.data.model.ChatCategoryCard) -> Unit,
@@ -488,7 +512,7 @@ private fun ChatBubbleItem(
             Surface(
                 shape = RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp),
                 color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.widthIn(max = 320.dp),
+                modifier = Modifier.widthIn(max = layoutMetrics.userBubbleMaxWidth),
             ) {
                 Text(
                     text = message.text,
@@ -619,14 +643,39 @@ private fun ChatBubbleItem(
             }
 
             if (message.matchedItems.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    message.matchedItems.forEach { item ->
-                        CatalogItemCard(
-                            item = item,
-                            preferArabic = preferArabic,
-                            onClick = { onItemClick(item) },
-                            onSelectToCart = onSelectToCart,
-                        )
+                if (layoutMetrics.chatMatchedItemColumns >= 2 && message.matchedItems.size > 1) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        message.matchedItems.chunked(2).forEach { rowItems ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                rowItems.forEach { item ->
+                                    CatalogItemCard(
+                                        item = item,
+                                        preferArabic = preferArabic,
+                                        onClick = { onItemClick(item) },
+                                        onSelectToCart = onSelectToCart,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                if (rowItems.size == 1) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        message.matchedItems.forEach { item ->
+                            CatalogItemCard(
+                                item = item,
+                                preferArabic = preferArabic,
+                                onClick = { onItemClick(item) },
+                                onSelectToCart = onSelectToCart,
+                            )
+                        }
                     }
                 }
             }
@@ -691,12 +740,12 @@ fun SupabaseSetupBanner(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun MinimalConciergeEmblem() {
+private fun MinimalConciergeEmblem(size: androidx.compose.ui.unit.Dp = 72.dp) {
     val strokeColor = MaterialTheme.colorScheme.outline
     val accentColor = LocalMudeefColors.current.priorityHigh
     val syncColor = LocalMudeefColors.current.syncActive
 
-    Canvas(modifier = Modifier.size(72.dp)) {
+    Canvas(modifier = Modifier.size(size)) {
         val w = size.width
         val h = size.height
         drawCircle(

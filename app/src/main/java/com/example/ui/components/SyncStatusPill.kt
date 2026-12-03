@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.RealtimeStatus
@@ -38,6 +39,7 @@ fun SyncStatusPill(
     status: RealtimeStatus,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     val semanticColors = LocalMudeefColors.current
     val infiniteTransition = rememberInfiniteTransition(label = "realtime_breathe")
@@ -75,18 +77,21 @@ fun SyncStatusPill(
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, semanticColors.hairline),
         modifier = modifier
-            .defaultMinSize(minHeight = 40.dp)
+            .defaultMinSize(minHeight = if (compact) 36.dp else 40.dp)
             .semantics { contentDescription = cdText }
             .testTag("sync_status_pill"),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(
+                horizontal = if (compact) 8.dp else 12.dp,
+                vertical = if (compact) 6.dp else 8.dp,
+            ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 8.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(8.dp)
+                    .size(if (compact) 7.dp else 8.dp)
                     .clip(CircleShape)
                     .background(
                         if (status == RealtimeStatus.LIVE || status == RealtimeStatus.SYNCING) {
@@ -98,8 +103,10 @@ fun SyncStatusPill(
             )
             Text(
                 text = stringResource(labelRes),
-                style = MaterialTheme.typography.labelMedium,
+                style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

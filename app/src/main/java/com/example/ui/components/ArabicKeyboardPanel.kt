@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Backspace
@@ -94,10 +95,13 @@ fun ArabicKeyboardPanel(
     onSend: () -> Unit,
     onHide: () -> Unit,
     modifier: Modifier = Modifier,
+    compactHeight: Boolean = false,
 ) {
     val semanticColors = LocalMudeefColors.current
     val context = LocalContext.current
     var symbolsMode by remember { mutableStateOf(false) }
+    val keyHeight = if (compactHeight) 36.dp else 42.dp
+    val rowSpacing = if (compactHeight) 4.dp else 6.dp
 
     val row1 = if (!symbolsMode) {
         listOf("ض", "ص", "ث", "ق", "ف", "غ", "ع", "ه", "خ", "ح", "ج", "د")
@@ -123,13 +127,18 @@ fun ArabicKeyboardPanel(
             .fillMaxWidth()
             .testTag("builtin_arabic_keyboard"),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(bottom = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center,
         ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 620.dp)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(rowSpacing),
+            ) {
             HorizontalDivider(color = semanticColors.hairline)
 
             // Compact top strip: label + switch system IME picker + close
@@ -205,7 +214,7 @@ fun ArabicKeyboardPanel(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(rowSpacing),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -215,7 +224,9 @@ fun ArabicKeyboardPanel(
                             KeyboardCharKey(
                                 label = keyChar,
                                 onClick = { onInsert(keyChar) },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(keyHeight),
                             )
                         }
                     }
@@ -230,7 +241,9 @@ fun ArabicKeyboardPanel(
                             KeyboardCharKey(
                                 label = keyChar,
                                 onClick = { onInsert(keyChar) },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(keyHeight),
                             )
                         }
                     }
@@ -250,7 +263,7 @@ fun ArabicKeyboardPanel(
                             border = BorderStroke(1.dp, semanticColors.hairline),
                             modifier = Modifier
                                 .weight(1.35f)
-                                .height(42.dp)
+                                .height(keyHeight)
                                 .testTag("arabic_keyboard_symbols_toggle"),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -271,7 +284,9 @@ fun ArabicKeyboardPanel(
                             KeyboardCharKey(
                                 label = keyChar,
                                 onClick = { onInsert(keyChar) },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(keyHeight),
                             )
                         }
 
@@ -282,7 +297,7 @@ fun ArabicKeyboardPanel(
                             border = BorderStroke(1.dp, semanticColors.hairline),
                             modifier = Modifier
                                 .weight(1.35f)
-                                .height(42.dp)
+                                .height(keyHeight)
                                 .testTag("arabic_keyboard_backspace"),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -303,7 +318,9 @@ fun ArabicKeyboardPanel(
                         KeyboardCharKey(
                             label = "،",
                             onClick = { onInsert("، ") },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(keyHeight),
                         )
 
                         Surface(
@@ -313,7 +330,7 @@ fun ArabicKeyboardPanel(
                             border = BorderStroke(1.dp, semanticColors.hairline),
                             modifier = Modifier
                                 .weight(4.2f)
-                                .height(42.dp)
+                                .height(keyHeight)
                                 .testTag("arabic_keyboard_space"),
                         ) {
                             Row(
@@ -338,7 +355,9 @@ fun ArabicKeyboardPanel(
                         KeyboardCharKey(
                             label = "؟",
                             onClick = { onInsert("؟") },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(keyHeight),
                         )
 
                         Surface(
@@ -352,7 +371,7 @@ fun ArabicKeyboardPanel(
                             },
                             modifier = Modifier
                                 .weight(1.6f)
-                                .height(42.dp)
+                                .height(keyHeight)
                                 .testTag("arabic_keyboard_send"),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -371,6 +390,7 @@ fun ArabicKeyboardPanel(
                     }
                 }
             }
+            }
         }
     }
 }
@@ -387,7 +407,7 @@ private fun KeyboardCharKey(
         shape = RoundedCornerShape(8.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(0.5.dp, semanticColors.hairline),
-        modifier = modifier.height(42.dp),
+        modifier = modifier,
     ) {
         Box(
             contentAlignment = Alignment.Center,

@@ -39,6 +39,7 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -68,6 +69,8 @@ import com.example.ui.components.ItemDetailSheet
 import com.example.ui.components.SupabaseStatusSheet
 import com.example.ui.components.SyncStatusPill
 import com.example.ui.theme.LocalMudeefColors
+import com.example.ui.theme.MudeefLayoutMetrics
+import com.example.ui.theme.MudeefResponsive
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -85,275 +88,105 @@ fun MudeefApp(viewModel: MudeefViewModel) {
     }
 
     CompositionLocalProvider(LocalLayoutDirection provides layoutDirection) {
-        Scaffold(
-            containerColor = MaterialTheme.colorScheme.background,
-            contentWindowInsets = WindowInsets.systemBars,
-            bottomBar = {
-                if (!isImeVisible) {
-                    BoxWithConstraints {
-                        if (maxWidth < 720.dp) {
-                            MudeefBottomBar(
-                                selectedTab = state.selectedTab,
-                                onSelectTab = viewModel::selectTab,
-                            )
-                        }
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val layoutMetrics = MudeefResponsive.metrics(maxWidth, maxHeight)
+
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
+                contentWindowInsets = WindowInsets.systemBars,
+                bottomBar = {
+                    if (!isImeVisible && !layoutMetrics.useNavigationRail) {
+                        MudeefBottomBar(
+                            selectedTab = state.selectedTab,
+                            onSelectTab = viewModel::selectTab,
+                        )
                     }
-                }
-            },
-        ) { innerPadding ->
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .consumeWindowInsets(innerPadding),
-            ) {
-                val isExpanded = maxWidth >= 720.dp
-
-            Row(modifier = Modifier.fillMaxSize()) {
-                if (isExpanded) {
-                    MudeefNavigationRail(
-                        selectedTab = state.selectedTab,
-                        onSelectTab = viewModel::selectTab,
-                    )
-                }
-
-                Box(
+                },
+            ) { innerPadding ->
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
-                    contentAlignment = Alignment.TopCenter,
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .consumeWindowInsets(innerPadding),
                 ) {
-                    Column(
+                    if (layoutMetrics.useNavigationRail) {
+                        MudeefNavigationRail(
+                            selectedTab = state.selectedTab,
+                            onSelectTab = viewModel::selectTab,
+                        )
+                        VerticalDivider(color = LocalMudeefColors.current.hairline)
+                    }
+
+                    Box(
                         modifier = Modifier
-                            .widthIn(max = 680.dp)
-                            .fillMaxSize(),
+                            .weight(1f)
+                            .fillMaxHeight(),
+                        contentAlignment = Alignment.TopCenter,
                     ) {
-                        // Minimalist Header with Sync Pill, Cart Pill, Language Toggle, and Clear Chat
-                        Row(
+                        val paneMaxWidth = if (state.selectedTab == MudeefTab.EXPLORE) {
+                            layoutMetrics.exploreMaxContentWidth
+                        } else {
+                            layoutMetrics.chatMaxContentWidth
+                        }
+                        Column(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 18.dp, end = 10.dp, top = 10.dp, bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                                .widthIn(max = paneMaxWidth)
+                                .fillMaxSize(),
                         ) {
-                            Text(
-                                text = if (state.isArabic) "مضيف" else stringResource(R.string.app_name),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onBackground,
-                                maxLines = 1,
-                                modifier = Modifier.testTag("brand_logo_title"),
+                            MudeefHeaderBar(
+                                state = state,
+                                layoutMetrics = layoutMetrics,
+                                onOpenAccountOrAuth = viewModel::openAccountOrAuth,
+                                onToggleLanguage = viewModel::toggleLanguage,
+                                onOpenCartSheet = viewModel::openCartSheet,
+                                onOpenSyncSheet = { showSyncSheet = true },
+                                onClearChat = viewModel::clearChat,
                             )
 
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            HorizontalDivider(color = LocalMudeefColors.current.hairline)
+
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
                             ) {
-                                // Account / Sign-In Pill
-                                val accountDesc = stringResource(R.string.cd_open_account)
-                                val isSignedIn = state.currentUser != null
-                                Surface(
-                                    onClick = viewModel::openAccountOrAuth,
-                                    shape = RoundedCornerShape(50),
-                                    color = if (isSignedIn) {
-                                        LocalMudeefColors.current.syncContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surface
-                                    },
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (isSignedIn) {
-                                            LocalMudeefColors.current.syncActive.copy(alpha = 0.6f)
-                                        } else {
-                                            LocalMudeefColors.current.hairline
+                                when (state.selectedTab) {
+                                    MudeefTab.CHAT -> ChatScreen(
+                                        messages = state.chatMessages,
+                                        isSending = state.isSending,
+                                        isArabic = state.isArabic,
+                                        isSupabaseConfigured = state.isSupabaseConfigured,
+                                        onSendMessage = { query -> viewModel.sendChatMessage(query) },
+                                        onItemClick = { selectedItem = it },
+                                        onSelectToCart = { viewModel.selectItemToCart(it) },
+                                        onCategoryClick = { viewModel.browseCategory(it) },
+                                    )
+
+                                    MudeefTab.EXPLORE -> ExploreScreen(
+                                        items = state.filteredCatalog,
+                                        activeFilter = state.activeFilter,
+                                        availableOnly = state.availableOnly,
+                                        searchQuery = state.searchQuery,
+                                        preferArabic = state.isArabic,
+                                        isSupabaseConfigured = state.isSupabaseConfigured,
+                                        onFilterChange = viewModel::setFilter,
+                                        onToggleAvailableOnly = viewModel::toggleAvailableOnly,
+                                        onSearchQueryChange = viewModel::updateSearchQuery,
+                                        onItemClick = { selectedItem = it },
+                                        onSelectToCart = {
+                                            viewModel.selectItemToCart(it)
+                                            viewModel.selectTab(MudeefTab.CHAT)
                                         },
-                                    ),
-                                    modifier = Modifier
-                                        .defaultMinSize(minWidth = 48.dp, minHeight = 40.dp)
-                                        .semantics { contentDescription = accountDesc }
-                                        .testTag("account_header_pill"),
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Person,
-                                            contentDescription = null,
-                                            tint = if (isSignedIn) {
-                                                LocalMudeefColors.current.syncActive
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurface
-                                            },
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                        Text(
-                                            text = if (isSignedIn) {
-                                                state.currentUser!!.displayName.substringBefore(" ").take(8)
-                                            } else if (state.isArabic) {
-                                                "دخول"
-                                            } else {
-                                                "Sign in"
-                                            },
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (isSignedIn) {
-                                                LocalMudeefColors.current.syncActive
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurface
-                                            },
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
+                                    )
                                 }
-
-                                // Language Toggle Pill
-                                val switchDesc = stringResource(R.string.cd_switch_lang)
-                                Surface(
-                                    onClick = viewModel::toggleLanguage,
-                                    shape = RoundedCornerShape(50),
-                                    color = MaterialTheme.colorScheme.surface,
-                                    border = BorderStroke(1.dp, LocalMudeefColors.current.hairline),
-                                    modifier = Modifier
-                                        .defaultMinSize(minWidth = 48.dp, minHeight = 40.dp)
-                                        .semantics { contentDescription = switchDesc }
-                                        .testTag("language_toggle_pill"),
-                                ) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    ) {
-                                        Text(
-                                            text = if (state.isArabic) "EN" else "ع",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                    }
-                                }
-
-                                // Cart & Archive Pill
-                                val cartDesc = stringResource(R.string.cd_open_cart)
-                                val hasCartOrArchive = state.cartCount > 0 || state.archivedOrders.isNotEmpty()
-                                Surface(
-                                    onClick = {
-                                        viewModel.openCartSheet(
-                                            if (state.cartCount == 0 && state.archivedOrders.isNotEmpty()) {
-                                                CartSheetTab.ARCHIVE
-                                            } else {
-                                                CartSheetTab.CART
-                                            },
-                                        )
-                                    },
-                                    shape = RoundedCornerShape(50),
-                                    color = if (state.cartCount > 0) {
-                                        LocalMudeefColors.current.syncContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surface
-                                    },
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (hasCartOrArchive) {
-                                            LocalMudeefColors.current.syncActive.copy(alpha = 0.6f)
-                                        } else {
-                                            LocalMudeefColors.current.hairline
-                                        },
-                                    ),
-                                    modifier = Modifier
-                                        .defaultMinSize(minWidth = 48.dp, minHeight = 40.dp)
-                                        .semantics { contentDescription = cartDesc }
-                                        .testTag("cart_header_pill"),
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.ShoppingCart,
-                                            contentDescription = null,
-                                            tint = if (state.cartCount > 0) {
-                                                LocalMudeefColors.current.syncActive
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurface
-                                            },
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                        if (state.cartCount > 0) {
-                                            Text(
-                                                text = state.cartCount.toString(),
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = LocalMudeefColors.current.syncActive,
-                                            )
-                                        }
-                                    }
-                                }
-
-                                SyncStatusPill(
-                                    status = state.syncOverview.status,
-                                    onClick = { showSyncSheet = true },
-                                )
-
-                                if (state.selectedTab == MudeefTab.CHAT && state.chatMessages.isNotEmpty()) {
-                                    IconButton(
-                                        onClick = viewModel::clearChat,
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .testTag("clear_chat_button"),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.DeleteSweep,
-                                            contentDescription = stringResource(R.string.chat_clear),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        HorizontalDivider(color = LocalMudeefColors.current.hairline)
-
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth(),
-                        ) {
-                            when (state.selectedTab) {
-                                MudeefTab.CHAT -> ChatScreen(
-                                    messages = state.chatMessages,
-                                    isSending = state.isSending,
-                                    isArabic = state.isArabic,
-                                    isSupabaseConfigured = state.isSupabaseConfigured,
-                                    onSendMessage = { query -> viewModel.sendChatMessage(query) },
-                                    onItemClick = { selectedItem = it },
-                                    onSelectToCart = { viewModel.selectItemToCart(it) },
-                                    onCategoryClick = { viewModel.browseCategory(it) },
-                                )
-
-                                MudeefTab.EXPLORE -> ExploreScreen(
-                                    items = state.filteredCatalog,
-                                    activeFilter = state.activeFilter,
-                                    availableOnly = state.availableOnly,
-                                    searchQuery = state.searchQuery,
-                                    preferArabic = state.isArabic,
-                                    isSupabaseConfigured = state.isSupabaseConfigured,
-                                    onFilterChange = viewModel::setFilter,
-                                    onToggleAvailableOnly = viewModel::toggleAvailableOnly,
-                                    onSearchQueryChange = viewModel::updateSearchQuery,
-                                    onItemClick = { selectedItem = it },
-                                    onSelectToCart = {
-                                        viewModel.selectItemToCart(it)
-                                        viewModel.selectTab(MudeefTab.CHAT)
-                                    },
-                                )
                             }
                         }
                     }
                 }
             }
         }
-    }
 
-    selectedItem?.let { item ->
+        selectedItem?.let { item ->
         ItemDetailSheet(
             item = item,
             preferArabic = state.isArabic,
@@ -437,6 +270,216 @@ fun MudeefApp(viewModel: MudeefViewModel) {
                 onDismiss = { showSyncSheet = false },
                 onRefreshNow = viewModel::refreshCatalog,
             )
+        }
+    }
+}
+
+@Composable
+private fun MudeefHeaderBar(
+    state: MudeefUiState,
+    layoutMetrics: MudeefLayoutMetrics,
+    onOpenAccountOrAuth: () -> Unit,
+    onToggleLanguage: () -> Unit,
+    onOpenCartSheet: (CartSheetTab) -> Unit,
+    onOpenSyncSheet: () -> Unit,
+    onClearChat: () -> Unit,
+) {
+    val pillMinHeight = if (layoutMetrics.isUltraNarrowPhone) 36.dp else 40.dp
+    val pillMinWidth = if (layoutMetrics.isUltraNarrowPhone) 38.dp else 44.dp
+    val pillHorizontalPad = if (layoutMetrics.isNarrowPhone) 8.dp else 10.dp
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                start = layoutMetrics.headerHorizontalPadding,
+                end = if (layoutMetrics.isNarrowPhone) 8.dp else 12.dp,
+                top = if (layoutMetrics.isShortHeight) 6.dp else 10.dp,
+                bottom = if (layoutMetrics.isShortHeight) 6.dp else 8.dp,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = if (state.isArabic) "مضيف" else stringResource(R.string.app_name),
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onBackground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("brand_logo_title"),
+        )
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(layoutMetrics.headerPillSpacing),
+        ) {
+            // Account / Sign-In Pill
+            val accountDesc = stringResource(R.string.cd_open_account)
+            val isSignedIn = state.currentUser != null
+            Surface(
+                onClick = onOpenAccountOrAuth,
+                shape = RoundedCornerShape(50),
+                color = if (isSignedIn) {
+                    LocalMudeefColors.current.syncContainer
+                } else {
+                    MaterialTheme.colorScheme.surface
+                },
+                border = BorderStroke(
+                    1.dp,
+                    if (isSignedIn) {
+                        LocalMudeefColors.current.syncActive.copy(alpha = 0.6f)
+                    } else {
+                        LocalMudeefColors.current.hairline
+                    },
+                ),
+                modifier = Modifier
+                    .defaultMinSize(minWidth = pillMinWidth, minHeight = pillMinHeight)
+                    .semantics { contentDescription = accountDesc }
+                    .testTag("account_header_pill"),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(horizontal = pillHorizontalPad, vertical = 6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Person,
+                        contentDescription = null,
+                        tint = if (isSignedIn) {
+                            LocalMudeefColors.current.syncActive
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        modifier = Modifier.size(16.dp),
+                    )
+                    if (!layoutMetrics.isUltraNarrowPhone) {
+                        val maxNameChars = if (layoutMetrics.isTabletOrLandscape) 14 else 6
+                        Text(
+                            text = if (isSignedIn) {
+                                state.currentUser!!.displayName.substringBefore(" ").take(maxNameChars)
+                            } else if (state.isArabic) {
+                                "دخول"
+                            } else {
+                                "Sign in"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isSignedIn) {
+                                LocalMudeefColors.current.syncActive
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            // Language Toggle Pill
+            val switchDesc = stringResource(R.string.cd_switch_lang)
+            Surface(
+                onClick = onToggleLanguage,
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, LocalMudeefColors.current.hairline),
+                modifier = Modifier
+                    .defaultMinSize(minWidth = pillMinWidth, minHeight = pillMinHeight)
+                    .semantics { contentDescription = switchDesc }
+                    .testTag("language_toggle_pill"),
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = pillHorizontalPad, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = if (state.isArabic) "EN" else "ع",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            // Cart & Archive Pill
+            val cartDesc = stringResource(R.string.cd_open_cart)
+            val hasCartOrArchive = state.cartCount > 0 || state.archivedOrders.isNotEmpty()
+            Surface(
+                onClick = {
+                    onOpenCartSheet(
+                        if (state.cartCount == 0 && state.archivedOrders.isNotEmpty()) {
+                            CartSheetTab.ARCHIVE
+                        } else {
+                            CartSheetTab.CART
+                        },
+                    )
+                },
+                shape = RoundedCornerShape(50),
+                color = if (state.cartCount > 0) {
+                    LocalMudeefColors.current.syncContainer
+                } else {
+                    MaterialTheme.colorScheme.surface
+                },
+                border = BorderStroke(
+                    1.dp,
+                    if (hasCartOrArchive) {
+                        LocalMudeefColors.current.syncActive.copy(alpha = 0.6f)
+                    } else {
+                        LocalMudeefColors.current.hairline
+                    },
+                ),
+                modifier = Modifier
+                    .defaultMinSize(minWidth = pillMinWidth, minHeight = pillMinHeight)
+                    .semantics { contentDescription = cartDesc }
+                    .testTag("cart_header_pill"),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(horizontal = pillHorizontalPad, vertical = 6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ShoppingCart,
+                        contentDescription = null,
+                        tint = if (state.cartCount > 0) {
+                            LocalMudeefColors.current.syncActive
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        modifier = Modifier.size(16.dp),
+                    )
+                    if (state.cartCount > 0) {
+                        Text(
+                            text = state.cartCount.toString(),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = LocalMudeefColors.current.syncActive,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+
+            SyncStatusPill(
+                status = state.syncOverview.status,
+                onClick = onOpenSyncSheet,
+                compact = layoutMetrics.isNarrowPhone,
+            )
+
+            if (state.selectedTab == MudeefTab.CHAT && state.chatMessages.isNotEmpty()) {
+                IconButton(
+                    onClick = onClearChat,
+                    modifier = Modifier
+                        .size(if (layoutMetrics.isNarrowPhone) 40.dp else 48.dp)
+                        .testTag("clear_chat_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.DeleteSweep,
+                        contentDescription = stringResource(R.string.chat_clear),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         }
     }
 }

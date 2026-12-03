@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,11 +15,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Search
@@ -42,6 +46,7 @@ import com.example.R
 import com.example.data.model.CatalogFilter
 import com.example.data.model.CatalogItem
 import com.example.ui.theme.LocalMudeefColors
+import com.example.ui.theme.MudeefResponsive
 
 @Composable
 fun ExploreScreen(
@@ -58,154 +63,218 @@ fun ExploreScreen(
     onSelectToCart: (CatalogItem) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val semanticColors = LocalMudeefColors.current
-
-    Column(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .imePadding(),
     ) {
-        if (!isSupabaseConfigured) {
-            SupabaseSetupBanner(
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-            )
-        }
+        val layoutMetrics = MudeefResponsive.metrics(maxWidth, maxHeight)
+        val horizontalPad = layoutMetrics.horizontalPadding
+        val columnCount = layoutMetrics.exploreColumns
 
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = onSearchQueryChange,
-            placeholder = {
-                Text(
-                    text = stringResource(R.string.hint_search_catalog),
-                    style = MaterialTheme.typography.bodyMedium,
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (!isSupabaseConfigured) {
+                SupabaseSetupBanner(
+                    modifier = Modifier.padding(horizontal = horizontalPad, vertical = 8.dp),
                 )
-            },
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Outlined.Search,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            }
+
+            if (layoutMetrics.isExpanded && maxWidth >= 960.dp) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = horizontalPad, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    ExploreSearchField(
+                        searchQuery = searchQuery,
+                        preferArabic = preferArabic,
+                        onSearchQueryChange = onSearchQueryChange,
+                        modifier = Modifier.weight(0.42f),
+                    )
+                    ExploreFilterRow(
+                        activeFilter = activeFilter,
+                        availableOnly = availableOnly,
+                        onFilterChange = onFilterChange,
+                        onToggleAvailableOnly = onToggleAvailableOnly,
+                        modifier = Modifier.weight(0.58f),
+                    )
+                }
+            } else {
+                ExploreSearchField(
+                    searchQuery = searchQuery,
+                    preferArabic = preferArabic,
+                    onSearchQueryChange = onSearchQueryChange,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = horizontalPad, vertical = 6.dp),
                 )
-            },
-            trailingIcon = if (searchQuery.isNotEmpty()) {
-                {
-                    IconButton(onClick = { onSearchQueryChange("") }) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = stringResource(R.string.action_close),
+
+                ExploreFilterRow(
+                    activeFilter = activeFilter,
+                    availableOnly = availableOnly,
+                    onFilterChange = onFilterChange,
+                    onToggleAvailableOnly = onToggleAvailableOnly,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = horizontalPad, vertical = 6.dp),
+                )
+            }
+
+            if (items.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 32.dp, vertical = 20.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.widthIn(max = 440.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.empty_catalog_title),
+                            style = MaterialTheme.typography.titleLarge,
+                            textAlign = TextAlign.Center,
+                        )
+                        Text(
+                            text = stringResource(R.string.empty_catalog_body),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
                         )
                     }
                 }
             } else {
-                null
-            },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(
-                imeAction = ImeAction.Search,
-                hintLocales = if (preferArabic) LocaleList("ar,en") else LocaleList("en,ar"),
-            ),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = MaterialTheme.colorScheme.primary,
-                unfocusedBorderColor = semanticColors.hairline,
-                focusedContainerColor = MaterialTheme.colorScheme.surface,
-                unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-            ),
-            shape = MaterialTheme.shapes.medium,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 6.dp)
-                .testTag("explore_search_input"),
-        )
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            ExploreFilterChip(
-                label = stringResource(R.string.filter_all),
-                selected = activeFilter == CatalogFilter.ALL,
-                onClick = { onFilterChange(CatalogFilter.ALL) },
-                modifier = Modifier.testTag("explore_filter_all"),
-            )
-            ExploreFilterChip(
-                label = stringResource(R.string.filter_restaurants),
-                selected = activeFilter == CatalogFilter.RESTAURANTS,
-                onClick = { onFilterChange(CatalogFilter.RESTAURANTS) },
-                modifier = Modifier.testTag("explore_filter_restaurants"),
-            )
-            ExploreFilterChip(
-                label = stringResource(R.string.filter_meals),
-                selected = activeFilter == CatalogFilter.MEALS,
-                onClick = { onFilterChange(CatalogFilter.MEALS) },
-                modifier = Modifier.testTag("explore_filter_meals"),
-            )
-            ExploreFilterChip(
-                label = stringResource(R.string.filter_services),
-                selected = activeFilter == CatalogFilter.SERVICES,
-                onClick = { onFilterChange(CatalogFilter.SERVICES) },
-                modifier = Modifier.testTag("explore_filter_services"),
-            )
-            ExploreFilterChip(
-                label = stringResource(R.string.filter_available_only),
-                selected = availableOnly,
-                isAccent = true,
-                onClick = onToggleAvailableOnly,
-                modifier = Modifier.testTag("explore_filter_available"),
-            )
-        }
-
-        if (items.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .padding(horizontal = 32.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(columnCount),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text(
-                        text = stringResource(R.string.empty_catalog_title),
-                        style = MaterialTheme.typography.titleLarge,
-                        textAlign = TextAlign.Center,
-                    )
-                    Text(
-                        text = stringResource(R.string.empty_catalog_body),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
+                    items(
+                        items = items,
+                        key = { it.id },
+                    ) { item ->
+                        CatalogItemCard(
+                            item = item,
+                            preferArabic = preferArabic,
+                            onClick = { onItemClick(item) },
+                            onSelectToCart = onSelectToCart,
+                            modifier = Modifier.animateItem(),
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+        }
+    }
+}
+
+@Composable
+private fun ExploreSearchField(
+    searchQuery: String,
+    preferArabic: Boolean,
+    onSearchQueryChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val semanticColors = LocalMudeefColors.current
+    OutlinedTextField(
+        value = searchQuery,
+        onValueChange = onSearchQueryChange,
+        placeholder = {
+            Text(
+                text = stringResource(R.string.hint_search_catalog),
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+            )
+        },
+        leadingIcon = {
+            Icon(
+                imageVector = Icons.Outlined.Search,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        trailingIcon = if (searchQuery.isNotEmpty()) {
+            {
+                IconButton(onClick = { onSearchQueryChange("") }) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = stringResource(R.string.action_close),
                     )
                 }
             }
         } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                items(
-                    items = items,
-                    key = { it.id },
-                ) { item ->
-                    CatalogItemCard(
-                        item = item,
-                        preferArabic = preferArabic,
-                        onClick = { onItemClick(item) },
-                        onSelectToCart = onSelectToCart,
-                        modifier = Modifier.animateItem(),
-                    )
-                }
-            }
-        }
-        Spacer(modifier = Modifier.height(4.dp))
+            null
+        },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(
+            imeAction = ImeAction.Search,
+            hintLocales = if (preferArabic) LocaleList("ar,en") else LocaleList("en,ar"),
+        ),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = MaterialTheme.colorScheme.primary,
+            unfocusedBorderColor = semanticColors.hairline,
+            focusedContainerColor = MaterialTheme.colorScheme.surface,
+            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+        ),
+        shape = MaterialTheme.shapes.medium,
+        modifier = modifier.testTag("explore_search_input"),
+    )
+}
+
+@Composable
+private fun ExploreFilterRow(
+    activeFilter: CatalogFilter,
+    availableOnly: Boolean,
+    onFilterChange: (CatalogFilter) -> Unit,
+    onToggleAvailableOnly: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ExploreFilterChip(
+            label = stringResource(R.string.filter_all),
+            selected = activeFilter == CatalogFilter.ALL,
+            onClick = { onFilterChange(CatalogFilter.ALL) },
+            modifier = Modifier.testTag("explore_filter_all"),
+        )
+        ExploreFilterChip(
+            label = stringResource(R.string.filter_restaurants),
+            selected = activeFilter == CatalogFilter.RESTAURANTS,
+            onClick = { onFilterChange(CatalogFilter.RESTAURANTS) },
+            modifier = Modifier.testTag("explore_filter_restaurants"),
+        )
+        ExploreFilterChip(
+            label = stringResource(R.string.filter_meals),
+            selected = activeFilter == CatalogFilter.MEALS,
+            onClick = { onFilterChange(CatalogFilter.MEALS) },
+            modifier = Modifier.testTag("explore_filter_meals"),
+        )
+        ExploreFilterChip(
+            label = stringResource(R.string.filter_services),
+            selected = activeFilter == CatalogFilter.SERVICES,
+            onClick = { onFilterChange(CatalogFilter.SERVICES) },
+            modifier = Modifier.testTag("explore_filter_services"),
+        )
+        ExploreFilterChip(
+            label = stringResource(R.string.filter_available_only),
+            selected = availableOnly,
+            isAccent = true,
+            onClick = onToggleAvailableOnly,
+            modifier = Modifier.testTag("explore_filter_available"),
+        )
     }
 }
 

@@ -3,6 +3,7 @@ package com.example.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -132,14 +133,19 @@ fun CartSheet(
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .navigationBarsPadding()
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val isNarrow = maxWidth < 380.dp
+            val bodyMaxHeight = (maxHeight * 0.62f).coerceAtLeast(220.dp)
+            val archiveMaxHeight = (maxHeight * 0.58f).coerceAtLeast(200.dp)
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = if (isNarrow) 14.dp else 20.dp)
+                    .navigationBarsPadding()
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -196,7 +202,7 @@ fun CartSheet(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 520.dp)
+                                .heightIn(max = bodyMaxHeight)
                                 .verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
@@ -213,6 +219,7 @@ fun CartSheet(
                                 CartLineItemCard(
                                     cartItem = cartItem,
                                     preferArabic = preferArabic,
+                                    compact = isNarrow,
                                     onUpdateQuantity = onUpdateQuantity,
                                     onRemoveItem = onRemoveItem,
                                 )
@@ -588,7 +595,11 @@ fun CartSheet(
                                 ) {
                                     Icon(Icons.Outlined.Archive, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(stringResource(R.string.cart_archive))
+                                    Text(
+                                        text = stringResource(R.string.cart_archive),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
 
                                 OutlinedButton(
@@ -601,7 +612,11 @@ fun CartSheet(
                                 ) {
                                     Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(stringResource(R.string.cart_clear))
+                                    Text(
+                                        text = stringResource(R.string.cart_clear),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
                         }
@@ -626,7 +641,7 @@ fun CartSheet(
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 360.dp),
+                                .heightIn(max = archiveMaxHeight),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             items(archivedOrders, key = { it.id }) { order ->
@@ -641,6 +656,7 @@ fun CartSheet(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -705,10 +721,12 @@ private fun GuestCheckoutAuthCard(
 private fun CartLineItemCard(
     cartItem: CartItem,
     preferArabic: Boolean,
+    compact: Boolean = false,
     onUpdateQuantity: (String, Int) -> Unit,
     onRemoveItem: (String) -> Unit,
 ) {
     val semanticColors = LocalMudeefColors.current
+    val actionBtnSize = if (compact) 40.dp else 48.dp
     Surface(
         shape = MaterialTheme.shapes.small,
         color = MaterialTheme.colorScheme.background,
@@ -740,7 +758,7 @@ private fun CartLineItemCard(
                 IconButton(
                     onClick = { onUpdateQuantity(cartItem.itemId, -1) },
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(actionBtnSize)
                         .testTag("cart_dec_${cartItem.itemId}"),
                 ) {
                     Icon(Icons.Outlined.Remove, contentDescription = "Decrease quantity")
@@ -749,7 +767,7 @@ private fun CartLineItemCard(
                 IconButton(
                     onClick = { onUpdateQuantity(cartItem.itemId, 1) },
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(actionBtnSize)
                         .testTag("cart_inc_${cartItem.itemId}"),
                 ) {
                     Icon(Icons.Outlined.Add, contentDescription = "Increase quantity")
@@ -757,7 +775,7 @@ private fun CartLineItemCard(
                 IconButton(
                     onClick = { onRemoveItem(cartItem.itemId) },
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(actionBtnSize)
                         .testTag("cart_remove_${cartItem.itemId}"),
                 ) {
                     Icon(
@@ -879,6 +897,8 @@ private fun CartTabPill(
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
