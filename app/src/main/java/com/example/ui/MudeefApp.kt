@@ -22,15 +22,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Explore
-import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.ShoppingCart
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -66,8 +63,10 @@ import com.example.ui.components.CartSheet
 import com.example.ui.components.ChatScreen
 import com.example.ui.components.ExploreScreen
 import com.example.ui.components.ItemDetailSheet
+import com.example.ui.components.MudeefFabMenu
 import com.example.ui.components.SupabaseStatusSheet
 import com.example.ui.components.SyncStatusPill
+import com.example.ui.components.VisualSearchSheet
 import com.example.ui.theme.LocalMudeefColors
 import com.example.ui.theme.MudeefLayoutMetrics
 import com.example.ui.theme.MudeefResponsive
@@ -82,6 +81,7 @@ fun MudeefApp(viewModel: MudeefViewModel) {
 
     var selectedItem by remember { mutableStateOf<CatalogItem?>(null) }
     var showSyncSheet by remember { mutableStateOf(false) }
+    var isArabicKeyboardOpen by remember { mutableStateOf(false) }
 
     BackHandler(enabled = state.selectedTab == MudeefTab.EXPLORE) {
         viewModel.selectTab(MudeefTab.CHAT)
@@ -89,7 +89,9 @@ fun MudeefApp(viewModel: MudeefViewModel) {
 
     CompositionLocalProvider(LocalLayoutDirection provides layoutDirection) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val layoutMetrics = MudeefResponsive.metrics(maxWidth, maxHeight)
+            val screenWidth = maxWidth
+            val screenHeight = maxHeight
+            val layoutMetrics = MudeefResponsive.metrics(screenWidth, screenHeight)
 
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
@@ -136,11 +138,8 @@ fun MudeefApp(viewModel: MudeefViewModel) {
                             MudeefHeaderBar(
                                 state = state,
                                 layoutMetrics = layoutMetrics,
-                                onOpenAccountOrAuth = viewModel::openAccountOrAuth,
-                                onToggleLanguage = viewModel::toggleLanguage,
                                 onOpenCartSheet = viewModel::openCartSheet,
                                 onOpenSyncSheet = { showSyncSheet = true },
-                                onClearChat = viewModel::clearChat,
                             )
 
                             HorizontalDivider(color = LocalMudeefColors.current.hairline)
@@ -160,6 +159,8 @@ fun MudeefApp(viewModel: MudeefViewModel) {
                                         onItemClick = { selectedItem = it },
                                         onSelectToCart = { viewModel.selectItemToCart(it) },
                                         onCategoryClick = { viewModel.browseCategory(it) },
+                                        onOpenVisualSearch = viewModel::openVisualSearchSheet,
+                                        onArabicKeyboardVisibilityChange = { isArabicKeyboardOpen = it },
                                     )
 
                                     MudeefTab.EXPLORE -> ExploreScreen(
@@ -177,6 +178,25 @@ fun MudeefApp(viewModel: MudeefViewModel) {
                                             viewModel.selectItemToCart(it)
                                             viewModel.selectTab(MudeefTab.CHAT)
                                         },
+                                    )
+                                }
+
+                                if (!isImeVisible && !(state.selectedTab == MudeefTab.CHAT && isArabicKeyboardOpen)) {
+                                    MudeefFabMenu(
+                                        currentUser = state.currentUser,
+                                        isArabic = state.isArabic,
+                                        defaultHorizontal = layoutMetrics.isShortHeight || screenWidth > screenHeight,
+                                        maxMenuWidth = screenWidth,
+                                        onOpenProfile = viewModel::openAccountOrAuth,
+                                        onNewChat = viewModel::startNewChat,
+                                        onOpenImageSearch = viewModel::openVisualSearchSheet,
+                                        onToggleLanguage = viewModel::toggleLanguage,
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(
+                                                end = 14.dp,
+                                                bottom = if (state.selectedTab == MudeefTab.CHAT) 120.dp else 16.dp,
+                                            ),
                                     )
                                 }
                             }
@@ -234,18 +254,20 @@ fun MudeefApp(viewModel: MudeefViewModel) {
         )
     }
 
-    if (state.isAccountSheetOpen && state.currentUser != null) {
-        AccountSheet(
-            user = state.currentUser!!,
-            savedAddresses = state.savedAddresses,
-            preferArabic = state.isArabic,
-            onDismiss = viewModel::closeAccountSheet,
-            onUpdateContact = viewModel::updateContactInfo,
-            onAddAddress = viewModel::addSavedAddress,
-            onSelectAddress = viewModel::selectSavedAddress,
-            onDeleteAddress = viewModel::deleteSavedAddress,
-            onSignOut = { viewModel.signOut(context) },
-        )
+    if (state.isAccountSheetOpen) {
+        state.currentUser?.let { activeUser ->
+            AccountSheet(
+                user = activeUser,
+                savedAddresses = state.savedAddresses,
+                preferArabic = state.isArabic,
+                onDismiss = viewModel::closeAccountSheet,
+                onUpdateContact = viewModel::updateContactInfo,
+                onAddAddress = viewModel::addSavedAddress,
+                onSelectAddress = viewModel::selectSavedAddress,
+                onDeleteAddress = viewModel::deleteSavedAddress,
+                onSignOut = { viewModel.signOut(context) },
+            )
+        }
     }
 
     if (state.isAuthScreenOpen) {
@@ -271,6 +293,14 @@ fun MudeefApp(viewModel: MudeefViewModel) {
                 onRefreshNow = viewModel::refreshCatalog,
             )
         }
+
+        if (state.isVisualSearchSheetOpen) {
+            VisualSearchSheet(
+                preferArabic = state.isArabic,
+                onDismiss = viewModel::closeVisualSearchSheet,
+                onImageSelected = { uri -> viewModel.searchByImageUri(context, uri) },
+            )
+        }
     }
 }
 
@@ -278,11 +308,8 @@ fun MudeefApp(viewModel: MudeefViewModel) {
 private fun MudeefHeaderBar(
     state: MudeefUiState,
     layoutMetrics: MudeefLayoutMetrics,
-    onOpenAccountOrAuth: () -> Unit,
-    onToggleLanguage: () -> Unit,
     onOpenCartSheet: (CartSheetTab) -> Unit,
     onOpenSyncSheet: () -> Unit,
-    onClearChat: () -> Unit,
 ) {
     val pillMinHeight = if (layoutMetrics.isUltraNarrowPhone) 36.dp else 40.dp
     val pillMinWidth = if (layoutMetrics.isUltraNarrowPhone) 38.dp else 44.dp
@@ -315,93 +342,6 @@ private fun MudeefHeaderBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(layoutMetrics.headerPillSpacing),
         ) {
-            // Account / Sign-In Pill
-            val accountDesc = stringResource(R.string.cd_open_account)
-            val isSignedIn = state.currentUser != null
-            Surface(
-                onClick = onOpenAccountOrAuth,
-                shape = RoundedCornerShape(50),
-                color = if (isSignedIn) {
-                    LocalMudeefColors.current.syncContainer
-                } else {
-                    MaterialTheme.colorScheme.surface
-                },
-                border = BorderStroke(
-                    1.dp,
-                    if (isSignedIn) {
-                        LocalMudeefColors.current.syncActive.copy(alpha = 0.6f)
-                    } else {
-                        LocalMudeefColors.current.hairline
-                    },
-                ),
-                modifier = Modifier
-                    .defaultMinSize(minWidth = pillMinWidth, minHeight = pillMinHeight)
-                    .semantics { contentDescription = accountDesc }
-                    .testTag("account_header_pill"),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.padding(horizontal = pillHorizontalPad, vertical = 6.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Person,
-                        contentDescription = null,
-                        tint = if (isSignedIn) {
-                            LocalMudeefColors.current.syncActive
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
-                        modifier = Modifier.size(16.dp),
-                    )
-                    if (!layoutMetrics.isUltraNarrowPhone) {
-                        val maxNameChars = if (layoutMetrics.isTabletOrLandscape) 14 else 6
-                        Text(
-                            text = if (isSignedIn) {
-                                state.currentUser!!.displayName.substringBefore(" ").take(maxNameChars)
-                            } else if (state.isArabic) {
-                                "دخول"
-                            } else {
-                                "Sign in"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (isSignedIn) {
-                                LocalMudeefColors.current.syncActive
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-
-            // Language Toggle Pill
-            val switchDesc = stringResource(R.string.cd_switch_lang)
-            Surface(
-                onClick = onToggleLanguage,
-                shape = RoundedCornerShape(50),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, LocalMudeefColors.current.hairline),
-                modifier = Modifier
-                    .defaultMinSize(minWidth = pillMinWidth, minHeight = pillMinHeight)
-                    .semantics { contentDescription = switchDesc }
-                    .testTag("language_toggle_pill"),
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.padding(horizontal = pillHorizontalPad, vertical = 6.dp),
-                ) {
-                    Text(
-                        text = if (state.isArabic) "EN" else "ع",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                    )
-                }
-            }
-
             // Cart & Archive Pill
             val cartDesc = stringResource(R.string.cd_open_cart)
             val hasCartOrArchive = state.cartCount > 0 || state.archivedOrders.isNotEmpty()
@@ -465,21 +405,6 @@ private fun MudeefHeaderBar(
                 onClick = onOpenSyncSheet,
                 compact = layoutMetrics.isNarrowPhone,
             )
-
-            if (state.selectedTab == MudeefTab.CHAT && state.chatMessages.isNotEmpty()) {
-                IconButton(
-                    onClick = onClearChat,
-                    modifier = Modifier
-                        .size(if (layoutMetrics.isNarrowPhone) 40.dp else 48.dp)
-                        .testTag("clear_chat_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.DeleteSweep,
-                        contentDescription = stringResource(R.string.chat_clear),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
         }
     }
 }

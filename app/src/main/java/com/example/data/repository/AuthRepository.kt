@@ -597,17 +597,65 @@ class AuthRepository(
         remoteAddresses: List<SavedAddress>,
     ) {
         val localAddresses = store.loadSavedAddresses(session.userId)
-        val mergedAddresses = when {
-            remoteAddresses.isNotEmpty() -> {
-                val remoteIds = remoteAddresses.map { it.id }.toSet()
-                remoteAddresses + localAddresses.filterNot { it.id in remoteIds }
-            }
-            else -> localAddresses
+        val profileData = fetchUserProfileRow(session)
+
+        val resolvedSession = if (profileData != null) {
+            val profName = (profileData["full_name"] as? String)?.trim().orEmpty()
+            val profPhone = (profileData["phone"] as? String)?.trim().orEmpty()
+            val profAvatar = (profileData["avatar_url"] as? String)?.trim().orEmpty()
+            session.copy(
+                fullName = session.fullName.ifBlank { profName },
+                phone = session.phone.ifBlank { profPhone },
+                avatarUrl = session.avatarUrl ?: profAvatar.takeIf { it.isNotBlank() },
+            )
+        } else {
+            session
         }
-        _currentUser.value = session
+
+        val profileAddress = (profileData?.get("address") as? String)
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?.let { rawAddr ->
+                SupabaseAuthParser.profileAddressToSavedAddress(
+                    userId = resolvedSession.userId,
+                    rawAddress = rawAddr,
+                    phone = resolvedSession.phone,
+                    isDefault = remoteAddresses.none { it.isDefault } && localAddresses.none { it.isDefault },
+                )
+            }
+
+        val combined = buildList {
+            addAll(remoteAddresses)
+            addAll(localAddresses)
+            if (profileAddress != null) add(profileAddress)
+        }
+            .distinctBy { it.id }
+            .distinctBy { it.summary().trim().lowercase() }
+
+        val mergedAddresses = if (combined.isNotEmpty() && combined.none { it.isDefault }) {
+            combined.mapIndexed { idx, addr -> addr.copy(isDefault = idx == 0) }
+        } else {
+            combined
+        }
+
+        _currentUser.value = resolvedSession
         _savedAddresses.value = mergedAddresses
-        store.saveSession(session)
-        store.saveSavedAddresses(session.userId, mergedAddresses)
+        store.saveSession(resolvedSession)
+        store.saveSavedAddresses(resolvedSession.userId, mergedAddresses)
+    }
+
+    private suspend fun fetchUserProfileRow(session: UserSession): Map<String, Any?>? {
+        val creds = credentialsProvider()
+        if (!creds.isConfigured || session.accessToken.isBlank() || session.userId.isBlank()) return null
+        return runCatching {
+            withContext(Dispatchers.IO) {
+                val res = authServiceFactory(creds).fetchUserProfile(
+                    authorization = "Bearer ${session.accessToken}",
+                    idFilter = "eq.${session.userId}",
+                )
+                if (res.isSuccessful) res.body()?.firstOrNull() else null
+            }
+        }.getOrNull()
     }
 
     private suspend fun syncMetadataToSupabase(
@@ -616,18 +664,42 @@ class AuthRepository(
     ) {
         val creds = credentialsProvider()
         if (!creds.isConfigured || session.accessToken.isBlank()) return
+        val defaultAddressSummary = (addresses.firstOrNull { it.isDefault } ?: addresses.firstOrNull())
+            ?.summary()
+            .orEmpty()
         runCatching {
             withContext(Dispatchers.IO) {
-                authServiceFactory(creds).updateUser(
+                val api = authServiceFactory(creds)
+                api.updateUser(
                     authorization = "Bearer ${session.accessToken}",
                     payload = mapOf(
-                        "data" to mapOf(
-                            "full_name" to session.fullName,
-                            "phone" to session.phone,
-                            "saved_addresses" to SupabaseAuthParser.serializeAddressesForMetadata(addresses),
-                        ),
+                        "data" to buildMap<String, Any?> {
+                            put("full_name", session.fullName)
+                            put("phone", session.phone)
+                            if (defaultAddressSummary.isNotBlank()) {
+                                put("address", defaultAddressSummary)
+                            }
+                            put("saved_addresses", SupabaseAuthParser.serializeAddressesForMetadata(addresses))
+                        },
                     ),
                 )
+                if (session.userId.isNotBlank()) {
+                    api.upsertUserProfile(
+                        authorization = "Bearer ${session.accessToken}",
+                        payload = buildMap<String, Any?> {
+                            put("id", session.userId)
+                            put("full_name", session.fullName)
+                            put("email", session.email)
+                            put("phone", session.phone)
+                            if (defaultAddressSummary.isNotBlank()) {
+                                put("address", defaultAddressSummary)
+                            }
+                            session.avatarUrl?.takeIf { it.isNotBlank() }?.let {
+                                put("avatar_url", it)
+                            }
+                        },
+                    )
+                }
             }
         }
     }

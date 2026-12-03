@@ -12,6 +12,7 @@ import retrofit2.converter.moshi.MoshiConverterFactory
 import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.Header
+import retrofit2.http.Headers
 import retrofit2.http.POST
 import retrofit2.http.PUT
 import retrofit2.http.Query
@@ -48,6 +49,20 @@ interface SupabaseAuthService {
     suspend fun logout(
         @Header("Authorization") authorization: String,
     ): Response<Unit>
+
+    @GET("rest/v1/user_profiles")
+    suspend fun fetchUserProfile(
+        @Header("Authorization") authorization: String,
+        @Query("id") idFilter: String,
+        @Query("select") select: String = "*",
+    ): Response<List<Map<String, Any?>>>
+
+    @Headers("Prefer: resolution=merge-duplicates,return=representation")
+    @POST("rest/v1/user_profiles")
+    suspend fun upsertUserProfile(
+        @Header("Authorization") authorization: String,
+        @Body payload: Map<String, @JvmSuppressWildcards Any?>,
+    ): Response<List<Map<String, Any?>>>
 }
 
 object SupabaseAuthServiceFactory {
@@ -173,18 +188,41 @@ object SupabaseAuthParser {
         val email = userMap["email"]?.toString()?.trim().orEmpty()
         val appMeta = userMap["app_metadata"] as? Map<String, Any?> ?: emptyMap()
         val userMeta = userMap["user_metadata"] as? Map<String, Any?> ?: emptyMap()
+        val identityData = ((userMap["identities"] as? List<*>)
+            ?.firstOrNull() as? Map<String, Any?>)
+            ?.get("identity_data") as? Map<String, Any?>
+            ?: emptyMap()
 
         val fullName = (userMeta["full_name"] as? String)
             ?: (userMeta["name"] as? String)
+            ?: (identityData["full_name"] as? String)
+            ?: (identityData["name"] as? String)
             ?: ""
         val phone = (userMeta["phone"] as? String)
             ?: (userMap["phone"] as? String)
             ?: ""
         val avatarUrl = (userMeta["avatar_url"] as? String)
             ?: (userMeta["picture"] as? String)
+            ?: (identityData["avatar_url"] as? String)
+            ?: (identityData["picture"] as? String)
         val provider = (appMeta["provider"] as? String)?.takeIf { it.isNotBlank() } ?: "email"
 
-        val parsedAddresses = parseSavedAddresses(userMeta["saved_addresses"], userId)
+        val metadataAddresses = parseSavedAddresses(userMeta["saved_addresses"], userId)
+        val fallbackProfileAddress = (userMeta["address"] as? String)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { rawAddr ->
+                profileAddressToSavedAddress(
+                    userId = userId,
+                    rawAddress = rawAddr,
+                    phone = phone.trim(),
+                )
+            }
+        val parsedAddresses = if (metadataAddresses.isNotEmpty()) {
+            metadataAddresses
+        } else {
+            listOfNotNull(fallbackProfileAddress)
+        }
 
         if (accessToken.isBlank()) {
             return ParsedAuthResult(
@@ -222,6 +260,29 @@ object SupabaseAuthParser {
                 "created_at" to addr.createdAt,
             )
         }
+
+    fun profileAddressToSavedAddress(
+        userId: String,
+        rawAddress: String,
+        phone: String = "",
+        preferArabic: Boolean = true,
+        isDefault: Boolean = true,
+    ): SavedAddress? {
+        val clean = rawAddress.trim()
+        if (clean.isEmpty()) return null
+        val commaIdx = clean.indexOf(',')
+        val areaPart = if (commaIdx > 0) clean.substring(0, commaIdx).trim() else clean
+        val detailPart = if (commaIdx > 0) clean.substring(commaIdx + 1).trim() else ""
+        return SavedAddress(
+            id = "profile_addr_$userId",
+            userId = userId,
+            label = if (preferArabic) "العنوان المسجل" else "Saved Address",
+            area = areaPart,
+            house = detailPart,
+            phone = phone.trim(),
+            isDefault = isDefault,
+        )
+    }
 
     fun parseSavedAddresses(raw: Any?, userId: String): List<SavedAddress> {
         val list = raw as? List<*> ?: return emptyList()

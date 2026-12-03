@@ -15,10 +15,12 @@ import com.example.data.remote.GeminiFunctionCall
 import com.example.data.remote.GeminiFunctionResponse
 import com.example.data.remote.GeminiGenerateRequest
 import com.example.data.remote.GeminiGenerationConfig
+import com.example.data.remote.GeminiInlineData
 import com.example.data.remote.GeminiPart
 import com.example.data.remote.GeminiServiceFactory
 import com.example.data.remote.IkeaRapidApiClient
 import com.example.data.remote.SupabaseCredentials
+import java.util.Base64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -62,6 +64,28 @@ interface AiRepository {
         toolExecutor: MudeefToolExecutor? = null,
         lastSyncError: String? = null,
     ): SmartChatReply
+
+    suspend fun searchByImage(
+        imageBytes: ByteArray,
+        mimeType: String,
+        catalog: List<CatalogItem>,
+        categories: List<ChatCategoryCard>,
+        credentials: SupabaseCredentials,
+        sessionContext: MudeefSessionContext,
+        history: List<ChatMessage> = emptyList(),
+        toolExecutor: MudeefToolExecutor? = null,
+    ): SmartChatReply {
+        val prefersArabic = sessionContext.lang == "ar"
+        return SmartChatReply(
+            text = if (prefersArabic) {
+                "البحث بالصورة والباركود يتطلب تفعيل مفتاح GEMINI_API_KEY."
+            } else {
+                "Image, barcode, and QR search requires GEMINI_API_KEY."
+            },
+            matchedItems = emptyList(),
+            isPlaceholderResponse = true,
+        )
+    }
 }
 
 /**
@@ -131,6 +155,107 @@ class GeminiSmartChatRepository(
             )
         }
 
+        return runGeminiConversation(
+            geminiCreds = geminiCreds,
+            userParts = listOf(GeminiPart(text = userQuery)),
+            fallbackQuery = userQuery,
+            catalog = catalog,
+            categories = categories,
+            credentials = credentials,
+            sessionContext = sessionContext,
+            history = history,
+            toolExecutor = toolExecutor,
+            lastSyncError = lastSyncError,
+        )
+    }
+
+    override suspend fun searchByImage(
+        imageBytes: ByteArray,
+        mimeType: String,
+        catalog: List<CatalogItem>,
+        categories: List<ChatCategoryCard>,
+        credentials: SupabaseCredentials,
+        sessionContext: MudeefSessionContext,
+        history: List<ChatMessage>,
+        toolExecutor: MudeefToolExecutor?,
+    ): SmartChatReply {
+        val prefersArabic = sessionContext.lang == "ar"
+        val geminiCreds = geminiCredentialsProvider()
+        if (!geminiCreds.isConfigured) {
+            return super.searchByImage(
+                imageBytes = imageBytes,
+                mimeType = mimeType,
+                catalog = catalog,
+                categories = categories,
+                credentials = credentials,
+                sessionContext = sessionContext,
+                history = history,
+                toolExecutor = toolExecutor,
+            )
+        }
+
+        val encoded = Base64.getEncoder().encodeToString(imageBytes)
+        val visualPrompt = if (prefersArabic) {
+            """
+            افحص هذه الصورة بدقة:
+            1. إذا كانت تحتوي على باركود (Barcode) أو رمز QR، استخرج الرقم أو النص أو الرابط أو رقم صنف إيكيا (SKU) واذكره بوضوح.
+            2. إذا كانت صورة منتج أو أثاث أو وجبة أو متجر، تعرّف على اسمه ونوعه بدقة.
+            3. استدعِ أداة `search_catalog_and_promos` فوراً باستخدام الكلمات المفتاحية أو رقم الصنف للبحث عن المنتجات المطابقة وعرضها للعميل.
+            """.trimIndent()
+        } else {
+            """
+            Inspect this image carefully:
+            1. If it contains a Barcode or QR code, decode and state the exact code, SKU, or URL clearly.
+            2. If it shows a product, furniture piece, meal, or store, identify its exact name/type.
+            3. Immediately call `search_catalog_and_promos` using the decoded SKU or product keywords to show matching live items.
+            """.trimIndent()
+        }
+
+        val reply = runGeminiConversation(
+            geminiCreds = geminiCreds,
+            userParts = listOf(
+                GeminiPart(inlineData = GeminiInlineData(mimeType = mimeType, data = encoded)),
+                GeminiPart(text = visualPrompt),
+            ),
+            fallbackQuery = if (prefersArabic) "منتجات" else "products",
+            catalog = catalog,
+            categories = categories,
+            credentials = credentials,
+            sessionContext = sessionContext,
+            history = history,
+            toolExecutor = toolExecutor,
+            lastSyncError = null,
+            useFallbackOnFailure = false,
+        )
+
+        return if (reply.text.isBlank()) {
+            SmartChatReply(
+                text = if (prefersArabic) {
+                    "تعذر تحليل الصورة حالياً. جرّب تصوير المنتج أو الباركود بشكل أوضح."
+                } else {
+                    "Could not analyze the image right now. Please try a clearer photo or barcode."
+                },
+                matchedItems = emptyList(),
+                isPlaceholderResponse = true,
+            )
+        } else {
+            reply
+        }
+    }
+
+    private suspend fun runGeminiConversation(
+        geminiCreds: GeminiCredentials,
+        userParts: List<GeminiPart>,
+        fallbackQuery: String,
+        catalog: List<CatalogItem>,
+        categories: List<ChatCategoryCard>,
+        credentials: SupabaseCredentials,
+        sessionContext: MudeefSessionContext,
+        history: List<ChatMessage>,
+        toolExecutor: MudeefToolExecutor?,
+        lastSyncError: String?,
+        useFallbackOnFailure: Boolean = true,
+    ): SmartChatReply {
         var workingContext = sessionContext
         val workingCatalog = catalog.toMutableList()
         var detectedLang: String? = null
@@ -157,7 +282,7 @@ class GeminiSmartChatRepository(
         currentContents.add(
             GeminiContent(
                 role = "user",
-                parts = listOf(GeminiPart(text = userQuery)),
+                parts = userParts,
             ),
         )
 
@@ -297,8 +422,17 @@ class GeminiSmartChatRepository(
             }
 
             if (finalReply.isBlank()) {
+                if (!useFallbackOnFailure) {
+                    return@withContext SmartChatReply(
+                        text = "",
+                        matchedItems = turnProducts,
+                        categories = turnCategories,
+                        isPlaceholderResponse = true,
+                        diagnosticNote = lastError,
+                    )
+                }
                 val fallback = localFallback.generateCatalogReply(
-                    userQuery = userQuery,
+                    userQuery = fallbackQuery,
                     catalog = catalog,
                     categories = categories,
                     credentials = credentials,
@@ -628,7 +762,8 @@ class GeminiSmartChatRepository(
                     val combined = (liveItems + localMatched)
                         .distinctBy { it.id }
                         .take(8)
-                    val fallbackCategories = if (!ikeaRes.configured || liveItems.isEmpty()) {
+                    val shouldShowFallbackCategories = combined.isEmpty() || IkeaRapidApiClient.isBrowseOnlyQuery(query)
+                    val fallbackCategories = if (shouldShowFallbackCategories) {
                         IkeaRapidApiClient.toChatCategoryCards(
                             nodes = IkeaRapidApiClient.DEFAULT_IKEA_CATEGORIES,
                             storeId = resolvedStoreId,
@@ -968,11 +1103,15 @@ class PlaceholderSmartChatRepository(
                         "Live IKEA catalog results (${liveItems.size} items):"
                     },
                     matchedItems = liveItems,
-                    categories = IkeaRapidApiClient.toChatCategoryCards(
-                        nodes = IkeaRapidApiClient.DEFAULT_IKEA_CATEGORIES,
-                        storeId = resolvedIkeaStoreId,
-                        storeName = resolvedIkeaStoreName,
-                    ),
+                    categories = if (IkeaRapidApiClient.isBrowseOnlyQuery(userQuery)) {
+                        IkeaRapidApiClient.toChatCategoryCards(
+                            nodes = IkeaRapidApiClient.DEFAULT_IKEA_CATEGORIES,
+                            storeId = resolvedIkeaStoreId,
+                            storeName = resolvedIkeaStoreName,
+                        )
+                    } else {
+                        emptyList()
+                    },
                     quickReplies = defaultQuickReplies(prefersArabic),
                     isPlaceholderResponse = false,
                 )

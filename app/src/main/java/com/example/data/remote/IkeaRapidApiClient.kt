@@ -228,15 +228,6 @@ class IkeaRapidApiClient(
         categoryProductsEndpoint: String? = null,
     ): IkeaSearchResponse {
         val creds = credentialsProvider()
-        if (!creds.isConfigured) {
-            return IkeaSearchResponse(
-                ok = false,
-                configured = false,
-                items = emptyList(),
-                error = "RAPIDAPI_KEY is not configured in the Secrets panel.",
-            )
-        }
-
         val language = if (lang.equals("ar", ignoreCase = true)) "ar" else "en"
         val keyword = normalizeIkeaKeyword(query, language)
         val country = countryCode.trim().ifBlank { "KW" }.lowercase()
@@ -265,17 +256,36 @@ class IkeaRapidApiClient(
 
         return try {
             val result = withContext(Dispatchers.IO) {
-                executeSearchRequest(
-                    apiKey = creds.apiKey,
-                    host = target.host,
-                    baseUrl = target.baseUrl,
-                    keyword = keyword,
-                    country = country,
-                    language = language,
-                    maxItems = maxItems,
-                    categoryId = categoryId,
-                    categoryProductsEndpoint = categoryProductsEndpoint,
-                )
+                val rapidRes = if (creds.isConfigured) {
+                    executeSearchRequest(
+                        apiKey = creds.apiKey,
+                        host = target.host,
+                        baseUrl = target.baseUrl,
+                        keyword = keyword,
+                        country = country,
+                        language = language,
+                        maxItems = maxItems,
+                        categoryId = categoryId,
+                        categoryProductsEndpoint = categoryProductsEndpoint,
+                    )
+                } else {
+                    null
+                }
+                if (rapidRes != null && rapidRes.ok && rapidRes.items.isNotEmpty()) {
+                    rapidRes
+                } else {
+                    val publicRes = executePublicIkeaSearch(
+                        keyword = keyword,
+                        country = country,
+                        language = language,
+                        maxItems = maxItems,
+                    )
+                    if (publicRes.ok && publicRes.items.isNotEmpty()) {
+                        publicRes
+                    } else {
+                        rapidRes ?: publicRes
+                    }
+                }
             }
             if (result.ok && result.items.isNotEmpty()) {
                 synchronized(searchCache) {
@@ -300,12 +310,69 @@ class IkeaRapidApiClient(
                 configured = true,
                 items = emptyList(),
                 endpointUsed = target.baseUrl,
-                error = e.message ?: "Network error calling IKEA RapidAPI",
+                error = e.message ?: "Network error calling IKEA search",
             )
             deferred.complete(failure)
             failure
         } finally {
             inFlightSearches.remove(searchCacheKey, deferred)
+        }
+    }
+
+    private fun executePublicIkeaSearch(
+        keyword: String,
+        country: String,
+        language: String,
+        maxItems: Int,
+    ): IkeaSearchResponse {
+        val publicUrl = buildUrl(
+            baseUrl = "https://sik.search.blue.cdtapps.com/$country/$language/search-result-page",
+            queryParams = mapOf(
+                "q" to keyword,
+                "c" to "sr",
+                "size" to maxItems.toString(),
+            ),
+        ) ?: return IkeaSearchResponse(
+            ok = false,
+            configured = true,
+            items = emptyList(),
+            error = "Invalid public IKEA search URL",
+        )
+
+        return try {
+            val req = Request.Builder()
+                .url(publicUrl)
+                .get()
+                .header("Accept", "application/json")
+                .build()
+            httpClient.newCall(req).execute().use { res ->
+                val bodyStr = res.body?.string().orEmpty()
+                if (!res.isSuccessful) {
+                    return IkeaSearchResponse(
+                        ok = false,
+                        configured = true,
+                        items = emptyList(),
+                        endpointUsed = publicUrl.toString(),
+                        error = "IKEA search HTTP ${res.code}",
+                    )
+                }
+                val parsed = parseJsonAny(bodyStr)
+                parseSearchPayload(
+                    payload = parsed,
+                    countryCode = country,
+                    lang = language,
+                    limit = maxItems,
+                    usedEndpoint = publicUrl.toString(),
+                )
+            }
+        } catch (e: Exception) {
+            IkeaSearchResponse(
+                ok = false,
+                configured = true,
+                items = emptyList(),
+                endpointUsed = publicUrl.toString(),
+                error = e.message ?: "Network error querying IKEA catalog",
+            )
         }
     }
 
@@ -534,12 +601,27 @@ class IkeaRapidApiClient(
             if (q.contains("ikea") || q.contains("ايكيا") || q.contains("إيكيا")) return true
             val furnitureHints = listOf(
                 "كنبة", "كنب", "صوفا", "أريكة", "سرير", "أسرّة", "اسرة", "مرتبة", "مراتب",
-                "خزانة", "دولاب", "طاولة", "طاولات", "مكتب", "مكاتب", "كرسي", "كراسي",
+                "خزانة", "خزانه", "دولاب", "طاولة", "طاولات", "ترابيزة", "سفرة",
+                "مكتب", "مكاتب", "كرسي", "كراسي", "هزاز", "هزّاز", "مقعد", "مقاعد",
                 "مصباح", "إضاءة", "اضاءة", "رفوف", "مكتبة", "سجاد", "سجادة", "مرآة", "مرايا",
-                "تخزين", "تلفزيون", "sofa", "couch", "sectional", "armchair", "wardrobe",
-                "mattress", "bookcase", "tv bench", "coffee table", "dining table", "lamp", "mirror", "rug",
+                "تخزين", "تلفزيون", "بوف", "وسادة", "مخدة", "مفرش", "ستارة", "ستائر",
+                "كومود", "انتريه", "صالون",
+                "sofa", "couch", "sectional", "armchair", "chair", "rocking", "wardrobe",
+                "mattress", "bookcase", "tv bench", "coffee table", "dining table", "lamp", "mirror", "rug", "desk",
             )
             return furnitureHints.any { q.contains(it) }
+        }
+
+        fun isBrowseOnlyQuery(rawQuery: String): Boolean {
+            val q = rawQuery.trim()
+            val lower = q.lowercase()
+            return q.isEmpty() ||
+                lower == "ikea" ||
+                q == "ايكيا" ||
+                q == "إيكيا" ||
+                q.contains("تسوق من إيكيا") ||
+                q.contains("تسوق من ايكيا") ||
+                lower.contains("shop ikea")
         }
 
         fun findCategoryNode(
@@ -648,22 +730,28 @@ class IkeaRapidApiClient(
 
         fun normalizeIkeaKeyword(rawQuery: String, lang: String): String {
             val q = rawQuery.trim()
-            val lower = q.lowercase()
-            if (
-                q.isEmpty() ||
-                lower == "ikea" ||
-                q == "ايكيا" ||
-                q == "إيكيا" ||
-                q.contains("تسوق من إيكيا") ||
-                q.contains("تسوق من ايكيا") ||
-                lower.contains("shop ikea")
-            ) {
+            if (isBrowseOnlyQuery(q)) {
                 return if (lang == "ar") "كنبة" else "sofa"
             }
-            val cleaned = q
-                .replace(Regex("إيكيا|ايكيا"), "")
-                .replace(Regex("ikea", RegexOption.IGNORE_CASE), "")
+            var cleaned = q
+                .replace(Regex("[🛋️🔍✨?!؟.,]+"), " ")
+                .replace(Regex("إيكيا|ايكيا"), " ")
+                .replace(Regex("\\bikea\\b", RegexOption.IGNORE_CASE), " ")
+                .replace(
+                    Regex("(?:^|\\s)(?:عايز|عاوز|محتاج|بدي|أبي|ابي|ابغي|ابغى|أريد|اريد|ممكن|عندكم|ابحث لي عن|ابحث عن|دور على|وريني|عطني|شوف لي)(?=\\s|$)"),
+                    " ",
+                )
+                .replace(
+                    Regex("\\b(?:i want|want|need|looking for|search for|find me|find|show me)\\b", RegexOption.IGNORE_CASE),
+                    " ",
+                )
+                .replace(Regex("\\s+"), " ")
                 .trim()
+            if (cleaned.isEmpty()) {
+                cleaned = q.replace(Regex("إيكيا|ايكيا"), "")
+                    .replace(Regex("ikea", RegexOption.IGNORE_CASE), "")
+                    .trim()
+            }
             return cleaned.ifEmpty { if (lang == "ar") "كنبة" else "sofa" }
         }
 

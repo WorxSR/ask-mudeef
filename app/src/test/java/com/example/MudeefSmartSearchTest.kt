@@ -31,6 +31,7 @@ import com.example.data.repository.MudeefPromptAndTools
 import com.example.data.repository.MudeefSessionContext
 import com.example.data.repository.MudeefToolExecutor
 import com.example.data.repository.PlaceholderSmartChatRepository
+import com.example.ui.util.MudeefVoiceSpeaker
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -287,6 +288,8 @@ class MudeefSmartSearchTest {
         assertEquals("كنبة", IkeaRapidApiClient.normalizeIkeaKeyword("تسوق من إيكيا", "ar"))
         assertEquals("sofa", IkeaRapidApiClient.normalizeIkeaKeyword("IKEA", "en"))
         assertEquals("طاولة قهوة", IkeaRapidApiClient.normalizeIkeaKeyword("ايكيا طاولة قهوة", "ar"))
+        assertEquals("كرسي هزاز", IkeaRapidApiClient.normalizeIkeaKeyword("عايز كرسي هزاز", "ar"))
+        assertTrue(IkeaRapidApiClient.looksLikeIkeaQuery("عايز كرسي هزاز"))
 
         assertEquals(6, IkeaRapidApiClient.DEFAULT_IKEA_CATEGORIES.size)
         val livingRoom = IkeaRapidApiClient.findCategoryNode("living_room")
@@ -649,6 +652,44 @@ class MudeefSmartSearchTest {
         )
         assertEquals("أبي ٢ بيتزا", middleInsert.text)
         assertEquals(TextRange(6), middleInsert.selection)
+    }
+
+    @Test
+    fun `google identity avatar and fallback profile address are parsed and speech text cleaned`() {
+        val payload = mapOf<String, Any?>(
+            "access_token" to "tok-google",
+            "refresh_token" to "ref-google",
+            "expires_in" to 3600,
+            "user" to mapOf(
+                "id" to "google-user-99",
+                "email" to "sara@gmail.com",
+                "app_metadata" to mapOf("provider" to "google"),
+                "user_metadata" to mapOf(
+                    "address" to "السالمية, قطعة 4 شارع 2",
+                    "phone" to "+96599887766",
+                ),
+                "identities" to listOf(
+                    mapOf(
+                        "provider" to "google",
+                        "identity_data" to mapOf(
+                            "full_name" to "سارة علي",
+                            "picture" to "https://lh3.googleusercontent.com/a/avatar.jpg",
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val parsed = SupabaseAuthParser.parseAuthPayload(payload)
+        val session = requireNotNull(parsed.session)
+        assertEquals("سارة علي", session.displayName)
+        assertEquals("https://lh3.googleusercontent.com/a/avatar.jpg", session.avatarUrl)
+        assertEquals(1, parsed.addresses.size)
+        assertEquals("السالمية", parsed.addresses.first().area)
+        assertTrue(parsed.addresses.first().isDefault)
+        assertTrue(parsed.addresses.first().summary().contains("قطعة 4"))
+
+        val cleaned = MudeefVoiceSpeaker.cleanTextForSpeech("هلا والله! **كرسي هزاز** 🛋️ https://ikea.com/p/1")
+        assertEquals("هلا والله! كرسي هزاز", cleaned)
     }
 
     private fun sampleCatalog(): List<CatalogItem> = listOf(

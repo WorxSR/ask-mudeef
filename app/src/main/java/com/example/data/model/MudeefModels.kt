@@ -115,7 +115,9 @@ data class DeliveryAddress(
     val house: String = "",
 ) {
     fun summary(): String = listOf(area, block, street, house)
+        .map { it.trim() }
         .filter { it.isNotBlank() }
+        .distinct()
         .joinToString(", ")
 }
 
@@ -147,7 +149,9 @@ data class SavedAddress(
     val createdAt: Long = System.currentTimeMillis(),
 ) {
     fun summary(): String = listOf(area, block, street, house)
+        .map { it.trim() }
         .filter { it.isNotBlank() }
+        .distinct()
         .joinToString(", ")
 
     fun toDeliveryAddress(): DeliveryAddress = DeliveryAddress(

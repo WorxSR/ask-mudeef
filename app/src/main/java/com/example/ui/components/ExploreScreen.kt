@@ -71,6 +71,7 @@ fun ExploreScreen(
         val layoutMetrics = MudeefResponsive.metrics(maxWidth, maxHeight)
         val horizontalPad = layoutMetrics.horizontalPadding
         val columnCount = layoutMetrics.exploreColumns
+        val useInlineSearchFilters = columnCount >= 3
 
         Column(modifier = Modifier.fillMaxSize()) {
             if (!isSupabaseConfigured) {
@@ -79,7 +80,7 @@ fun ExploreScreen(
                 )
             }
 
-            if (layoutMetrics.isExpanded && maxWidth >= 960.dp) {
+            if (useInlineSearchFilters) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

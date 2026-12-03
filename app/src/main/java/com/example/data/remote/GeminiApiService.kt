@@ -23,8 +23,14 @@ data class GeminiFunctionResponse(
     val response: Map<String, @JvmSuppressWildcards Any?>,
 )
 
+data class GeminiInlineData(
+    val mimeType: String,
+    val data: String,
+)
+
 data class GeminiPart(
     val text: String? = null,
+    val inlineData: GeminiInlineData? = null,
     val functionCall: GeminiFunctionCall? = null,
     val functionResponse: GeminiFunctionResponse? = null,
 )

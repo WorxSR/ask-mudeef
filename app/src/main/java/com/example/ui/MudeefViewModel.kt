@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -26,6 +27,8 @@ import com.example.data.repository.CartAddResult
 import com.example.data.repository.MudeefRepository
 import com.example.data.repository.MudeefSessionContext
 import com.example.data.repository.MudeefToolExecutor
+import com.example.data.repository.SmartChatReply
+import com.example.ui.util.VisualSearchHelper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -65,6 +68,7 @@ data class MudeefUiState(
     val savedAddresses: List<SavedAddress> = emptyList(),
     val isAuthScreenOpen: Boolean = false,
     val isAccountSheetOpen: Boolean = false,
+    val isVisualSearchSheetOpen: Boolean = false,
     val pendingCheckoutAfterAuth: Boolean = false,
     val authIsLoading: Boolean = false,
     val authError: String? = null,
@@ -97,6 +101,7 @@ class MudeefViewModel(
 
     private val isAuthScreenOpen = MutableStateFlow(false)
     private val isAccountSheetOpen = MutableStateFlow(false)
+    private val isVisualSearchSheetOpen = MutableStateFlow(false)
     private val pendingCheckoutAfterAuth = MutableStateFlow(false)
     private var lastHandledOAuthUri: String? = null
 
@@ -166,6 +171,7 @@ class MudeefViewModel(
     private data class AuthUiFlags(
         val authOpen: Boolean,
         val accountOpen: Boolean,
+        val visualSearchOpen: Boolean,
         val pendingCheckout: Boolean,
     )
 
@@ -209,9 +215,10 @@ class MudeefViewModel(
     private val authUiFlagsFlow = combine(
         isAuthScreenOpen,
         isAccountSheetOpen,
+        isVisualSearchSheetOpen,
         pendingCheckoutAfterAuth,
-    ) { authOpen, accountOpen, pendingCheckout ->
-        AuthUiFlags(authOpen, accountOpen, pendingCheckout)
+    ) { authOpen, accountOpen, visualSearchOpen, pendingCheckout ->
+        AuthUiFlags(authOpen, accountOpen, visualSearchOpen, pendingCheckout)
     }
 
     private val authBundleFlow = combine(
@@ -273,6 +280,7 @@ class MudeefViewModel(
             savedAddresses = auth.addresses,
             isAuthScreenOpen = authFlags.authOpen,
             isAccountSheetOpen = authFlags.accountOpen,
+            isVisualSearchSheetOpen = authFlags.visualSearchOpen,
             pendingCheckoutAfterAuth = authFlags.pendingCheckout,
             authIsLoading = auth.loading,
             authError = auth.error,
@@ -344,6 +352,19 @@ class MudeefViewModel(
 
     fun closeAccountSheet() {
         isAccountSheetOpen.value = false
+    }
+
+    fun openVisualSearchSheet() {
+        isVisualSearchSheetOpen.value = true
+    }
+
+    fun closeVisualSearchSheet() {
+        isVisualSearchSheetOpen.value = false
+    }
+
+    fun startNewChat() {
+        selectedTab.value = MudeefTab.CHAT
+        clearChat()
     }
 
     fun clearAuthMessages() {
@@ -535,8 +556,6 @@ class MudeefViewModel(
             isSending.value = true
             try {
                 val previousHistory = repository.getChatHistorySnapshot()
-                val currentCart = repository.getCartSnapshot()
-                val archivedOrders = uiState.value.archivedOrders
                 repository.saveUserMessage(cleanQuery)
 
                 val creds = SupabaseConfig.current()
@@ -546,17 +565,9 @@ class MudeefViewModel(
                     liveCatalog = repository.getCatalogSnapshot()
                 }
                 val liveCategories = repository.getCategoriesSnapshot()
-                val sessionContext = MudeefSessionContext(
-                    sessionKey = sessionKey,
-                    countryCode = liveCatalog.firstOrNull()?.countryCode ?: "KW",
-                    lang = if (arabicMode) "ar" else "en",
-                    guestArea = guestArea.value.takeIf { it.isNotBlank() },
-                    deliveryAddress = deliveryAddress.value,
-                    checkoutStep = if (currentCart.isEmpty()) "browsing" else "cart_ready",
-                    cartItems = currentCart,
-                    archivedOrders = archivedOrders,
-                    currentUser = authRepository.currentUser.value,
-                    savedAddresses = authRepository.savedAddresses.value,
+                val sessionContext = buildSessionContext(
+                    liveCatalog = liveCatalog,
+                    arabicMode = arabicMode,
                 )
 
                 val reply = aiRepository.generateCatalogReply(
@@ -569,26 +580,103 @@ class MudeefViewModel(
                     toolExecutor = toolExecutor,
                     lastSyncError = repository.syncOverview.value.statusMessage,
                 )
-
-                reply.updatedLang?.let { isArabic.value = (it == "ar") }
-                reply.updatedGuestArea?.let { guestArea.value = it }
-                reply.updatedAddress?.let { deliveryAddress.value = it }
-
-                repository.saveAssistantMessage(
-                    text = reply.text,
-                    matchedItems = reply.matchedItems,
-                    categories = reply.categories,
-                    quickReplies = reply.quickReplies,
-                    isAiPlaceholder = reply.isPlaceholderResponse,
-                )
-                if (reply.openAuthRequested && authRepository.currentUser.value == null) {
-                    openAuthForCheckout()
-                } else if (reply.openCartRequested) {
-                    openCartSheet(CartSheetTab.CART)
-                }
+                handleReplyOutcome(reply)
             } finally {
                 isSending.value = false
             }
+        }
+    }
+
+    fun searchByImageUri(context: Context, uri: Uri) {
+        if (isSending.value) return
+        val arabicMode = isArabic.value
+        selectedTab.value = MudeefTab.CHAT
+        viewModelScope.launch {
+            isSending.value = true
+            try {
+                val previousHistory = repository.getChatHistorySnapshot()
+                repository.saveUserMessage(
+                    if (arabicMode) "📷 بحث بالصورة / باركود / QR" else "📷 Barcode / QR / Image search",
+                )
+                val jpegBytes = VisualSearchHelper.compressUriToJpeg(context, uri)
+                if (jpegBytes == null || jpegBytes.isEmpty()) {
+                    repository.saveAssistantMessage(
+                        text = if (arabicMode) {
+                            "تعذر قراءة الصورة المختارة. جرّب صورة أخرى."
+                        } else {
+                            "Could not read the selected image. Please try another photo."
+                        },
+                        matchedItems = emptyList(),
+                        isAiPlaceholder = true,
+                    )
+                    return@launch
+                }
+
+                val creds = SupabaseConfig.current()
+                var liveCatalog = repository.getCatalogSnapshot()
+                if (creds.isConfigured && liveCatalog.isEmpty()) {
+                    repository.syncFromSupabase()
+                    liveCatalog = repository.getCatalogSnapshot()
+                }
+                val liveCategories = repository.getCategoriesSnapshot()
+                val sessionContext = buildSessionContext(
+                    liveCatalog = liveCatalog,
+                    arabicMode = arabicMode,
+                )
+
+                val reply = aiRepository.searchByImage(
+                    imageBytes = jpegBytes,
+                    mimeType = "image/jpeg",
+                    catalog = liveCatalog,
+                    categories = liveCategories,
+                    credentials = creds,
+                    sessionContext = sessionContext,
+                    history = previousHistory,
+                    toolExecutor = toolExecutor,
+                )
+                handleReplyOutcome(reply)
+            } finally {
+                isSending.value = false
+            }
+        }
+    }
+
+    private suspend fun buildSessionContext(
+        liveCatalog: List<CatalogItem>,
+        arabicMode: Boolean,
+    ): MudeefSessionContext {
+        val currentCart = repository.getCartSnapshot()
+        val archivedOrders = uiState.value.archivedOrders
+        return MudeefSessionContext(
+            sessionKey = sessionKey,
+            countryCode = liveCatalog.firstOrNull()?.countryCode ?: "KW",
+            lang = if (arabicMode) "ar" else "en",
+            guestArea = guestArea.value.takeIf { it.isNotBlank() },
+            deliveryAddress = deliveryAddress.value,
+            checkoutStep = if (currentCart.isEmpty()) "browsing" else "cart_ready",
+            cartItems = currentCart,
+            archivedOrders = archivedOrders,
+            currentUser = authRepository.currentUser.value,
+            savedAddresses = authRepository.savedAddresses.value,
+        )
+    }
+
+    private suspend fun handleReplyOutcome(reply: SmartChatReply) {
+        reply.updatedLang?.let { isArabic.value = (it == "ar") }
+        reply.updatedGuestArea?.let { guestArea.value = it }
+        reply.updatedAddress?.let { deliveryAddress.value = it }
+
+        repository.saveAssistantMessage(
+            text = reply.text,
+            matchedItems = reply.matchedItems,
+            categories = reply.categories,
+            quickReplies = reply.quickReplies,
+            isAiPlaceholder = reply.isPlaceholderResponse,
+        )
+        if (reply.openAuthRequested && authRepository.currentUser.value == null) {
+            openAuthForCheckout()
+        } else if (reply.openCartRequested) {
+            openCartSheet(CartSheetTab.CART)
         }
     }
 

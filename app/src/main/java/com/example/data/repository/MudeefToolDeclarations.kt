@@ -154,8 +154,8 @@ object MudeefPromptAndTools {
           5. Once chosen, call `complete_order_checkout` with `payment_method` and present the confirmation & order reference clearly!
 
         # GUARDRAILS
-        - If the user asks about IKEA (إيكيا / ايكيا) or home furniture (كنب، سرير، طاولة، مكتب، إضاءة، تخزين), call `browse_store_categories` (for IKEA departments) or `search_catalog_and_promos` (for specific IKEA products, powered by live RapidAPI IKEA when `RAPIDAPI_KEY` is configured).
-        - If a tool returns `ikea_configured: false` or `ikea_not_configured: true`, inform the user transparently that live IKEA product prices/stock require adding `RAPIDAPI_KEY` in the AI Studio Secrets panel, while still inviting them to browse the IKEA departments returned by `browse_store_categories`.
+        - If the user asks for a **specific product or furniture item** (e.g., "عايز كرسي هزاز", "طاولة قهوة", "مصباح", "rocking chair", "desk"), ALWAYS call `search_catalog_and_promos` directly with the clean product keyword (e.g. `query="كرسي هزاز"`), NOT `browse_store_categories`! Only call `browse_store_categories` when the user asks to browse store departments generally (like "تسوق من إيكيا" or "أقسام المتجر").
+        - If a tool returns `ikea_configured: false` or `ikea_not_configured: true` with 0 items, inform the user transparently while inviting them to browse the IKEA departments returned by `browse_store_categories`.
         - NEVER invent stores, items, prices, SKUs, categories, or promotions not returned by tools.
         - If a store currently has 0 menu items in Supabase, state that transparently and show the active store details returned by the tool instead of making up fake meals.
         - NEVER show inactive/suspended stores.
