@@ -5,16 +5,16 @@
     <string name="cd_mudeef_logo">قائمة مضيف</string>
     <string name="status_live">متصل مباشر</string>
     <string name="status_syncing">جاري المزامنة</string>
-    <string name="status_setup_needed">ربط القاعدة</string>
+    <string name="status_setup_needed">جاري التجهيز</string>
     <string name="status_error">غير متصل</string>
 
     <string name="chat_welcome_title">هلا والله فيك في مُضيف!</string>
-    <string name="chat_welcome_body">شلون أقدر أخدمك اليوم؟ اسأل عن المطاعم والمتاجر والوجبات والخدمات المتاحة لحظياً في سوبابيز.</string>
+    <string name="chat_welcome_body">شلون أقدر أخدمك اليوم؟ اسأل عن المطاعم والمتاجر والوجبات والخدمات المتاحة حولك.</string>
     <string name="chat_input_hint">اكتب طلبك أو ابحث عن مطعم، وجبة، متجر…</string>
     <string name="chat_send">إرسال</string>
     <string name="chat_clear">مسح المحادثة</string>
     <string name="chat_thinking">مُضيف يفكر…</string>
-    <string name="chat_ai_notice">بحث محلي احتياطي — أضف مفتاح GEMINI_API_KEY في لوحة Secrets لتفعيل ردود جيمناي الذكية.</string>
+    <string name="chat_ai_notice">يتم عرض النتائج المباشرة المناسبة لطلبك.</string>
 
     <string name="prompt_chip_food">🍕 أبي أطلب وجبة</string>
     <string name="prompt_chip_coffee">☕ قهوة ومشروبات</string>
@@ -31,18 +31,19 @@
 
     <string name="badge_restaurant">مطعم</string>
     <string name="badge_store">متجر</string>
+    <string name="badge_product">منتج</string>
     <string name="badge_meal">وجبة</string>
     <string name="badge_service">خدمة</string>
     <string name="badge_available">نشط</string>
     <string name="badge_unavailable">غير متاح</string>
 
-    <string name="setup_banner_title">يلزم ربط قاعدة سوبابيز</string>
-    <string name="setup_banner_body">أضف SUPABASE_URL و SUPABASE_ANON_KEY في لوحة Secrets داخل AI Studio لتفعيل البحث الفوري والمزامنة اللحظية.</string>
+    <string name="setup_banner_title">الخدمة قيد التحديث</string>
+    <string name="setup_banner_body">يرجى المحاولة بعد قليل لتحديث قائمة المتاجر والمطاعم والخدمات.</string>
     <string name="empty_catalog_title">لا توجد نتائج مطابقة</string>
-    <string name="empty_catalog_body">جرّب كلمة بحث أخرى أو حدّث البيانات من سوبابيز.</string>
+    <string name="empty_catalog_body">جرّب كلمة بحث أخرى أو حدّث القائمة.</string>
 
-    <string name="sheet_sync_title">مزامنة سوبابيز اللحظية</string>
-    <string name="sheet_sync_desc">اتصال مباشر عبر WebSocket و PostgREST لجداول المتاجر والعناصر والتصنيفات.</string>
+    <string name="sheet_sync_title">تحديثات القائمة المباشرة</string>
+    <string name="sheet_sync_desc">عرض فوري ومحدّث للمتاجر والمطاعم والمنتجات والخدمات المتاحة.</string>
     <string name="stat_restaurants">المتاجر</string>
     <string name="stat_meals">العناصر</string>
     <string name="stat_services">التصنيفات</string>
@@ -67,7 +68,7 @@
     <string name="archive_reorder">إعادة للسلة</string>
     <string name="archive_delete">حذف</string>
 
-    <string name="cd_sync_pill">حالة المزامنة مع قاعدة البيانات</string>
+    <string name="cd_sync_pill">حالة توفر القائمة</string>
     <string name="cd_send_message">إرسال الرسالة</string>
     <string name="cd_item_image">صورة العنصر</string>
     <string name="cd_open_cart">فتح السلة وأرشيف الطلبات</string>

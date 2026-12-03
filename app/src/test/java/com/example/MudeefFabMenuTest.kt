@@ -5,6 +5,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
@@ -106,6 +107,35 @@ class MudeefFabMenuTest {
         composeRule.onNodeWithTag("welcome_mudeef_logo").assertIsDisplayed()
         composeRule.onNodeWithTag("visual_search_button").assertIsDisplayed()
         composeRule.onNodeWithTag("toggle_arabic_keyboard_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("supabase_setup_banner").assertDoesNotExist()
+        assertEquals(0, composeRule.onAllNodesWithText("سوبابيز", substring = true).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithText("إيكيا", substring = true).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithText("Supabase", substring = true, ignoreCase = true).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithText("IKEA", substring = true, ignoreCase = true).fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun `chat screen when unconfigured hides technical setup banner and strings omit backend names`() {
+        composeRule.setContent {
+            MudeefTheme {
+                ChatScreen(
+                    messages = emptyList(),
+                    isSending = false,
+                    isArabic = false,
+                    isSpeechMuted = false,
+                    isSupabaseConfigured = false,
+                    onSendMessage = {},
+                    onItemClick = {},
+                    onSelectToCart = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("supabase_setup_banner").assertDoesNotExist()
+        composeRule.onNodeWithTag("quick_prompt_0").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithText("Supabase", substring = true, ignoreCase = true).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithText("IKEA", substring = true, ignoreCase = true).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithText("Secrets", substring = true, ignoreCase = true).fetchSemanticsNodes().size)
     }
 
     @Test
@@ -185,6 +215,7 @@ class MudeefFabMenuTest {
         composeRule.onNodeWithTag("country_sheet_flag").assertTextContains("🇰🇼")
         composeRule.onNodeWithTag("country_settings_details_card").assertIsDisplayed()
         composeRule.onNodeWithTag("country_detect_location_button").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithText("country_setting", substring = true, ignoreCase = true).fetchSemanticsNodes().size)
     }
 
     @Test

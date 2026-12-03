@@ -189,7 +189,7 @@ fun ChatScreen(
 
     val quickPrompts = if (isArabic) {
         listOf(
-            "🛋️ تسوق من إيكيا",
+            "🛍️ تصفح المتاجر",
             "🍕 أبي أطلب وجبة",
             "☕ قهوة ومشروبات",
             "✨ خدمات وصيانة",
@@ -197,7 +197,7 @@ fun ChatScreen(
         )
     } else {
         listOf(
-            "🛋️ Shop IKEA",
+            "🛍️ Shop stores",
             stringResource(R.string.prompt_chip_food),
             stringResource(R.string.prompt_chip_coffee),
             stringResource(R.string.prompt_chip_services),
@@ -225,11 +225,6 @@ fun ChatScreen(
         val composerGap = if (layoutMetrics.isNarrowPhone) 4.dp else 8.dp
 
         Column(modifier = Modifier.fillMaxSize()) {
-            if (!isSupabaseConfigured) {
-                SupabaseSetupBanner(
-                    modifier = Modifier.padding(horizontal = horizontalPad, vertical = 8.dp),
-                )
-            }
 
             if (messages.isEmpty()) {
                 Box(
@@ -279,9 +274,9 @@ fun ChatScreen(
                         )
                         Text(
                             text = if (isArabic) {
-                                "شلون أقدر أخدمك اليوم؟ اسأل عن المطاعم والمتاجر والوجبات والخدمات المتاحة لحظياً في سوبابيز."
+                                "شلون أقدر أخدمك اليوم؟ اسأل عن المطاعم والمتاجر والوجبات والخدمات المتاحة حولك."
                             } else {
-                                "How can I help you today? Ask about restaurants, stores, meals, or services live from Supabase."
+                                "How can I help you today? Ask about restaurants, stores, meals, or services available near you."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -690,30 +685,6 @@ private fun ChatBubbleItem(
                                     color = if (isSpeaking) semanticColors.syncActive else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                        }
-                    }
-
-                    if (message.isAiPlaceholder) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Info,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = stringResource(R.string.chat_ai_notice),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
                         }
                     }
 

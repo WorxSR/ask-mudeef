@@ -128,9 +128,9 @@ fun CountrySettingsSheet(
                         )
                         Text(
                             text = if (preferArabic) {
-                                "إعدادات الدولة والعملة من جدول country_setting"
+                                "إعدادات الدولة والعملة الحالية"
                             } else {
-                                "Country flag & settings from country_setting"
+                                "Active country & currency settings"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -173,15 +173,15 @@ fun CountrySettingsSheet(
                     }
 
                     resolution.matchedInTable -> if (preferArabic) {
-                        "تم تحديد موقعك الحالي (${detectedDisplay ?: active.countryCode}) وتطبيق إعدادات ${active.displayName(true)} من country_setting."
+                        "تم تحديد موقعك الحالي (${detectedDisplay ?: active.countryCode}) وتطبيق إعدادات ${active.displayName(true)}."
                     } else {
-                        "Current location (${detectedDisplay ?: active.countryCode}) matched in country_setting."
+                        "Current location (${detectedDisplay ?: active.countryCode}) detected — ${active.displayName(false)} active."
                     }
 
                     !resolution.detectedCountryCode.isNullOrBlank() -> if (preferArabic) {
-                        "موقعك المرصود (${detectedDisplay} / ${resolution.detectedCountryCode}) غير مدرج في country_setting — تم اعتماد الكويت ${active.flagEmoji} كإعداد افتراضي."
+                        "موقعك المرصود (${detectedDisplay} / ${resolution.detectedCountryCode}) غير متاح ضمن الدول المدعومة — تم اعتماد الكويت ${active.flagEmoji} كإعداد افتراضي."
                     } else {
-                        "Detected location (${detectedDisplay} / ${resolution.detectedCountryCode}) is not listed in country_setting — defaulted to Kuwait ${active.flagEmoji}."
+                        "Detected location (${detectedDisplay} / ${resolution.detectedCountryCode}) is not currently supported — defaulted to Kuwait ${active.flagEmoji}."
                     }
 
                     else -> if (preferArabic) {
@@ -393,7 +393,7 @@ fun CountrySettingsSheet(
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        text = if (preferArabic) "الدول المدرجة في country_setting" else "Countries in country_setting",
+                        text = if (preferArabic) "الدول المدعومة" else "Supported Countries",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                     )

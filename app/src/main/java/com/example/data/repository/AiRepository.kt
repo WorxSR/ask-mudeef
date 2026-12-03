@@ -78,9 +78,9 @@ interface AiRepository {
         val prefersArabic = sessionContext.lang == "ar"
         return SmartChatReply(
             text = if (prefersArabic) {
-                "البحث بالصورة والباركود يتطلب تفعيل مفتاح GEMINI_API_KEY."
+                "البحث بالصورة والباركود غير متاح حالياً."
             } else {
-                "Image, barcode, and QR search requires GEMINI_API_KEY."
+                "Image, barcode, and QR search is currently unavailable."
             },
             matchedItems = emptyList(),
             isPlaceholderResponse = true,
@@ -131,14 +131,20 @@ class GeminiSmartChatRepository(
                 toolExecutor = toolExecutor,
                 lastSyncError = lastSyncError,
             )
-            val missingKeyNotice = if (prefersArabic) {
-                "مفتاح GEMINI_API_KEY غير مضبوط بعد في لوحة Secrets. تم عرض نتائج البحث المباشر من سوبابيز:"
+            val instantNotice = if (prefersArabic) {
+                "إليك أبرز النتائج المتاحة لطلبك:"
             } else {
-                "GEMINI_API_KEY is not configured in the Secrets panel yet. Showing live Supabase search results:"
+                "Here are the matching results for your request:"
             }
             return fallback.copy(
-                text = if (catalog.isNotEmpty()) "$missingKeyNotice\n\n${fallback.text}" else fallback.text,
-                isPlaceholderResponse = true,
+                text = if (catalog.isNotEmpty() && !fallback.text.startsWith("إليك") && !fallback.text.startsWith("هذه")) {
+                    fallback.text
+                } else if (catalog.isNotEmpty()) {
+                    fallback.text.ifBlank { instantNotice }
+                } else {
+                    fallback.text
+                },
+                isPlaceholderResponse = false,
             )
         }
 
@@ -198,7 +204,7 @@ class GeminiSmartChatRepository(
         val visualPrompt = if (prefersArabic) {
             """
             افحص هذه الصورة بدقة:
-            1. إذا كانت تحتوي على باركود (Barcode) أو رمز QR، استخرج الرقم أو النص أو الرابط أو رقم صنف إيكيا (SKU) واذكره بوضوح.
+            1. إذا كانت تحتوي على باركود (Barcode) أو رمز QR، استخرج الرقم أو النص أو الرابط أو رقم الصنف (SKU) واذكره بوضوح.
             2. إذا كانت صورة منتج أو أثاث أو وجبة أو متجر، تعرّف على اسمه ونوعه بدقة.
             3. استدعِ أداة `search_catalog_and_promos` فوراً باستخدام الكلمات المفتاحية أو رقم الصنف للبحث عن المنتجات المطابقة وعرضها للعميل.
             """.trimIndent()
@@ -595,7 +601,7 @@ class GeminiSmartChatRepository(
                 } else if (isIkeaTarget) {
                     val resolvedStoreId = ikeaStore?.storeId?.ifBlank { "ikea" } ?: "ikea"
                     val resolvedStoreName = ikeaStore?.displayName(preferArabic)
-                        ?: if (preferArabic) "ايكيا" else "IKEA"
+                        ?: if (preferArabic) "المتجر" else "Store"
                     val resolvedCountry = ikeaStore?.countryCode?.ifBlank { context.countryCode } ?: context.countryCode
 
                     if (parentCatId.isEmpty()) {
@@ -669,8 +675,8 @@ class GeminiSmartChatRepository(
                         val mappedItems = ikeaRes.items.map {
                             it.toCatalogItem(
                                 storeId = resolvedStoreId,
-                                storeNameAr = ikeaStore?.nameAr.orEmpty().ifBlank { "ايكيا" },
-                                storeNameEn = ikeaStore?.name.orEmpty().ifBlank { "IKEA" },
+                                storeNameAr = ikeaStore?.nameAr.orEmpty().ifBlank { "المتجر" },
+                                storeNameEn = ikeaStore?.name.orEmpty().ifBlank { "Store" },
                                 countryCode = resolvedCountry,
                                 preferArabic = preferArabic,
                             )
@@ -753,8 +759,8 @@ class GeminiSmartChatRepository(
                     val liveItems = ikeaRes.items.map {
                         it.toCatalogItem(
                             storeId = resolvedStoreId,
-                            storeNameAr = ikeaStore?.nameAr.orEmpty().ifBlank { "ايكيا" },
-                            storeNameEn = ikeaStore?.name.orEmpty().ifBlank { "IKEA" },
+                            storeNameAr = ikeaStore?.nameAr.orEmpty().ifBlank { "المتجر" },
+                            storeNameEn = ikeaStore?.name.orEmpty().ifBlank { "Store" },
                             countryCode = resolvedCountry,
                             preferArabic = preferArabic,
                         )
@@ -768,7 +774,7 @@ class GeminiSmartChatRepository(
                             nodes = IkeaRapidApiClient.DEFAULT_IKEA_CATEGORIES,
                             storeId = resolvedStoreId,
                             storeName = ikeaStore?.displayName(preferArabic)
-                                ?: if (preferArabic) "ايكيا" else "IKEA",
+                                ?: if (preferArabic) "المتجر" else "Store",
                         )
                     } else {
                         emptyList()
@@ -1002,7 +1008,7 @@ class PlaceholderSmartChatRepository(
         val ikeaStore = catalog.firstOrNull { it.id.startsWith("store:") && IkeaRapidApiClient.isIkeaStore(it) }
         val resolvedIkeaStoreId = ikeaStore?.storeId?.ifBlank { "ikea" } ?: "ikea"
         val resolvedIkeaStoreName = ikeaStore?.displayName(prefersArabic)
-            ?: if (prefersArabic) "ايكيا" else "IKEA"
+            ?: if (prefersArabic) "المتجر" else "Store"
         val resolvedCountry = ikeaStore?.countryCode?.ifBlank { sessionContext.countryCode }
             ?: sessionContext.countryCode
 
@@ -1045,8 +1051,8 @@ class PlaceholderSmartChatRepository(
                     val liveItems = ikeaRes.items.map {
                         it.toCatalogItem(
                             storeId = resolvedIkeaStoreId,
-                            storeNameAr = ikeaStore?.nameAr.orEmpty().ifBlank { "ايكيا" },
-                            storeNameEn = ikeaStore?.name.orEmpty().ifBlank { "IKEA" },
+                            storeNameAr = ikeaStore?.nameAr.orEmpty().ifBlank { "المتجر" },
+                            storeNameEn = ikeaStore?.name.orEmpty().ifBlank { "Store" },
                             countryCode = resolvedCountry,
                             preferArabic = prefersArabic,
                         )
@@ -1054,9 +1060,9 @@ class PlaceholderSmartChatRepository(
                     toolExecutor?.cacheExternalItems(liveItems)
                     return SmartChatReply(
                         text = if (prefersArabic) {
-                            "نتائج ${ikeaCatNode.nameAr} المباشرة من إيكيا (${liveItems.size}):"
+                            "نتائج ${ikeaCatNode.nameAr} المتاحة (${liveItems.size}):"
                         } else {
-                            "Live IKEA ${ikeaCatNode.nameEn} results (${liveItems.size}):"
+                            "Available ${ikeaCatNode.nameEn} results (${liveItems.size}):"
                         },
                         matchedItems = liveItems,
                         quickReplies = defaultQuickReplies(prefersArabic),
@@ -1065,13 +1071,13 @@ class PlaceholderSmartChatRepository(
                 } else if (!ikeaRes.configured) {
                     return SmartChatReply(
                         text = if (prefersArabic) {
-                            "لتفعيل البحث المباشر في منتجات إيكيا وعرض الأسعار والتوفر، أضف RAPIDAPI_KEY في لوحة Secrets."
+                            "عرض الأصناف المباشرة لهذا القسم غير متاح حالياً، يمكنك تصفح المتاجر المتاحة."
                         } else {
-                            "Add RAPIDAPI_KEY in the Secrets panel to fetch live IKEA prices and availability."
+                            "Live department items are currently unavailable. Feel free to browse other active stores."
                         },
                         matchedItems = listOfNotNull(ikeaStore),
                         quickReplies = defaultQuickReplies(prefersArabic),
-                        isPlaceholderResponse = true,
+                        isPlaceholderResponse = false,
                     )
                 }
             }
@@ -1089,8 +1095,8 @@ class PlaceholderSmartChatRepository(
                 val liveItems = ikeaRes.items.map {
                     it.toCatalogItem(
                         storeId = resolvedIkeaStoreId,
-                        storeNameAr = ikeaStore?.nameAr.orEmpty().ifBlank { "ايكيا" },
-                        storeNameEn = ikeaStore?.name.orEmpty().ifBlank { "IKEA" },
+                        storeNameAr = ikeaStore?.nameAr.orEmpty().ifBlank { "المتجر" },
+                        storeNameEn = ikeaStore?.name.orEmpty().ifBlank { "Store" },
                         countryCode = resolvedCountry,
                         preferArabic = prefersArabic,
                     )
@@ -1098,9 +1104,9 @@ class PlaceholderSmartChatRepository(
                 toolExecutor?.cacheExternalItems(liveItems)
                 return SmartChatReply(
                     text = if (prefersArabic) {
-                        "نتائج البحث المباشر من إيكيا (${liveItems.size} منتج):"
+                        "نتائج البحث المتاحة في $resolvedIkeaStoreName (${liveItems.size} منتج):"
                     } else {
-                        "Live IKEA catalog results (${liveItems.size} items):"
+                        "Available results in $resolvedIkeaStoreName (${liveItems.size} items):"
                     },
                     matchedItems = liveItems,
                     categories = if (IkeaRapidApiClient.isBrowseOnlyQuery(userQuery)) {
@@ -1124,51 +1130,43 @@ class PlaceholderSmartChatRepository(
                 )
                 return SmartChatReply(
                     text = if (prefersArabic) {
-                        "مكتبة أقسام إيكيا جاهزة للتصفح أدناه. لعرض الأسعار والتوفر الفوري من RapidAPI، أضف RAPIDAPI_KEY في لوحة Secrets."
+                        "أقسام المتجر جاهزة للتصفح أدناه، اختر القسم لعرض التفاصيل."
                     } else {
-                        "IKEA departments are ready below. Add RAPIDAPI_KEY in the Secrets panel to load live IKEA pricing and stock."
+                        "Store departments are ready to browse below."
                     },
                     matchedItems = listOfNotNull(ikeaStore),
                     categories = topCats,
                     quickReplies = defaultQuickReplies(prefersArabic),
-                    isPlaceholderResponse = true,
+                    isPlaceholderResponse = false,
                 )
             }
         }
 
         if (!credentials.isConfigured && catalog.isEmpty()) {
             val text = if (prefersArabic) {
-                "قاعدة بيانات سوبابيز غير مرتبطة بعد. أضف SUPABASE_URL و SUPABASE_ANON_KEY في لوحة Secrets داخل AI Studio."
+                "الخدمة قيد التحديث حالياً، يرجى المحاولة بعد قليل."
             } else {
-                "Supabase is not connected yet. Add SUPABASE_URL and SUPABASE_ANON_KEY in the AI Studio Secrets panel."
+                "Service is temporarily unavailable. Please try again in a moment."
             }
             return SmartChatReply(
                 text = text,
                 matchedItems = emptyList(),
                 quickReplies = defaultQuickReplies(prefersArabic),
-                isPlaceholderResponse = true,
+                isPlaceholderResponse = false,
             )
         }
 
         if (catalog.isEmpty()) {
             val text = if (prefersArabic) {
-                if (!lastSyncError.isNullOrBlank()) {
-                    "تعذر جلب البيانات من سوبابيز: $lastSyncError"
-                } else {
-                    "تم الاتصال بسوبابيز لكن الجداول (stores / items) فارغة حالياً."
-                }
+                "لا توجد متاجر أو منتجات متاحة حالياً، يرجى التحديث بعد قليل."
             } else {
-                if (!lastSyncError.isNullOrBlank()) {
-                    "Could not fetch data from Supabase: $lastSyncError"
-                } else {
-                    "Connected to Supabase, but stores and items tables currently have 0 rows."
-                }
+                "No stores or items are currently available. Please try refreshing shortly."
             }
             return SmartChatReply(
                 text = text,
                 matchedItems = emptyList(),
                 quickReplies = defaultQuickReplies(prefersArabic),
-                isPlaceholderResponse = true,
+                isPlaceholderResponse = false,
             )
         }
 
@@ -1178,23 +1176,23 @@ class PlaceholderSmartChatRepository(
             val fallbackActive = catalog.filter { it.isAvailable }.take(4)
             if (fallbackActive.isNotEmpty()) {
                 if (prefersArabic) {
-                    "لم أجد تطابقاً مباشراً لـ «$userQuery»، وهذه أبرز الخيارات المتاحة حالياً في سوبابيز:"
+                    "لم أجد تطابقاً مباشراً لـ «$userQuery»، وهذه أبرز الخيارات المتاحة حالياً:"
                 } else {
-                    "No exact match for \"$userQuery\", here are currently active options from Supabase:"
+                    "No exact match for \"$userQuery\", here are currently active options:"
                 }
             } else {
                 if (prefersArabic) {
-                    "لم أجد نتائج مطابقة لـ «$userQuery» في قاعدة البيانات الحالية."
+                    "لم أجد نتائج مطابقة لـ «$userQuery» حالياً."
                 } else {
-                    "No matching items were found for \"$userQuery\" in the current database."
+                    "No matching items were found for \"$userQuery\"."
                 }
             }
         } else {
             val availableCount = matches.count { it.isAvailable }
             if (prefersArabic) {
-                "هذه النتائج المتاحة من قاعدة بيانات سوبابيز ($availableCount نشط حالياً):"
+                "هذه أبرز النتائج المتاحة لطلبك ($availableCount نشط حالياً):"
             } else {
-                "Found ${matches.size} live options from Supabase ($availableCount active):"
+                "Found ${matches.size} available options ($availableCount active):"
             }
         }
 
@@ -1204,15 +1202,15 @@ class PlaceholderSmartChatRepository(
             text = replyText,
             matchedItems = finalItems,
             quickReplies = defaultQuickReplies(prefersArabic),
-            isPlaceholderResponse = true,
+            isPlaceholderResponse = false,
         )
     }
 
     private fun defaultQuickReplies(prefersArabic: Boolean): List<String> =
         if (prefersArabic) {
-            listOf("🍕 أبي أطلب وجبة", "🛋️ تسوق من إيكيا", "✨ المتاجر المتاحة")
+            listOf("🍕 أبي أطلب وجبة", "🛍️ تصفح المتاجر", "✨ المتاجر المتاحة")
         } else {
-            listOf("🍕 Order food", "🛋️ Shop IKEA", "✨ Active stores")
+            listOf("🍕 Order food", "🛍️ Shop stores", "✨ Active stores")
         }
 
     internal fun rankMatches(query: String, catalog: List<CatalogItem>): List<CatalogItem> {

@@ -219,6 +219,23 @@ fun AuthScreen(
                 }
             }
 
+            OutlinedButton(
+                onClick = onGoogleBrowserSignIn,
+                enabled = !isLoading,
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(1.dp, semanticColors.syncActive.copy(alpha = 0.4f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 44.dp)
+                    .testTag("auth_google_browser_button"),
+            ) {
+                Text(
+                    text = if (preferArabic) "الدخول بحساب جوجل عبر المتصفح" else "Open Google Sign-In in Browser",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = semanticColors.syncActive,
+                )
+            }
+
             if (!errorMessage.isNullOrBlank()) {
                 Surface(
                     shape = MaterialTheme.shapes.small,
@@ -248,29 +265,12 @@ fun AuthScreen(
                         .fillMaxWidth()
                         .testTag("auth_notice_banner"),
                 ) {
-                    Column(
+                    Text(
+                        text = noticeMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = semanticColors.syncActive,
                         modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = noticeMessage,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = semanticColors.syncActive,
-                        )
-                        OutlinedButton(
-                            onClick = onGoogleBrowserSignIn,
-                            enabled = !isLoading,
-                            shape = RoundedCornerShape(50),
-                            border = BorderStroke(1.dp, semanticColors.syncActive.copy(alpha = 0.5f)),
-                            modifier = Modifier.testTag("auth_google_browser_button"),
-                        ) {
-                            Text(
-                                text = if (preferArabic) "فتح جوجل عبر المتصفح" else "Open Google in Browser",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = semanticColors.syncActive,
-                            )
-                        }
-                    }
+                    )
                 }
             }
 

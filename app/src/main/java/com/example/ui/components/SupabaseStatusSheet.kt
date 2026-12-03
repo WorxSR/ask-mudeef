@@ -15,7 +15,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -83,74 +82,11 @@ fun SupabaseStatusSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            if (!isConfigured) {
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = semanticColors.priorityHighContainer,
-                    border = BorderStroke(1.dp, semanticColors.priorityHigh.copy(alpha = 0.4f)),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.CloudOff,
-                            contentDescription = null,
-                            tint = semanticColors.priorityHigh,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = stringResource(R.string.setup_banner_title),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = semanticColors.priorityHigh,
-                            )
-                            Text(
-                                text = stringResource(R.string.setup_banner_body),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OverviewMetricTile(
-                    label = stringResource(R.string.stat_restaurants),
-                    value = overview.storeCount.toString(),
-                    modifier = Modifier.weight(1f),
-                )
-                OverviewMetricTile(
-                    label = stringResource(R.string.stat_meals),
-                    value = overview.itemCount.toString(),
-                    modifier = Modifier.weight(1f),
-                )
-                OverviewMetricTile(
-                    label = stringResource(R.string.stat_services),
-                    value = overview.categoryCount.toString(),
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
             OverviewMetricTile(
                 label = stringResource(R.string.stat_last_sync),
                 value = DateFormatters.formatSyncTime(overview.lastSyncedAt),
                 modifier = Modifier.fillMaxWidth(),
             )
-
-            if (!overview.statusMessage.isNullOrBlank() && overview.status == RealtimeStatus.ERROR) {
-                Text(
-                    text = overview.statusMessage,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = semanticColors.priorityHigh,
-                )
-            }
 
             HorizontalDivider(color = semanticColors.hairline)
 

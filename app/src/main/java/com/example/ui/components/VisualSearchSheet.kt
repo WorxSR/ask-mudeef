@@ -136,9 +136,9 @@ fun VisualSearchSheet(
             ) {
                 Text(
                     text = if (preferArabic) {
-                        "• يدعم قراءة أرقام أصناف إيكيا والباركود ورموز QR والتعرف التلقائي على صور المنتجات والوجبات."
+                        "• يدعم قراءة أرقام الأصناف والباركود ورموز QR والتعرف التلقائي على صور المنتجات والوجبات."
                     } else {
-                        "• Reads IKEA SKUs, barcodes, QR codes, and recognizes products or meals from photos."
+                        "• Reads product SKUs, barcodes, QR codes, and recognizes products or meals from photos."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

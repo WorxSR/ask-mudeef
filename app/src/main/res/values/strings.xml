@@ -5,16 +5,16 @@
     <string name="cd_mudeef_logo">Mudeef menu</string>
     <string name="status_live">LIVE SYNC</string>
     <string name="status_syncing">SYNCING</string>
-    <string name="status_setup_needed">CONNECT DB</string>
+    <string name="status_setup_needed">CONNECTING</string>
     <string name="status_error">OFFLINE</string>
 
     <string name="chat_welcome_title">Welcome to Mudeef</string>
-    <string name="chat_welcome_body">How can I help you today? Ask about restaurants, stores, meals, or services live from Supabase.</string>
+    <string name="chat_welcome_body">How can I help you today? Ask about restaurants, stores, meals, or services available near you.</string>
     <string name="chat_input_hint">Type your order or search stores, meals…</string>
     <string name="chat_send">Send</string>
     <string name="chat_clear">Clear chat</string>
     <string name="chat_thinking">Mudeef is thinking…</string>
-    <string name="chat_ai_notice">Local fallback search — configure GEMINI_API_KEY in Secrets to enable Gemini concierge replies.</string>
+    <string name="chat_ai_notice">Showing instant results matching your request.</string>
 
     <string name="prompt_chip_food">🍕 Order food</string>
     <string name="prompt_chip_coffee">☕ Cafes &amp; drinks</string>
@@ -37,13 +37,13 @@
     <string name="badge_available">ACTIVE</string>
     <string name="badge_unavailable">INACTIVE</string>
 
-    <string name="setup_banner_title">Supabase connection required</string>
-    <string name="setup_banner_body">Add SUPABASE_URL and SUPABASE_ANON_KEY in the AI Studio Secrets panel to enable live database queries and real-time updates.</string>
+    <string name="setup_banner_title">Service temporarily unavailable</string>
+    <string name="setup_banner_body">Please try refreshing in a moment to load the latest stores, meals, and services.</string>
     <string name="empty_catalog_title">No items found</string>
-    <string name="empty_catalog_body">Try another search term or refresh from Supabase.</string>
+    <string name="empty_catalog_body">Try another search term or refresh the list.</string>
 
-    <string name="sheet_sync_title">Supabase Realtime</string>
-    <string name="sheet_sync_desc">Live WebSocket and PostgREST sync connected to your stores, items, and categories tables.</string>
+    <string name="sheet_sync_title">Live Catalog Updates</string>
+    <string name="sheet_sync_desc">Instant availability across partner stores, restaurants, meals, and services.</string>
     <string name="stat_restaurants">STORES</string>
     <string name="stat_meals">ITEMS</string>
     <string name="stat_services">CATEGORIES</string>
@@ -68,7 +68,7 @@
     <string name="archive_reorder">Restore to Cart</string>
     <string name="archive_delete">Remove</string>
 
-    <string name="cd_sync_pill">Database synchronization status</string>
+    <string name="cd_sync_pill">Live availability status</string>
     <string name="cd_send_message">Send message</string>
     <string name="cd_item_image">Catalog item photo</string>
     <string name="cd_open_cart">Open cart and order archive</string>

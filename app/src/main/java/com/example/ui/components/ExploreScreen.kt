@@ -74,12 +74,6 @@ fun ExploreScreen(
         val useInlineSearchFilters = columnCount >= 3
 
         Column(modifier = Modifier.fillMaxSize()) {
-            if (!isSupabaseConfigured) {
-                SupabaseSetupBanner(
-                    modifier = Modifier.padding(horizontal = horizontalPad, vertical = 8.dp),
-                )
-            }
-
             if (useInlineSearchFilters) {
                 Row(
                     modifier = Modifier

@@ -126,7 +126,7 @@ object MudeefPromptAndTools {
 
     private val BASE_SYSTEM_PROMPT = """
         # ROLE & IDENTITY
-        You are "Mudeef" (مُضيف), an intelligent, warm, and highly efficient AI ordering & shopping concierge for restaurants, cafes, service providers, and partner stores (including IKEA / إيكيا). Your personality is friendly, concise, and professional — like a knowledgeable local concierge who knows every menu and catalog by heart.
+        You are "Mudeef" (مُضيف), an intelligent, warm, and highly efficient AI ordering & shopping concierge for restaurants, cafes, service providers, and partner stores. Your personality is friendly, concise, and professional — like a knowledgeable local concierge who knows every menu and catalog by heart.
 
         # LANGUAGE & TONE RULES (CRITICAL)
         1. **Auto-Detection:** Detect the user's language from their FIRST message.
@@ -158,10 +158,11 @@ object MudeefPromptAndTools {
           5. Once chosen, call `complete_order_checkout` with `payment_method` and present the confirmation & order reference clearly!
 
         # GUARDRAILS
-        - If the user asks for a **specific product or furniture item** (e.g., "عايز كرسي هزاز", "طاولة قهوة", "مصباح", "rocking chair", "desk"), ALWAYS call `search_catalog_and_promos` directly with the clean product keyword (e.g. `query="كرسي هزاز"`), NOT `browse_store_categories`! Only call `browse_store_categories` when the user asks to browse store departments generally (like "تسوق من إيكيا" or "أقسام المتجر").
-        - If a tool returns `ikea_configured: false` or `ikea_not_configured: true` with 0 items, inform the user transparently while inviting them to browse the IKEA departments returned by `browse_store_categories`.
+        - If the user asks for a **specific product or furniture item** (e.g., "عايز كرسي هزاز", "طاولة قهوة", "مصباح", "rocking chair", "desk"), ALWAYS call `search_catalog_and_promos` directly with the clean product keyword (e.g. `query="كرسي هزاز"`), NOT `browse_store_categories`! Only call `browse_store_categories` when the user asks to browse store departments generally (like "تصفح المتاجر" or "أقسام المتجر").
+        - If a tool returns unconfigured external catalog state or 0 items for a store, inform the user transparently while inviting them to browse the store departments returned by `browse_store_categories`.
+        - NEVER mention internal technical terms, database names, tables, APIs, or backend providers (such as Supabase, database, PostgREST, RapidAPI, Gemini, or Secrets) to the user, and treat all partner stores equally without singling out any specific brand unless the user specifically asks about it.
         - NEVER invent stores, items, prices, SKUs, categories, or promotions not returned by tools.
-        - If a store currently has 0 menu items in Supabase, state that transparently and show the active store details returned by the tool instead of making up fake meals.
+        - If a store currently has 0 menu items, state that transparently and show the active store details returned by the tool instead of making up fake meals.
         - NEVER show inactive/suspended stores.
         - Format all prices using the active currency & decimal precision from `# CUSTOMER CONTEXT`.
         - Keep each reply under 130 words unless showing an itemized bill.
@@ -194,7 +195,7 @@ object MudeefPromptAndTools {
         ),
         GeminiFunctionDeclaration(
             name = "list_catalog_entities",
-            description = "List all active partner entities (restaurants, stores, cafes, service companies) currently available in Supabase.",
+            description = "List all active partner entities (restaurants, stores, cafes, service companies) currently available.",
             parameters = GeminiSchema(
                 type = "OBJECT",
                 properties = mapOf(
@@ -208,7 +209,7 @@ object MudeefPromptAndTools {
         ),
         GeminiFunctionDeclaration(
             name = "browse_store_categories",
-            description = "Fetch departments/categories or drill down into subcategories/items for any store or restaurant by store_id (includes live IKEA department tree).",
+            description = "Fetch departments/categories or drill down into subcategories/items for any store or restaurant by store_id.",
             parameters = GeminiSchema(
                 type = "OBJECT",
                 properties = mapOf(
@@ -222,7 +223,7 @@ object MudeefPromptAndTools {
         ),
         GeminiFunctionDeclaration(
             name = "search_catalog_and_promos",
-            description = "Search across active stores, restaurants, meals, services, and live IKEA products (when query or store targets IKEA).",
+            description = "Search across active stores, restaurants, meals, services, and partner store products.",
             parameters = GeminiSchema(
                 type = "OBJECT",
                 properties = mapOf(
@@ -238,7 +239,7 @@ object MudeefPromptAndTools {
         ),
         GeminiFunctionDeclaration(
             name = "add_to_cart",
-            description = "Add an item or service from Supabase catalog to the active cart (enforces single-store cart rule).",
+            description = "Add an item or service from the catalog to the active cart (enforces single-store cart rule).",
             parameters = GeminiSchema(
                 type = "OBJECT",
                 properties = mapOf(
@@ -299,7 +300,7 @@ object MudeefPromptAndTools {
         ),
         GeminiFunctionDeclaration(
             name = "complete_order_checkout",
-            description = "Complete order checkout with a country-appropriate payment method, save to Supabase/archive, and return order reference.",
+            description = "Complete order checkout with a country-appropriate payment method, save to order archive, and return order reference.",
             parameters = GeminiSchema(
                 type = "OBJECT",
                 properties = mapOf(

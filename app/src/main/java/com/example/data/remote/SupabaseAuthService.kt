@@ -339,9 +339,9 @@ object SupabaseAuthParser {
                 "Password must be at least 6 characters."
             }
             lower.contains("provider is not enabled") -> if (preferArabic) {
-                "مصادقة جوجل غير مفعّلة في إعدادات Supabase Auth بعد."
+                "تسجيل الدخول بحساب جوجل غير مفعّل حالياً."
             } else {
-                "Google provider is not enabled in Supabase Auth settings yet."
+                "Google sign-in is not currently enabled."
             }
             lower.contains("flow_state") || lower.contains("flow state") || lower.contains("code verifier") -> if (preferArabic) {
                 "انتهت صلاحية جلسة التحقق من جوجل. يرجى المحاولة مرة أخرى."
@@ -349,9 +349,9 @@ object SupabaseAuthParser {
                 "Google verification session expired. Please try again."
             }
             lower.contains("unacceptable audience") || lower.contains("invalid id_token") -> if (preferArabic) {
-                "معرّف عميل جوجل (GOOGLE_WEB_CLIENT_ID) لا يطابق الإعدادات في Supabase."
+                "تعذر التحقق من حساب جوجل، يرجى المحاولة مرة أخرى."
             } else {
-                "Google Web Client ID does not match Supabase Authorized Client IDs."
+                "Google Web Client ID verification failed."
             }
             rawMsg.isNotBlank() -> rawMsg
             else -> if (preferArabic) "تعذر إتمام المصادقة، حاول مرة أخرى." else "Authentication failed. Please try again."

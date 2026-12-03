@@ -152,9 +152,9 @@ class AuthRepository(
         val creds = credentialsProvider()
         if (!creds.isConfigured) {
             _authError.value = if (preferArabic) {
-                "اتصال Supabase غير مضبوط بعد في Secrets."
+                "الخدمة غير متاحة حالياً، يرجى المحاولة لاحقاً."
             } else {
-                "Supabase is not configured in Secrets yet."
+                "Service is temporarily unavailable. Please try again later."
             }
             return false
         }
@@ -248,9 +248,9 @@ class AuthRepository(
         val creds = credentialsProvider()
         if (!creds.isConfigured) {
             _authError.value = if (preferArabic) {
-                "اتصال Supabase غير مضبوط بعد في Secrets."
+                "الخدمة غير متاحة حالياً، يرجى المحاولة لاحقاً."
             } else {
-                "Supabase is not configured in Secrets yet."
+                "Service is temporarily unavailable. Please try again later."
             }
             return false
         }
@@ -322,9 +322,9 @@ class AuthRepository(
         val creds = credentialsProvider()
         if (!creds.isConfigured) {
             _authError.value = if (preferArabic) {
-                "اتصال Supabase غير مضبوط بعد."
+                "الخدمة غير متاحة حالياً، يرجى المحاولة لاحقاً."
             } else {
-                "Supabase is not configured yet."
+                "Service is temporarily unavailable. Please try again later."
             }
             return false
         }
@@ -376,9 +376,9 @@ class AuthRepository(
         val creds = credentialsProvider()
         if (!creds.isConfigured) {
             _authError.value = if (preferArabic) {
-                "اتصال Supabase غير مضبوط بعد."
+                "الخدمة غير متاحة حالياً، يرجى المحاولة لاحقاً."
             } else {
-                "Supabase is not configured yet."
+                "Service is temporarily unavailable. Please try again later."
             }
             return null
         }
@@ -397,9 +397,9 @@ class AuthRepository(
         val creds = credentialsProvider()
         if (!creds.isConfigured) {
             _authError.value = if (preferArabic) {
-                "اتصال Supabase غير مضبوط بعد."
+                "الخدمة غير متاحة حالياً، يرجى المحاولة لاحقاً."
             } else {
-                "Supabase is not configured yet."
+                "Service is temporarily unavailable. Please try again later."
             }
             return false
         }
@@ -488,9 +488,9 @@ class AuthRepository(
                     false
                 } else {
                     _authError.value = if (preferArabic) {
-                        "لم يتم استلام رمز التحقق من جوجل. تأكد من إضافة رابط الرجوع في Supabase."
+                        "لم يكتمل التحقق من حساب جوجل، يرجى المحاولة مرة أخرى."
                     } else {
-                        "No authorization code returned from Google. Verify Redirect URLs in Supabase."
+                        "Google verification was not completed. Please try again."
                     }
                     false
                 }

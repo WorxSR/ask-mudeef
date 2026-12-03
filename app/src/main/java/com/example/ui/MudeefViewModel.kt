@@ -20,7 +20,6 @@ import com.example.data.model.SyncOverview
 import com.example.data.model.UserSession
 import com.example.data.remote.AuthConfig
 import com.example.data.remote.GeminiConfig
-import com.example.data.remote.GoogleCredentialCancelledException
 import com.example.data.remote.GoogleSignInHelper
 import com.example.data.remote.SupabaseConfig
 import com.example.data.repository.AiRepository
@@ -525,19 +524,9 @@ class MudeefViewModel(
                         preferArabic = arabic,
                     )
                     if (ok) onAuthSucceeded()
-                }.onFailure { err ->
-                    // Only skip browser fallback if user explicitly held open and dismissed the native sheet
-                    if (err is GoogleCredentialCancelledException && err.elapsedMs >= 1800L) {
-                        handled = true
-                        authRepository.reportNotice(
-                            if (arabic) {
-                                "تم إلغاء نافذة جوجل. يمكنك تسجيل الدخول عبر المتصفح أو بالبريد الإلكتروني."
-                            } else {
-                                "Google prompt dismissed. You can try Google via browser or use Email."
-                            },
-                        )
-                    }
                 }
+                // If native Credential Manager was unavailable, timed out, or dismissed by OS/emulator
+                // (e.g. no signed-in Google account on emulator), seamlessly fall back to browser OAuth.
                 if (handled) return@launch
             }
 
@@ -938,7 +927,7 @@ class MudeefViewModel(
                 cartSheetTab.value = CartSheetTab.ARCHIVE
                 val totalFormatted = String.format(Locale.US, "%.3f", saved.totalAmount)
                 val syncedText = if (saved.status == "submitted_supabase") {
-                    if (arabic) "وتم إرساله إلى سوبابيز" else "and synced to Supabase"
+                    if (arabic) "وتم إرساله بنجاح" else "and submitted successfully"
                 } else {
                     if (arabic) "وحُفظ في أرشيف الطلبات" else "and saved to your Order Archive"
                 }
