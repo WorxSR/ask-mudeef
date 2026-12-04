@@ -4,7 +4,10 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -68,7 +71,7 @@ import com.example.ui.TenantOnboardingUiState
 import com.example.ui.theme.LocalMudeefColors
 import com.example.ui.util.TenantDashboardPreferences
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ProviderDashboardDialog(
     tenant: TenantRecord,
@@ -93,6 +96,7 @@ fun ProviderDashboardDialog(
     onClearDashboardMessage: () -> Unit,
     onSwitchToSetup: () -> Unit,
     onDismiss: () -> Unit,
+    showMobileWebsiteHint: Boolean = false,
 ) {
     BackHandler(enabled = true) { onDismiss() }
 
@@ -142,161 +146,216 @@ fun ProviderDashboardDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(20.dp),
-        ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.background,
-                tonalElevation = 4.dp,
-                border = BorderStroke(1.dp, semanticColors.hairline),
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val isCompact = maxWidth < 600.dp
+
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .widthIn(max = 1140.dp)
                     .fillMaxSize()
-                    .testTag("provider_dashboard_dialog"),
+                    .padding(if (isCompact) 0.dp else 20.dp),
             ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    // Top header bar
-                    Surface(color = MaterialTheme.colorScheme.surface) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                        ) {
-                            IconButton(
-                                onClick = onDismiss,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("dashboard_back_button"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                    contentDescription = if (preferArabic) "رجوع" else "Back",
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
+                Surface(
+                    shape = RoundedCornerShape(if (isCompact) 0.dp else 24.dp),
+                    color = MaterialTheme.colorScheme.background,
+                    tonalElevation = 4.dp,
+                    border = if (isCompact) null else BorderStroke(1.dp, semanticColors.hairline),
+                    modifier = Modifier
+                        .widthIn(max = 1140.dp)
+                        .fillMaxSize()
+                        .testTag("provider_dashboard_dialog"),
+                ) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        // Top header bar
+                        Surface(color = MaterialTheme.colorScheme.surface) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = if (isCompact) 8.dp else 16.dp, vertical = 10.dp),
                                 ) {
-                                    Text(
-                                        text = "${activeCountry.flagEmoji} ${tenant.businessName.ifBlank { if (preferArabic) "لوحة المنشأة" else "Merchant Console" }}",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.testTag("dashboard_title"),
-                                    )
-                                    Surface(
-                                        shape = RoundedCornerShape(50),
-                                        color = semanticColors.syncContainer,
+                                    IconButton(
+                                        onClick = onDismiss,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("dashboard_back_button"),
                                     ) {
-                                        Text(
-                                            text = if (preferArabic) "مفعّلة ✓" else "Active ✓",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = semanticColors.syncActive,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                            contentDescription = if (preferArabic) "رجوع" else "Back",
                                         )
                                     }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(
+                                                text = "${activeCountry.flagEmoji} ${tenant.businessName.ifBlank { if (preferArabic) "لوحة المنشأة" else "Merchant Console" }}",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier
+                                                    .weight(1f, fill = false)
+                                                    .testTag("dashboard_title"),
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(50),
+                                                color = semanticColors.syncContainer,
+                                            ) {
+                                                Text(
+                                                    text = if (preferArabic) "مفعّلة ✓" else "Active ✓",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = semanticColors.syncActive,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = "${tenant.posProvider} · ${activeCountry.currencyCode} · ${tenant.notificationEmail.ifBlank { currentUser?.email.orEmpty() }}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+
+                                    IconButton(
+                                        onClick = onRefreshDashboard,
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        Icon(Icons.Outlined.Refresh, contentDescription = if (preferArabic) "تحديث" else "Refresh")
+                                    }
+                                    if (!isCompact) {
+                                        OutlinedButton(
+                                            onClick = onSwitchToSetup,
+                                            shape = RoundedCornerShape(50),
+                                            modifier = Modifier
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .testTag("dashboard_setup_button"),
+                                        ) {
+                                            Icon(Icons.Outlined.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(if (preferArabic) "الإعدادات" else "Setup")
+                                        }
+                                        OutlinedButton(
+                                            onClick = onToggleLanguage,
+                                            shape = RoundedCornerShape(50),
+                                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                        ) {
+                                            Icon(Icons.Outlined.Translate, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(if (preferArabic) "English" else "العربية")
+                                        }
+                                        OutlinedButton(
+                                            onClick = onOpenInBrowser,
+                                            shape = RoundedCornerShape(50),
+                                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(if (preferArabic) "المتصفح" else "Browser")
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = onDismiss,
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        Icon(Icons.Outlined.Close, contentDescription = if (preferArabic) "إغلاق" else "Close")
+                                    }
                                 }
-                                Text(
-                                    text = "${tenant.posProvider} · ${activeCountry.currencyCode} · ${tenant.notificationEmail.ifBlank { currentUser?.email.orEmpty() }}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+
+                                if (isCompact) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 14.dp, end = 14.dp, bottom = 10.dp),
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = onSwitchToSetup,
+                                            shape = RoundedCornerShape(50),
+                                            modifier = Modifier
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .testTag("dashboard_setup_button"),
+                                        ) {
+                                            Icon(Icons.Outlined.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(if (preferArabic) "الإعدادات" else "Setup")
+                                        }
+                                        OutlinedButton(
+                                            onClick = onToggleLanguage,
+                                            shape = RoundedCornerShape(50),
+                                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                        ) {
+                                            Icon(Icons.Outlined.Translate, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(if (preferArabic) "English" else "العربية")
+                                        }
+                                        OutlinedButton(
+                                            onClick = onOpenInBrowser,
+                                            shape = RoundedCornerShape(50),
+                                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(if (preferArabic) "المتصفح" else "Browser")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Tabs Bar
+                        PrimaryScrollableTabRow(
+                            selectedTabIndex = selectedTab.ordinal,
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            edgePadding = if (isCompact) 12.dp else 16.dp,
+                        ) {
+                            ProviderDashboardTab.entries.forEach { tab ->
+                                Tab(
+                                    selected = selectedTab == tab,
+                                    onClick = {
+                                        selectedTab = tab
+                                        onClearDashboardMessage()
+                                    },
+                                    text = {
+                                        Text(
+                                            text = tab.label(preferArabic),
+                                            fontWeight = if (selectedTab == tab) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("dashboard_tab_${tab.name.lowercase()}"),
                                 )
                             }
-
-                            IconButton(
-                                onClick = onRefreshDashboard,
-                                modifier = Modifier.size(48.dp),
-                            ) {
-                                Icon(Icons.Outlined.Refresh, contentDescription = if (preferArabic) "تحديث" else "Refresh")
-                            }
-                            OutlinedButton(
-                                onClick = onSwitchToSetup,
-                                shape = RoundedCornerShape(50),
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("dashboard_setup_button"),
-                            ) {
-                                Icon(Icons.Outlined.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (preferArabic) "الإعدادات" else "Setup")
-                            }
-                            OutlinedButton(
-                                onClick = onToggleLanguage,
-                                shape = RoundedCornerShape(50),
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                            ) {
-                                Icon(Icons.Outlined.Translate, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (preferArabic) "English" else "العربية")
-                            }
-                            OutlinedButton(
-                                onClick = onOpenInBrowser,
-                                shape = RoundedCornerShape(50),
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                            ) {
-                                Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (preferArabic) "المتصفح" else "Browser")
-                            }
-                            IconButton(
-                                onClick = onDismiss,
-                                modifier = Modifier.size(48.dp),
-                            ) {
-                                Icon(Icons.Outlined.Close, contentDescription = if (preferArabic) "إغلاق" else "Close")
-                            }
                         }
-                    }
 
-                    // Tabs Bar
-                    PrimaryScrollableTabRow(
-                        selectedTabIndex = selectedTab.ordinal,
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        edgePadding = 16.dp,
-                    ) {
-                        ProviderDashboardTab.entries.forEach { tab ->
-                            Tab(
-                                selected = selectedTab == tab,
-                                onClick = {
-                                    selectedTab = tab
-                                    onClearDashboardMessage()
-                                },
-                                text = {
-                                    Text(
-                                        text = tab.label(preferArabic),
-                                        fontWeight = if (selectedTab == tab) FontWeight.Bold else FontWeight.Medium,
-                                        maxLines = 1,
-                                    )
-                                },
-                                modifier = Modifier.testTag("dashboard_tab_${tab.name.lowercase()}"),
-                            )
+                        if (dashboardState.isLoading) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        } else {
+                            HorizontalDivider(color = semanticColors.hairline)
                         }
-                    }
 
-                    if (dashboardState.isLoading) {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    } else {
-                        HorizontalDivider(color = semanticColors.hairline)
-                    }
-
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .imePadding()
-                            .padding(horizontal = 24.dp, vertical = 18.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .imePadding()
+                                .padding(horizontal = if (isCompact) 14.dp else 24.dp, vertical = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            if (showMobileWebsiteHint) {
+                                ProviderMobileWebsiteHintBanner(
+                                    preferArabic = preferArabic,
+                                    onOpenWebsite = onOpenInBrowser,
+                                )
+                            }
                         if (!dashboardState.actionMessage.isNullOrBlank()) {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
@@ -380,6 +439,7 @@ fun ProviderDashboardDialog(
                     }
                 }
             }
+        }
         }
     }
 

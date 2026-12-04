@@ -4,7 +4,10 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -60,6 +63,7 @@ import com.example.ui.TenantOnboardingUiState
 import com.example.ui.theme.LocalMudeefColors
 import java.net.URI
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProviderOnboardingDialog(
     activeCountry: CountrySetting,
@@ -74,6 +78,7 @@ fun ProviderOnboardingDialog(
     onSubmitOnboarding: (TenantOnboardingPayload) -> Unit,
     onRequireAuth: () -> Unit,
     onDismiss: () -> Unit,
+    showMobileWebsiteHint: Boolean = false,
 ) {
     BackHandler(enabled = true) { onDismiss() }
 
@@ -153,158 +158,206 @@ fun ProviderOnboardingDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(20.dp),
-        ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.background,
-                tonalElevation = 4.dp,
-                border = BorderStroke(1.dp, semanticColors.hairline),
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val isCompact = maxWidth < 600.dp
+
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .widthIn(max = 1040.dp)
                     .fillMaxSize()
-                    .testTag("establishment_tablet_page_dialog"),
+                    .padding(if (isCompact) 0.dp else 20.dp),
             ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    // Header toolbar
-                    Surface(color = MaterialTheme.colorScheme.surface) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                        ) {
-                            IconButton(
-                                onClick = onDismiss,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("establishment_tablet_back_button"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                    contentDescription = if (preferArabic) "رجوع" else "Back",
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (preferArabic) {
-                                        "الانضمام كمنشأة · ${selectedCountry.flagEmoji} ${selectedCountry.displayName(true)}"
-                                    } else {
-                                        "Provider Onboarding · ${selectedCountry.flagEmoji} ${selectedCountry.displayName(false)}"
-                                    },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.testTag("establishment_tablet_page_title"),
-                                )
-                                Text(
-                                    text = if (preferArabic) {
-                                        "ربط المنشأة ونظام نقاط البيع والوكيل الذكي"
-                                    } else {
-                                        "Connect your legal entity, POS catalog, and AI agent"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = onToggleLanguage,
-                                shape = RoundedCornerShape(50),
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("establishment_tablet_language_button"),
-                            ) {
-                                Icon(Icons.Outlined.Translate, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (preferArabic) "English" else "العربية")
-                            }
-                            OutlinedButton(
-                                onClick = onOpenInBrowser,
-                                shape = RoundedCornerShape(50),
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("establishment_tablet_open_browser_button"),
-                            ) {
-                                Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (preferArabic) "المتصفح" else "Browser")
-                            }
-                            IconButton(
-                                onClick = onDismiss,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("establishment_tablet_close_button"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = if (preferArabic) "إغلاق" else "Close",
-                                )
-                            }
-                        }
-                    }
-
-                    if (tenantState.isLoadingTenant) {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    } else {
-                        HorizontalDivider(color = semanticColors.hairline)
-                    }
-
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .imePadding()
-                            .padding(horizontal = 24.dp, vertical = 18.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        if (currentUser == null) {
-                            Surface(
-                                shape = MaterialTheme.shapes.medium,
-                                color = semanticColors.priorityMediumContainer.copy(alpha = 0.45f),
-                                border = BorderStroke(1.dp, semanticColors.priorityMedium.copy(alpha = 0.5f)),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("provider_auth_required_banner"),
-                            ) {
+                Surface(
+                    shape = RoundedCornerShape(if (isCompact) 0.dp else 24.dp),
+                    color = MaterialTheme.colorScheme.background,
+                    tonalElevation = 4.dp,
+                    border = if (isCompact) null else BorderStroke(1.dp, semanticColors.hairline),
+                    modifier = Modifier
+                        .widthIn(max = 1040.dp)
+                        .fillMaxSize()
+                        .testTag("establishment_tablet_page_dialog"),
+                ) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        // Header toolbar
+                        Surface(color = MaterialTheme.colorScheme.surface) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
                                 Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(14.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
+                                        .padding(horizontal = if (isCompact) 8.dp else 16.dp, vertical = 10.dp),
                                 ) {
-                                    Text(
-                                        text = if (preferArabic) {
-                                            "سجّل الدخول بحسابك أولاً لحفظ ملف المنشأة وربط نقاط البيع."
-                                        } else {
-                                            "Sign in first to save your establishment profile and POS setup."
-                                        },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Button(
-                                        onClick = {
-                                            onDismiss()
-                                            onRequireAuth()
-                                        },
-                                        shape = RoundedCornerShape(50),
+                                    IconButton(
+                                        onClick = onDismiss,
                                         modifier = Modifier
-                                            .defaultMinSize(minHeight = 48.dp)
-                                            .testTag("provider_signin_cta"),
+                                            .size(48.dp)
+                                            .testTag("establishment_tablet_back_button"),
                                     ) {
-                                        Text(if (preferArabic) "تسجيل الدخول" else "Sign In")
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                            contentDescription = if (preferArabic) "رجوع" else "Back",
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (preferArabic) {
+                                                "الانضمام كمنشأة · ${selectedCountry.flagEmoji} ${selectedCountry.displayName(true)}"
+                                            } else {
+                                                "Provider Onboarding · ${selectedCountry.flagEmoji} ${selectedCountry.displayName(false)}"
+                                            },
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.testTag("establishment_tablet_page_title"),
+                                        )
+                                        Text(
+                                            text = if (preferArabic) {
+                                                "ربط المنشأة ونظام نقاط البيع والوكيل الذكي"
+                                            } else {
+                                                "Connect your legal entity, POS catalog, and AI agent"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (!isCompact) {
+                                        OutlinedButton(
+                                            onClick = onToggleLanguage,
+                                            shape = RoundedCornerShape(50),
+                                            modifier = Modifier
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .testTag("establishment_tablet_language_button"),
+                                        ) {
+                                            Icon(Icons.Outlined.Translate, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(if (preferArabic) "English" else "العربية")
+                                        }
+                                        OutlinedButton(
+                                            onClick = onOpenInBrowser,
+                                            shape = RoundedCornerShape(50),
+                                            modifier = Modifier
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .testTag("establishment_tablet_open_browser_button"),
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(if (preferArabic) "المتصفح" else "Browser")
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = onDismiss,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("establishment_tablet_close_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Close,
+                                            contentDescription = if (preferArabic) "إغلاق" else "Close",
+                                        )
+                                    }
+                                }
+
+                                if (isCompact) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 14.dp, end = 14.dp, bottom = 10.dp),
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = onToggleLanguage,
+                                            shape = RoundedCornerShape(50),
+                                            modifier = Modifier
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .testTag("establishment_tablet_language_button"),
+                                        ) {
+                                            Icon(Icons.Outlined.Translate, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(if (preferArabic) "English" else "العربية")
+                                        }
+                                        OutlinedButton(
+                                            onClick = onOpenInBrowser,
+                                            shape = RoundedCornerShape(50),
+                                            modifier = Modifier
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .testTag("establishment_tablet_open_browser_button"),
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(if (preferArabic) "المتصفح" else "Browser")
+                                        }
                                     }
                                 }
                             }
                         }
+
+                        if (tenantState.isLoadingTenant) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        } else {
+                            HorizontalDivider(color = semanticColors.hairline)
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .imePadding()
+                                .padding(horizontal = if (isCompact) 14.dp else 24.dp, vertical = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            if (showMobileWebsiteHint) {
+                                ProviderMobileWebsiteHintBanner(
+                                    preferArabic = preferArabic,
+                                    onOpenWebsite = onOpenInBrowser,
+                                )
+                            }
+
+                            if (currentUser == null) {
+                                Surface(
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = semanticColors.priorityMediumContainer.copy(alpha = 0.45f),
+                                    border = BorderStroke(1.dp, semanticColors.priorityMedium.copy(alpha = 0.5f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("provider_auth_required_banner"),
+                                ) {
+                                    FlowRow(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(14.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Text(
+                                            text = if (preferArabic) {
+                                                "سجّل الدخول بحسابك أولاً لحفظ ملف المنشأة وربط نقاط البيع."
+                                            } else {
+                                                "Sign in first to save your establishment profile and POS setup."
+                                            },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        Button(
+                                            onClick = {
+                                                onDismiss()
+                                                onRequireAuth()
+                                            },
+                                            shape = RoundedCornerShape(50),
+                                            modifier = Modifier
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .testTag("provider_signin_cta"),
+                                        ) {
+                                            Text(if (preferArabic) "تسجيل الدخول" else "Sign In")
+                                        }
+                                    }
+                                }
+                            }
 
                         val activeError = localError ?: tenantState.saveError
                         if (!activeError.isNullOrBlank()) {
@@ -438,10 +491,10 @@ fun ProviderOnboardingDialog(
                             onCapNotifyCustomerChange = { capNotifyCustomer = it; localError = null },
                         )
 
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             OutlinedButton(
                                 onClick = onDismiss,
@@ -545,6 +598,7 @@ fun ProviderOnboardingDialog(
                     }
                 }
             }
+        }
         }
     }
 }

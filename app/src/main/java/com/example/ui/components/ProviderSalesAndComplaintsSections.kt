@@ -3,6 +3,7 @@ package com.example.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -243,165 +244,219 @@ internal fun ProviderComplaintsSection(
         if (statusFilter == null) complaints else complaints.filter { it.status == statusFilter }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("provider_complaints_section"),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val isCompact = maxWidth < 560.dp
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("provider_complaints_section"),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                FilterChip(
-                    selected = statusFilter == null,
-                    onClick = { statusFilter = null },
-                    label = { Text(if (preferArabic) "الكل (${complaints.size})" else "All (${complaints.size})") },
-                )
-                ComplaintTicketStatus.entries.forEach { st ->
-                    FilterChip(
-                        selected = statusFilter == st,
-                        onClick = { statusFilter = if (statusFilter == st) null else st },
-                        label = { Text(st.label(preferArabic)) },
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.width(8.dp))
-
-            Button(
-                onClick = {
-                    val seq = 2001 + complaints.size
-                    editingTicket = TenantComplaintReturn(
-                        id = UUID.randomUUID().toString(),
-                        ticketNumber = "RET-$seq",
-                        type = ComplaintTicketType.RETURN,
-                        currencyCode = activeCountry.currencyCode,
-                    )
-                },
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .defaultMinSize(minHeight = 48.dp)
-                    .testTag("complaints_new_ticket_button"),
-            ) {
-                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(if (preferArabic) "تسجيل شكوى / استرجاع" else "New Ticket / Return")
-            }
-        }
-
-        if (filtered.isEmpty()) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, semanticColors.hairline),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(28.dp),
+            val chipsRow: @Composable (Modifier) -> Unit = { rowMod ->
+                Row(
+                    modifier = rowMod.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(
-                        Icons.Outlined.SupportAgent,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(32.dp),
+                    FilterChip(
+                        selected = statusFilter == null,
+                        onClick = { statusFilter = null },
+                        label = { Text(if (preferArabic) "الكل (${complaints.size})" else "All (${complaints.size})") },
                     )
-                    Text(
-                        text = if (preferArabic) {
-                            "لا توجد شكاوى أو طلبات استرجاع مسجلة حالياً."
-                        } else {
-                            "No complaints or return requests logged yet."
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    ComplaintTicketStatus.entries.forEach { st ->
+                        FilterChip(
+                            selected = statusFilter == st,
+                            onClick = { statusFilter = if (statusFilter == st) null else st },
+                            label = { Text(st.label(preferArabic)) },
+                        )
+                    }
                 }
             }
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                filtered.forEach { ticket ->
-                    val statusColor = when (ticket.status) {
-                        ComplaintTicketStatus.RESOLVED, ComplaintTicketStatus.REFUNDED -> semanticColors.syncActive
-                        ComplaintTicketStatus.IN_PROGRESS -> semanticColors.priorityMedium
-                        ComplaintTicketStatus.OPEN -> semanticColors.priorityHigh
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, semanticColors.hairline),
-                        modifier = Modifier.fillMaxWidth(),
+
+            val newTicketBtn: @Composable (Modifier) -> Unit = { btnMod ->
+                Button(
+                    onClick = {
+                        val seq = 2001 + complaints.size
+                        editingTicket = TenantComplaintReturn(
+                            id = UUID.randomUUID().toString(),
+                            ticketNumber = "RET-$seq",
+                            type = ComplaintTicketType.RETURN,
+                            currencyCode = activeCountry.currencyCode,
+                        )
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = btnMod
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("complaints_new_ticket_button"),
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (preferArabic) "تسجيل شكوى / استرجاع" else "New Ticket / Return")
+                }
+            }
+
+            if (isCompact) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    chipsRow(Modifier.fillMaxWidth())
+                    newTicketBtn(Modifier.fillMaxWidth())
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    chipsRow(Modifier.weight(1f))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    newTicketBtn(Modifier)
+                }
+            }
+
+            if (filtered.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, semanticColors.hairline),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(28.dp),
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        Icon(
+                            Icons.Outlined.SupportAgent,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(32.dp),
+                        )
+                        Text(
+                            text = if (preferArabic) {
+                                "لا توجد شكاوى أو طلبات استرجاع مسجلة حالياً."
+                            } else {
+                                "No complaints or return requests logged yet."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    filtered.forEach { ticket ->
+                        val statusColor = when (ticket.status) {
+                            ComplaintTicketStatus.RESOLVED, ComplaintTicketStatus.REFUNDED -> semanticColors.syncActive
+                            ComplaintTicketStatus.IN_PROGRESS -> semanticColors.priorityMedium
+                            ComplaintTicketStatus.OPEN -> semanticColors.priorityHigh
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, semanticColors.hairline),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Text(
-                                        text = ticket.ticketNumber,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                    Surface(
-                                        shape = RoundedCornerShape(50),
-                                        color = statusColor.copy(alpha = 0.14f),
+                            val ticketInfoBlock: @Composable (Modifier) -> Unit = { colMod ->
+                                Column(modifier = colMod, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
                                         Text(
-                                            text = "${ticket.type.label(preferArabic)} · ${ticket.status.label(preferArabic)}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = statusColor,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                            text = ticket.ticketNumber,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Bold,
                                         )
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = statusColor.copy(alpha = 0.14f),
+                                        ) {
+                                            Text(
+                                                text = "${ticket.type.label(preferArabic)} · ${ticket.status.label(preferArabic)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = statusColor,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "${ticket.customerName.ifBlank { "-" }} · ${ticket.reason}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    Text(
+                                        text = ThermalReceiptUtils.formatTimestamp(ticket.createdAtMs) +
+                                            (ticket.resolutionNotes.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+
+                            val manageButton: @Composable () -> Unit = {
+                                OutlinedButton(
+                                    onClick = { editingTicket = ticket },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                ) {
+                                    Text(if (preferArabic) "إدارة / تسوية" else "Manage / Resolve")
+                                }
+                            }
+
+                            if (isCompact) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    ticketInfoBlock(Modifier.fillMaxWidth())
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        if (ticket.refundAmount > 0.0) {
+                                            Text(
+                                                text = formatCurrencyAmount(
+                                                    ticket.refundAmount,
+                                                    activeCountry.currencyDecimals,
+                                                    ticket.currencyCode,
+                                                ),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontWeight = FontWeight.Bold,
+                                                color = semanticColors.priorityHigh,
+                                            )
+                                        } else {
+                                            Spacer(modifier = Modifier.width(1.dp))
+                                        }
+                                        manageButton()
                                     }
                                 }
-                                Text(
-                                    text = "${ticket.customerName.ifBlank { "-" }} · ${ticket.reason}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                                Text(
-                                    text = ThermalReceiptUtils.formatTimestamp(ticket.createdAtMs) +
-                                        (ticket.resolutionNotes.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-
-                            if (ticket.refundAmount > 0.0) {
-                                Text(
-                                    text = formatCurrencyAmount(
-                                        ticket.refundAmount,
-                                        activeCountry.currencyDecimals,
-                                        ticket.currencyCode,
-                                    ),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                    color = semanticColors.priorityHigh,
-                                )
-                            }
-
-                            OutlinedButton(
-                                onClick = { editingTicket = ticket },
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                            ) {
-                                Text(if (preferArabic) "إدارة / تسوية" else "Manage / Resolve")
+                            } else {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    ticketInfoBlock(Modifier.weight(1f))
+                                    if (ticket.refundAmount > 0.0) {
+                                        Text(
+                                            text = formatCurrencyAmount(
+                                                ticket.refundAmount,
+                                                activeCountry.currencyDecimals,
+                                                ticket.currencyCode,
+                                            ),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Bold,
+                                            color = semanticColors.priorityHigh,
+                                        )
+                                    }
+                                    manageButton()
+                                }
                             }
                         }
                     }

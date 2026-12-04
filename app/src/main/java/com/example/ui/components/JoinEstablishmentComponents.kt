@@ -8,6 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -19,14 +21,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.LaptopMac
-import androidx.compose.material.icons.outlined.Storefront
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -86,9 +85,9 @@ fun JoinEstablishmentTextLink(
 }
 
 /**
- * Branches behavior based on form factor:
- * - Mobile phones: advises switching to browser & desktop computer due to extensive form fields.
- * - Tablets: opens ProviderDashboardDialog when the establishment is active, or ProviderOnboardingDialog otherwise.
+ * Opens ProviderDashboardDialog (for active establishments) or ProviderOnboardingDialog
+ * across both mobile phones and tablets. On mobile phones (!isTablet), displays a top
+ * non-blocking hint suggesting the website for an enhanced follow-up experience.
  */
 @Composable
 fun JoinEstablishmentFlow(
@@ -125,181 +124,140 @@ fun JoinEstablishmentFlow(
     val partnerUrl = remember(activeCountry) { activeCountry.resolvePartnerUrl() }
     var forceEditSetup by remember(isOpen) { mutableStateOf(false) }
 
+    LaunchedEffect(isOpen, currentUser?.userId) {
+        onLoadExistingTenant()
+    }
+
     LaunchedEffect(tenantState.saveSuccess) {
         if (!tenantState.saveSuccess.isNullOrBlank()) {
             forceEditSetup = false
         }
     }
 
-    if (isTablet) {
-        LaunchedEffect(isOpen, currentUser?.userId) {
-            onLoadExistingTenant()
-        }
-        val activeTenant = tenantState.existingTenant?.takeIf {
-            it.status.equals("active", ignoreCase = true)
-        }
-        if (activeTenant != null && !forceEditSetup) {
-            ProviderDashboardDialog(
-                tenant = activeTenant,
-                activeCountry = activeCountry,
-                preferArabic = preferArabic,
-                currentUser = currentUser,
-                catalog = catalog,
-                tenantState = tenantState,
-                dashboardState = dashboardState,
-                onToggleLanguage = onToggleLanguage,
-                onOpenInBrowser = { openInExternalBrowser(context, partnerUrl) },
-                onRefreshDashboard = onRefreshDashboard,
-                onTestPosConnection = onTestPosConnection,
-                onSyncCatalog = onSyncCatalog,
-                onAddProductOrOffer = onAddProductOrOffer,
-                onToggleProductAvailability = onToggleProductAvailability,
-                onUpdateOrderStatus = onUpdateOrderStatus,
-                onIssueInvoiceFromOrder = onIssueInvoiceFromOrder,
-                onCreateFinancialDocument = onCreateFinancialDocument,
-                onClearLastCreatedDoc = onClearLastCreatedDoc,
-                onSaveComplaintReturn = onSaveComplaintReturn,
-                onClearDashboardMessage = onClearDashboardMessage,
-                onSwitchToSetup = { forceEditSetup = true },
-                onDismiss = onDismiss,
-            )
-        } else {
-            ProviderOnboardingDialog(
-                activeCountry = activeCountry,
-                availableCountries = availableCountries,
-                preferArabic = preferArabic,
-                currentUser = currentUser,
-                tenantState = tenantState,
-                onToggleLanguage = onToggleLanguage,
-                onOpenInBrowser = { openInExternalBrowser(context, partnerUrl) },
-                onTestPosConnection = onTestPosConnection,
-                onClearPosTestResult = onClearPosTestResult,
-                onSubmitOnboarding = onSubmitOnboarding,
-                onRequireAuth = onRequireAuth,
-                onDismiss = {
-                    if (forceEditSetup && activeTenant != null) {
-                        forceEditSetup = false
-                    } else {
-                        onDismiss()
-                    }
-                },
-            )
-        }
-    } else {
-        MobileEstablishmentNoticeDialog(
-            partnerUrl = partnerUrl,
+    val activeTenant = tenantState.existingTenant?.takeIf {
+        it.status.equals("active", ignoreCase = true)
+    }
+    val showMobileWebsiteHint = !isTablet
+
+    if (activeTenant != null && !forceEditSetup) {
+        ProviderDashboardDialog(
+            tenant = activeTenant,
+            activeCountry = activeCountry,
             preferArabic = preferArabic,
+            currentUser = currentUser,
+            catalog = catalog,
+            tenantState = tenantState,
+            dashboardState = dashboardState,
+            showMobileWebsiteHint = showMobileWebsiteHint,
+            onToggleLanguage = onToggleLanguage,
+            onOpenInBrowser = { openInExternalBrowser(context, partnerUrl) },
+            onRefreshDashboard = onRefreshDashboard,
+            onTestPosConnection = onTestPosConnection,
+            onSyncCatalog = onSyncCatalog,
+            onAddProductOrOffer = onAddProductOrOffer,
+            onToggleProductAvailability = onToggleProductAvailability,
+            onUpdateOrderStatus = onUpdateOrderStatus,
+            onIssueInvoiceFromOrder = onIssueInvoiceFromOrder,
+            onCreateFinancialDocument = onCreateFinancialDocument,
+            onClearLastCreatedDoc = onClearLastCreatedDoc,
+            onSaveComplaintReturn = onSaveComplaintReturn,
+            onClearDashboardMessage = onClearDashboardMessage,
+            onSwitchToSetup = { forceEditSetup = true },
             onDismiss = onDismiss,
+        )
+    } else {
+        ProviderOnboardingDialog(
+            activeCountry = activeCountry,
+            availableCountries = availableCountries,
+            preferArabic = preferArabic,
+            currentUser = currentUser,
+            tenantState = tenantState,
+            showMobileWebsiteHint = showMobileWebsiteHint,
+            onToggleLanguage = onToggleLanguage,
+            onOpenInBrowser = { openInExternalBrowser(context, partnerUrl) },
+            onTestPosConnection = onTestPosConnection,
+            onClearPosTestResult = onClearPosTestResult,
+            onSubmitOnboarding = onSubmitOnboarding,
+            onRequireAuth = onRequireAuth,
+            onDismiss = {
+                if (forceEditSetup && activeTenant != null) {
+                    forceEditSetup = false
+                } else {
+                    onDismiss()
+                }
+            },
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MobileEstablishmentNoticeDialog(
-    partnerUrl: String,
+fun ProviderMobileWebsiteHintBanner(
     preferArabic: Boolean,
-    onDismiss: () -> Unit,
+    onOpenWebsite: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
     val semanticColors = LocalMudeefColors.current
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface,
-        titleContentColor = MaterialTheme.colorScheme.onSurface,
-        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.testTag("establishment_mobile_notice_dialog"),
-        icon = {
-            Icon(
-                imageVector = Icons.Outlined.Storefront,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(28.dp),
-            )
-        },
-        title = {
-            Text(
-                text = if (preferArabic) "التسجيل كمنشأة" else "Join as an Establishment",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.testTag("establishment_mobile_notice_title"),
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = if (preferArabic) {
-                        "نظراً لكثرة المدخلات والبيانات المطلوبة، يرجى التحوّل إلى المتصفح وتسجيل الدخول لإتمام التسجيل كمنشأة."
-                    } else {
-                        "Because establishment registration includes many required fields, please switch to your browser and sign in to register as an establishment."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.testTag("establishment_mobile_notice_body"),
-                )
-
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = semanticColors.syncContainer.copy(alpha = 0.65f),
-                    border = BorderStroke(1.dp, semanticColors.syncActive.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.padding(12.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.LaptopMac,
-                            contentDescription = null,
-                            tint = semanticColors.syncActive,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Text(
-                            text = if (preferArabic) {
-                                "يُوصى بالدخول عبر جهاز الكمبيوتر لتجربة أفضل وأسرع أثناء تعبئة البيانات."
-                            } else {
-                                "Using a desktop or laptop computer is recommended for a better registration experience."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.testTag("establishment_mobile_desktop_tip"),
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    openInExternalBrowser(context, partnerUrl)
-                    onDismiss()
-                },
-                shape = RoundedCornerShape(50),
-                modifier = Modifier
-                    .defaultMinSize(minHeight = 48.dp)
-                    .testTag("establishment_mobile_open_browser_button"),
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = semanticColors.syncContainer.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, semanticColors.syncActive.copy(alpha = 0.4f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("provider_mobile_website_hint_banner"),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                    imageVector = Icons.Outlined.LaptopMac,
                     contentDescription = null,
-                    modifier = Modifier.size(16.dp),
+                    tint = semanticColors.syncActive,
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .size(20.dp),
                 )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(if (preferArabic) "الانتقال إلى المتصفح" else "Switch to Browser")
+                Text(
+                    text = if (preferArabic) {
+                        "تصفح هذه الصفحة عبر الموقع يمنحك تجربة محسّنة وأوسع للمتابعة — ويمكنك المواصلة هنا على الموبايل إذا رغبت."
+                    } else {
+                        "Using the website provides an enhanced, wider experience for follow-up — or you can continue right here on mobile."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("provider_mobile_website_hint_text"),
+                )
             }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier
-                    .defaultMinSize(minHeight = 48.dp)
-                    .testTag("establishment_mobile_close_button"),
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(if (preferArabic) "إغلاق" else "Close")
+                OutlinedButton(
+                    onClick = onOpenWebsite,
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("provider_mobile_website_open_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (preferArabic) "فتح في الموقع" else "Open Website")
+                }
             }
-        },
-    )
+        }
+    }
 }
 
 private fun openInExternalBrowser(context: Context, url: String) {

@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -119,419 +120,536 @@ internal fun ProviderFinancialsSection(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("provider_financials_section"),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        // Header + Handheld 58mm Print + Receipt Logo controls
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val isCompact = maxWidth < 560.dp
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("provider_financials_section"),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = if (preferArabic) {
-                        "الماليات والفواتير والدفتر المحاسبي (الدائن والمدين)"
-                    } else {
-                        "Financials, Invoicing & Accounting Ledger (Debit / Credit)"
-                    },
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    text = if (preferArabic) {
-                        "مرجع محاسبي للتسوية مع إشعارات الدائن والمدين وطباعة الهاندهيلد 58mm."
-                    } else {
-                        "Reconciliation ledger tracking revenues, refunds, Credit/Debit Notes & 58mm thermal printing."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, semanticColors.hairline),
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .clickable {
-                            val next = !handheldEnabled
-                            TenantDashboardPreferences.setHandheldEnabled(context, ownerId, next)
-                            onHandheldChanged(next)
-                        }
-                        .testTag("financials_handheld_toggle"),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    ) {
-                        Checkbox(
-                            checked = handheldEnabled,
-                            onCheckedChange = { next ->
-                                TenantDashboardPreferences.setHandheldEnabled(context, ownerId, next)
-                                onHandheldChanged(next)
-                            },
-                        )
-                        Icon(
-                            Icons.Outlined.Print,
-                            contentDescription = null,
-                            tint = semanticColors.syncActive,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (preferArabic) "هاندهيلد 58mm" else "Handheld 58mm",
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                    }
-                }
-
-                OutlinedButton(
-                    onClick = { showLogoConfig = !showLogoConfig },
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .testTag("financials_logo_button"),
-                ) {
-                    Icon(Icons.Outlined.Image, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (preferArabic) "شعار الريسيت" else "Receipt Logo")
-                }
-            }
-        }
-
-        if (showLogoConfig) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = semanticColors.syncContainer.copy(alpha = 0.5f),
-                border = BorderStroke(1.dp, semanticColors.syncActive.copy(alpha = 0.35f)),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedTextField(
-                        value = businessLogoUrl,
-                        onValueChange = { url ->
-                            TenantDashboardPreferences.setBusinessLogoUrl(context, ownerId, url)
-                            onLogoUrlChanged(url)
+            // Header + Handheld 58mm Print + Receipt Logo controls
+            val headerTitleBlock: @Composable (Modifier) -> Unit = { colMod ->
+                Column(modifier = colMod) {
+                    Text(
+                        text = if (preferArabic) {
+                            "الماليات والفواتير والدفتر المحاسبي (الدائن والمدين)"
+                        } else {
+                            "Financials, Invoicing & Accounting Ledger (Debit / Credit)"
                         },
-                        label = { Text(if (preferArabic) "رابط شعار المنشأة (Logo URL)" else "Business Logo URL") },
-                        placeholder = { Text("https://example.com/logo.png") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            Icons.Outlined.CheckCircle,
-                            contentDescription = null,
-                            tint = semanticColors.syncActive,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = if (preferArabic) "يظهر أعلى شريط الطباعة الحراري 58mm" else "Displayed at the top of 58mm thermal receipts",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = semanticColors.syncActive,
-                        )
-                    }
-                }
-            }
-        }
-
-        if (dashboardState.financialsIsDemo) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = semanticColors.priorityMediumContainer.copy(alpha = 0.45f),
-                border = BorderStroke(1.dp, semanticColors.priorityMedium.copy(alpha = 0.45f)),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = if (preferArabic) {
-                        "عرض تجريبي لحركات الدفتر المحاسبي — يتم حفظ المستندات الجديدة محلياً وتلقائياً في جدول tenant_financial_documents عند توفره."
-                    } else {
-                        "Sample ledger view — newly issued documents sync to tenant_financial_documents when enabled on your workspace."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(12.dp),
-                )
-            }
-        }
-
-        // 4 KPI Summary Cards
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            FinancialKpiCard(
-                title = if (preferArabic) "إجمالي الإيرادات (دائن)" else "Total Revenue (Credit)",
-                value = "+${formatCurrencyAmount(summary.totalCredit, decimals, currencyCode)}",
-                icon = Icons.AutoMirrored.Outlined.TrendingUp,
-                accentColor = semanticColors.syncActive,
-                modifier = Modifier.weight(1f),
-            )
-            FinancialKpiCard(
-                title = if (preferArabic) "الاسترجاعات والتسويات (مدين)" else "Refunds & Debits",
-                value = "-${formatCurrencyAmount(summary.totalDebit, decimals, currencyCode)}",
-                icon = Icons.AutoMirrored.Outlined.TrendingDown,
-                accentColor = semanticColors.priorityHigh,
-                modifier = Modifier.weight(1f),
-            )
-            FinancialKpiCard(
-                title = if (preferArabic) "صافي الرصيد للتسوية" else "Net Reconciliation",
-                value = formatCurrencyAmount(summary.netBalance, decimals, currencyCode),
-                icon = Icons.Outlined.Balance,
-                accentColor = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f),
-            )
-            FinancialKpiCard(
-                title = if (preferArabic) "الفواتير والإشعارات" else "Invoices & Notes",
-                value = if (preferArabic) {
-                    "${summary.invoiceCount} فاتورة · ${summary.creditNoteCount} دائن · ${summary.debitNoteCount} مدين"
-                } else {
-                    "${summary.invoiceCount} Inv · ${summary.creditNoteCount} CN · ${summary.debitNoteCount} DN"
-                },
-                icon = Icons.Outlined.Receipt,
-                accentColor = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.weight(1f),
-            )
-        }
-
-        // Action Buttons Row
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Button(
-                onClick = { createModalType = FinancialDocType.INVOICE },
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .defaultMinSize(minHeight = 48.dp)
-                    .testTag("financials_new_invoice_btn"),
-            ) {
-                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(if (preferArabic) "فاتورة مبيعات" else "New Invoice")
-            }
-
-            OutlinedButton(
-                onClick = { createModalType = FinancialDocType.CREDIT_NOTE },
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .defaultMinSize(minHeight = 48.dp)
-                    .testTag("financials_new_credit_note_btn"),
-            ) {
-                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(if (preferArabic) "إشعار دائن (استرجاع)" else "Credit Note (Refund)")
-            }
-
-            OutlinedButton(
-                onClick = { createModalType = FinancialDocType.DEBIT_NOTE },
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .defaultMinSize(minHeight = 48.dp)
-                    .testTag("financials_new_debit_note_btn"),
-            ) {
-                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(if (preferArabic) "إشعار مدين" else "Debit Note")
-            }
-
-            OutlinedButton(
-                onClick = {
-                    ThermalReceiptUtils.exportLedgerCsvAndShare(
-                        context = context,
-                        tenant = tenant,
-                        ledger = filteredLedger,
-                        currencyCode = currencyCode,
-                        decimals = decimals,
-                        preferArabic = preferArabic,
-                    )
-                },
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .defaultMinSize(minHeight = 48.dp)
-                    .testTag("financials_export_btn"),
-            ) {
-                Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(if (preferArabic) "تصدير Excel (CSV)" else "Export Excel (CSV)")
-            }
-        }
-
-        // Search & Filter Row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OutlinedTextField(
-                value = searchTerm,
-                onValueChange = { searchTerm = it },
-                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
-                placeholder = {
-                    Text(if (preferArabic) "بحث برقم الفاتورة أو العميل..." else "Search doc # or customer...")
-                },
-                singleLine = true,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("financials_search_input"),
-            )
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                FilterChip(
-                    selected = docFilter == null,
-                    onClick = { docFilter = null },
-                    label = { Text(if (preferArabic) "الكل" else "All") },
-                )
-                FinancialDocType.entries.forEach { t ->
-                    FilterChip(
-                        selected = docFilter == t,
-                        onClick = { docFilter = if (docFilter == t) null else t },
-                        label = { Text(t.label(preferArabic)) },
-                    )
-                }
-            }
-        }
-
-        // Ledger Entries List
-        if (filteredLedger.isEmpty()) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, semanticColors.hairline),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(28.dp),
-                ) {
-                    Icon(
-                        Icons.Outlined.Description,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(32.dp),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = if (preferArabic) "لا توجد حركات مالية مطابقة." else "No matching financial documents.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = if (preferArabic) {
+                            "مرجع محاسبي للتسوية مع إشعارات الدائن والمدين وطباعة الهاندهيلد 58mm."
+                        } else {
+                            "Reconciliation ledger tracking revenues, refunds, Credit/Debit Notes & 58mm thermal printing."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                filteredLedger.forEach { entry ->
-                    val doc = entry.doc
-                    val badgeColor = when (doc.docType) {
-                        FinancialDocType.CREDIT_NOTE -> semanticColors.priorityHigh
-                        FinancialDocType.DEBIT_NOTE -> semanticColors.priorityMedium
-                        else -> semanticColors.syncActive
-                    }
+            val headerControlsRow: @Composable () -> Unit = {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(1.dp, semanticColors.hairline),
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("ledger_row_${doc.docNumber}"),
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clickable {
+                                val next = !handheldEnabled
+                                TenantDashboardPreferences.setHandheldEnabled(context, ownerId, next)
+                                onHandheldChanged(next)
+                            }
+                            .testTag("financials_handheld_toggle"),
                     ) {
                         Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Checkbox(
+                                checked = handheldEnabled,
+                                onCheckedChange = { next ->
+                                    TenantDashboardPreferences.setHandheldEnabled(context, ownerId, next)
+                                    onHandheldChanged(next)
+                                },
+                            )
+                            Icon(
+                                Icons.Outlined.Print,
+                                contentDescription = null,
+                                tint = semanticColors.syncActive,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (preferArabic) "هاندهيلد 58mm" else "Handheld 58mm",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = { showLogoConfig = !showLogoConfig },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("financials_logo_button"),
+                    ) {
+                        Icon(Icons.Outlined.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (preferArabic) "شعار الريسيت" else "Receipt Logo")
+                    }
+                }
+            }
+
+            if (isCompact) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    headerTitleBlock(Modifier.fillMaxWidth())
+                    headerControlsRow()
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    headerTitleBlock(Modifier.weight(1f))
+                    Spacer(modifier = Modifier.width(12.dp))
+                    headerControlsRow()
+                }
+            }
+
+            if (showLogoConfig) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = semanticColors.syncContainer.copy(alpha = 0.5f),
+                    border = BorderStroke(1.dp, semanticColors.syncActive.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = businessLogoUrl,
+                            onValueChange = { url ->
+                                TenantDashboardPreferences.setBusinessLogoUrl(context, ownerId, url)
+                                onLogoUrlChanged(url)
+                            },
+                            label = { Text(if (preferArabic) "رابط شعار المنشأة (Logo URL)" else "Business Logo URL") },
+                            placeholder = { Text("https://example.com/logo.png") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.CheckCircle,
+                                contentDescription = null,
+                                tint = semanticColors.syncActive,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = if (preferArabic) "يظهر أعلى شريط الطباعة الحراري 58mm" else "Displayed at the top of 58mm thermal receipts",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = semanticColors.syncActive,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (dashboardState.financialsIsDemo) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = semanticColors.priorityMediumContainer.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, semanticColors.priorityMedium.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = if (preferArabic) {
+                            "عرض تجريبي لحركات الدفتر المحاسبي — يتم حفظ المستندات الجديدة محلياً وتلقائياً في جدول tenant_financial_documents عند توفره."
+                        } else {
+                            "Sample ledger view — newly issued documents sync to tenant_financial_documents when enabled on your workspace."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+
+            // 4 KPI Summary Cards
+            val countsValue = if (preferArabic) {
+                "${summary.invoiceCount} فاتورة · ${summary.creditNoteCount} دائن · ${summary.debitNoteCount} مدين"
+            } else {
+                "${summary.invoiceCount} Inv · ${summary.creditNoteCount} CN · ${summary.debitNoteCount} DN"
+            }
+            if (isCompact) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FinancialKpiCard(
+                            title = if (preferArabic) "إجمالي الإيرادات (دائن)" else "Total Revenue (Credit)",
+                            value = "+${formatCurrencyAmount(summary.totalCredit, decimals, currencyCode)}",
+                            icon = Icons.AutoMirrored.Outlined.TrendingUp,
+                            accentColor = semanticColors.syncActive,
+                            modifier = Modifier.weight(1f),
+                        )
+                        FinancialKpiCard(
+                            title = if (preferArabic) "الاسترجاعات والتسويات (مدين)" else "Refunds & Debits",
+                            value = "-${formatCurrencyAmount(summary.totalDebit, decimals, currencyCode)}",
+                            icon = Icons.AutoMirrored.Outlined.TrendingDown,
+                            accentColor = semanticColors.priorityHigh,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FinancialKpiCard(
+                            title = if (preferArabic) "صافي الرصيد للتسوية" else "Net Reconciliation",
+                            value = formatCurrencyAmount(summary.netBalance, decimals, currencyCode),
+                            icon = Icons.Outlined.Balance,
+                            accentColor = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        FinancialKpiCard(
+                            title = if (preferArabic) "الفواتير والإشعارات" else "Invoices & Notes",
+                            value = countsValue,
+                            icon = Icons.Outlined.Receipt,
+                            accentColor = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    FinancialKpiCard(
+                        title = if (preferArabic) "إجمالي الإيرادات (دائن)" else "Total Revenue (Credit)",
+                        value = "+${formatCurrencyAmount(summary.totalCredit, decimals, currencyCode)}",
+                        icon = Icons.AutoMirrored.Outlined.TrendingUp,
+                        accentColor = semanticColors.syncActive,
+                        modifier = Modifier.weight(1f),
+                    )
+                    FinancialKpiCard(
+                        title = if (preferArabic) "الاسترجاعات والتسويات (مدين)" else "Refunds & Debits",
+                        value = "-${formatCurrencyAmount(summary.totalDebit, decimals, currencyCode)}",
+                        icon = Icons.AutoMirrored.Outlined.TrendingDown,
+                        accentColor = semanticColors.priorityHigh,
+                        modifier = Modifier.weight(1f),
+                    )
+                    FinancialKpiCard(
+                        title = if (preferArabic) "صافي الرصيد للتسوية" else "Net Reconciliation",
+                        value = formatCurrencyAmount(summary.netBalance, decimals, currencyCode),
+                        icon = Icons.Outlined.Balance,
+                        accentColor = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    FinancialKpiCard(
+                        title = if (preferArabic) "الفواتير والإشعارات" else "Invoices & Notes",
+                        value = countsValue,
+                        icon = Icons.Outlined.Receipt,
+                        accentColor = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            // Action Buttons Row
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Button(
+                    onClick = { createModalType = FinancialDocType.INVOICE },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("financials_new_invoice_btn"),
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (preferArabic) "فاتورة مبيعات" else "New Invoice")
+                }
+
+                OutlinedButton(
+                    onClick = { createModalType = FinancialDocType.CREDIT_NOTE },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("financials_new_credit_note_btn"),
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (preferArabic) "إشعار دائن (استرجاع)" else "Credit Note (Refund)")
+                }
+
+                OutlinedButton(
+                    onClick = { createModalType = FinancialDocType.DEBIT_NOTE },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("financials_new_debit_note_btn"),
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (preferArabic) "إشعار مدين" else "Debit Note")
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        ThermalReceiptUtils.exportLedgerCsvAndShare(
+                            context = context,
+                            tenant = tenant,
+                            ledger = filteredLedger,
+                            currencyCode = currencyCode,
+                            decimals = decimals,
+                            preferArabic = preferArabic,
+                        )
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("financials_export_btn"),
+                ) {
+                    Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (preferArabic) "تصدير Excel (CSV)" else "Export Excel (CSV)")
+                }
+            }
+
+            // Search & Filter Row
+            val filterChipsRow: @Composable () -> Unit = {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    FilterChip(
+                        selected = docFilter == null,
+                        onClick = { docFilter = null },
+                        label = { Text(if (preferArabic) "الكل" else "All") },
+                    )
+                    FinancialDocType.entries.forEach { t ->
+                        FilterChip(
+                            selected = docFilter == t,
+                            onClick = { docFilter = if (docFilter == t) null else t },
+                            label = { Text(t.label(preferArabic)) },
+                        )
+                    }
+                }
+            }
+
+            if (isCompact) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = searchTerm,
+                        onValueChange = { searchTerm = it },
+                        leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                        placeholder = {
+                            Text(if (preferArabic) "بحث برقم الفاتورة أو العميل..." else "Search doc # or customer...")
+                        },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("financials_search_input"),
+                    )
+                    filterChipsRow()
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = searchTerm,
+                        onValueChange = { searchTerm = it },
+                        leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                        placeholder = {
+                            Text(if (preferArabic) "بحث برقم الفاتورة أو العميل..." else "Search doc # or customer...")
+                        },
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("financials_search_input"),
+                    )
+                    filterChipsRow()
+                }
+            }
+
+            // Ledger Entries List
+            if (filteredLedger.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, semanticColors.hairline),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(28.dp),
+                    ) {
+                        Icon(
+                            Icons.Outlined.Description,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(32.dp),
+                        )
+                        Text(
+                            text = if (preferArabic) "لا توجد حركات مالية مطابقة." else "No matching financial documents.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    filteredLedger.forEach { entry ->
+                        val doc = entry.doc
+                        val badgeColor = when (doc.docType) {
+                            FinancialDocType.CREDIT_NOTE -> semanticColors.priorityHigh
+                            FinancialDocType.DEBIT_NOTE -> semanticColors.priorityMedium
+                            else -> semanticColors.syncActive
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, semanticColors.hairline),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                .testTag("ledger_row_${doc.docNumber}"),
                         ) {
-                            Column(modifier = Modifier.weight(1.3f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Text(
-                                        text = doc.docNumber,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                    Surface(
-                                        shape = RoundedCornerShape(50),
-                                        color = badgeColor.copy(alpha = 0.14f),
-                                        border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.35f)),
+                            val docInfoBlock: @Composable (Modifier) -> Unit = { colMod ->
+                                Column(modifier = colMod) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
                                         Text(
-                                            text = doc.docType.label(preferArabic),
+                                            text = doc.docNumber,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = badgeColor.copy(alpha = 0.14f),
+                                            border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.35f)),
+                                        ) {
+                                            Text(
+                                                text = doc.docType.label(preferArabic),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = badgeColor,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = doc.customerName.ifBlank { "-" } +
+                                            (doc.relatedDocNumber.takeIf { it.isNotBlank() }?.let { " · Ref: $it" }.orEmpty()),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    if (doc.reason.isNotBlank()) {
+                                        Text(
+                                            text = doc.reason,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = badgeColor,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                 }
-                                Text(
-                                    text = doc.customerName.ifBlank { "-" } +
-                                        (doc.relatedDocNumber.takeIf { it.isNotBlank() }?.let { " · Ref: $it" }.orEmpty()),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                if (doc.reason.isNotBlank()) {
+                            }
+
+                            val deltaText = if (entry.creditAmount > 0.0) {
+                                "+${formatCurrencyAmount(entry.creditAmount, decimals, doc.currencyCode)}"
+                            } else {
+                                "-${formatCurrencyAmount(entry.debitAmount, decimals, doc.currencyCode)}"
+                            }
+                            val amountBlock: @Composable (Modifier, Alignment.Horizontal) -> Unit = { colMod, align ->
+                                Column(
+                                    horizontalAlignment = align,
+                                    modifier = colMod,
+                                ) {
                                     Text(
-                                        text = doc.reason,
+                                        text = deltaText,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (entry.creditAmount > 0.0) semanticColors.syncActive else semanticColors.priorityHigh,
+                                    )
+                                    Text(
+                                        text = (if (preferArabic) "الرصيد: " else "Bal: ") +
+                                            formatCurrencyAmount(entry.runningBalance, decimals, currencyCode),
                                         style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
 
-                            Column(
-                                horizontalAlignment = Alignment.End,
-                                modifier = Modifier.weight(0.9f),
-                            ) {
-                                val deltaText = if (entry.creditAmount > 0.0) {
-                                    "+${formatCurrencyAmount(entry.creditAmount, decimals, doc.currencyCode)}"
-                                } else {
-                                    "-${formatCurrencyAmount(entry.debitAmount, decimals, doc.currencyCode)}"
+                            val printBtn: @Composable () -> Unit = {
+                                OutlinedButton(
+                                    onClick = { onOpenReceipt(doc) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("ledger_print_${doc.docNumber}"),
+                                ) {
+                                    Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(if (preferArabic) "طباعة / إيميل" else "Print / Email")
                                 }
-                                Text(
-                                    text = deltaText,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (entry.creditAmount > 0.0) semanticColors.syncActive else semanticColors.priorityHigh,
-                                )
-                                Text(
-                                    text = (if (preferArabic) "الرصيد: " else "Bal: ") +
-                                        formatCurrencyAmount(entry.runningBalance, decimals, currencyCode),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
                             }
 
-                            OutlinedButton(
-                                onClick = { onOpenReceipt(doc) },
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("ledger_print_${doc.docNumber}"),
-                            ) {
-                                Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (preferArabic) "طباعة / إيميل" else "Print / Email")
+                            if (isCompact) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    docInfoBlock(Modifier.fillMaxWidth())
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        amountBlock(Modifier.weight(1f), Alignment.Start)
+                                        printBtn()
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    docInfoBlock(Modifier.weight(1.3f))
+                                    amountBlock(Modifier.weight(0.9f), Alignment.End)
+                                    printBtn()
+                                }
                             }
                         }
                     }

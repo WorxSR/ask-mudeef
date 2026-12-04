@@ -13,13 +13,16 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.CatalogFilter
 import com.example.data.model.CountrySetting
 import com.example.data.model.LegalDocumentType
+import com.example.data.model.TenantRecord
 import com.example.data.model.UserSession
 import com.example.data.remote.SupabaseRecordMapper
 import com.example.ui.MudeefTab
+import com.example.ui.TenantOnboardingUiState
 import com.example.ui.components.AccountSheet
 import com.example.ui.components.AuthScreen
 import com.example.ui.components.ChatScreen
 import com.example.ui.components.CountrySettingsSheet
+import com.example.ui.components.JoinEstablishmentFlow
 import com.example.ui.components.MudeefAnimatedSplashOverlay
 import com.example.ui.components.MudeefFabMenu
 import com.example.ui.theme.EmeraldPrimary
@@ -342,7 +345,7 @@ class MudeefFabMenuTest {
     }
 
     @Test
-    fun `join establishment link shows browser and computer notice on mobile`() {
+    fun `join establishment opens onboarding on mobile with top website enhancement hint`() {
         composeRule.setContent {
             MudeefTheme {
                 AuthScreen(
@@ -364,13 +367,15 @@ class MudeefFabMenuTest {
 
         composeRule.onNodeWithTag("auth_link_join_establishment").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("auth_link_join_establishment").performScrollTo().performClick()
-        composeRule.onNodeWithTag("establishment_mobile_notice_dialog").assertIsDisplayed()
-        composeRule.onNodeWithTag("establishment_mobile_desktop_tip").assertTextContains("الكمبيوتر", substring = true)
-        composeRule.onNodeWithTag("establishment_mobile_open_browser_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("establishment_tablet_page_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("provider_mobile_website_hint_banner").assertIsDisplayed()
+        composeRule.onNodeWithTag("provider_mobile_website_hint_text").assertTextContains("الموقع", substring = true)
+        composeRule.onNodeWithTag("provider_mobile_website_open_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("provider_business_name_input").assertExists()
     }
 
     @Test
-    fun `join establishment link opens registration page directly on tablet`() {
+    fun `join establishment opens registration page directly on tablet without mobile website hint`() {
         val user = UserSession(
             userId = "u1",
             email = "test@mudeef.me",
@@ -398,6 +403,36 @@ class MudeefFabMenuTest {
         composeRule.onNodeWithTag("account_link_join_establishment").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("account_link_join_establishment").performScrollTo().performClick()
         composeRule.onNodeWithTag("establishment_tablet_page_dialog").assertIsDisplayed()
-        composeRule.onNodeWithTag("establishment_tablet_webview").assertExists()
+        composeRule.onNodeWithTag("provider_mobile_website_hint_banner").assertDoesNotExist()
+    }
+
+    @Test
+    fun `active establishment opens provider dashboard on mobile with top website hint`() {
+        val activeTenant = TenantRecord(
+            id = "t-active",
+            userId = "u1",
+            countryCode = "KW",
+            businessName = "مطعم دار مضيف",
+            posProvider = "Foodics",
+            posEndpointUrl = "https://api.foodics.com/v5",
+            status = "active",
+        )
+        composeRule.setContent {
+            MudeefTheme {
+                JoinEstablishmentFlow(
+                    isOpen = true,
+                    isTablet = false,
+                    activeCountry = CountrySetting.kuwaitDefault(),
+                    preferArabic = true,
+                    tenantState = TenantOnboardingUiState(existingTenant = activeTenant),
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("provider_dashboard_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("provider_mobile_website_hint_banner").assertIsDisplayed()
+        composeRule.onNodeWithTag("provider_mobile_website_open_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("provider_overview_section").assertIsDisplayed()
     }
 }

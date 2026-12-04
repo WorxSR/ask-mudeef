@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -181,66 +182,120 @@ internal fun ProviderEntitySection(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            OutlinedTextField(
-                value = businessName,
-                onValueChange = onBusinessNameChange,
-                label = { Text(if (preferArabic) "الاسم التجاري للمنشأة *" else "Business Name *") },
-                placeholder = { Text(if (preferArabic) "مثال: مطعم دار مُضيف" else "e.g. Mudeef Kitchen") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(hintLocales = hintLocales),
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("provider_business_name_input"),
-            )
-            OutlinedTextField(
-                value = managerName,
-                onValueChange = onManagerNameChange,
-                label = { Text(if (preferArabic) "اسم المدير / المفوض *" else "Manager Name *") },
-                placeholder = { Text(if (preferArabic) "الاسم الثلاثي" else "Full name") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(hintLocales = hintLocales),
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("provider_manager_name_input"),
-            )
-        }
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val isCompact = maxWidth < 540.dp
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val maskedSuffix = existingTenant?.managerCivilId
+                    ?.takeIf { it.contains("•") }
+                    ?.let { " ($it)" }
+                    .orEmpty()
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            val maskedSuffix = existingTenant?.managerCivilId
-                ?.takeIf { it.contains("•") }
-                ?.let { " ($it)" }
-                .orEmpty()
-            OutlinedTextField(
-                value = managerCivilId,
-                onValueChange = onManagerCivilIdChange,
-                label = { Text("${idRule.fieldLabel(preferArabic)}$maskedSuffix") },
-                placeholder = { Text(idRule.placeholder(preferArabic)) },
-                supportingText = { Text(idRule.hint(preferArabic)) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = if (idRule.isNumericOnly) KeyboardType.Number else KeyboardType.Text,
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("provider_civil_id_input"),
-            )
-            OutlinedTextField(
-                value = commercialRegistration,
-                onValueChange = onCommercialRegChange,
-                label = { Text(if (preferArabic) "السجل التجاري / الرخصة *" else "Commercial Registration *") },
-                placeholder = { Text(if (preferArabic) "مثال: CR-482910" else "e.g. CR-482910") },
-                singleLine = true,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("provider_cr_input"),
-            )
+                if (isCompact) {
+                    OutlinedTextField(
+                        value = businessName,
+                        onValueChange = onBusinessNameChange,
+                        label = { Text(if (preferArabic) "الاسم التجاري للمنشأة *" else "Business Name *") },
+                        placeholder = { Text(if (preferArabic) "مثال: مطعم دار مُضيف" else "e.g. Mudeef Kitchen") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(hintLocales = hintLocales),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("provider_business_name_input"),
+                    )
+                    OutlinedTextField(
+                        value = managerName,
+                        onValueChange = onManagerNameChange,
+                        label = { Text(if (preferArabic) "اسم المدير / المفوض *" else "Manager Name *") },
+                        placeholder = { Text(if (preferArabic) "الاسم الثلاثي" else "Full name") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(hintLocales = hintLocales),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("provider_manager_name_input"),
+                    )
+                    OutlinedTextField(
+                        value = managerCivilId,
+                        onValueChange = onManagerCivilIdChange,
+                        label = { Text("${idRule.fieldLabel(preferArabic)}$maskedSuffix") },
+                        placeholder = { Text(idRule.placeholder(preferArabic)) },
+                        supportingText = { Text(idRule.hint(preferArabic)) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = if (idRule.isNumericOnly) KeyboardType.Number else KeyboardType.Text,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("provider_civil_id_input"),
+                    )
+                    OutlinedTextField(
+                        value = commercialRegistration,
+                        onValueChange = onCommercialRegChange,
+                        label = { Text(if (preferArabic) "السجل التجاري / الرخصة *" else "Commercial Registration *") },
+                        placeholder = { Text(if (preferArabic) "مثال: CR-482910" else "e.g. CR-482910") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("provider_cr_input"),
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = businessName,
+                            onValueChange = onBusinessNameChange,
+                            label = { Text(if (preferArabic) "الاسم التجاري للمنشأة *" else "Business Name *") },
+                            placeholder = { Text(if (preferArabic) "مثال: مطعم دار مُضيف" else "e.g. Mudeef Kitchen") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(hintLocales = hintLocales),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("provider_business_name_input"),
+                        )
+                        OutlinedTextField(
+                            value = managerName,
+                            onValueChange = onManagerNameChange,
+                            label = { Text(if (preferArabic) "اسم المدير / المفوض *" else "Manager Name *") },
+                            placeholder = { Text(if (preferArabic) "الاسم الثلاثي" else "Full name") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(hintLocales = hintLocales),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("provider_manager_name_input"),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = managerCivilId,
+                            onValueChange = onManagerCivilIdChange,
+                            label = { Text("${idRule.fieldLabel(preferArabic)}$maskedSuffix") },
+                            placeholder = { Text(idRule.placeholder(preferArabic)) },
+                            supportingText = { Text(idRule.hint(preferArabic)) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = if (idRule.isNumericOnly) KeyboardType.Number else KeyboardType.Text,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("provider_civil_id_input"),
+                        )
+                        OutlinedTextField(
+                            value = commercialRegistration,
+                            onValueChange = onCommercialRegChange,
+                            label = { Text(if (preferArabic) "السجل التجاري / الرخصة *" else "Commercial Registration *") },
+                            placeholder = { Text(if (preferArabic) "مثال: CR-482910" else "e.g. CR-482910") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("provider_cr_input"),
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -280,189 +335,262 @@ internal fun ProviderPosSection(
         },
         tag = "provider_section_pos",
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
-            Box(modifier = Modifier.weight(1f)) {
-                Surface(
-                    onClick = { posMenuExpanded = true },
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, semanticColors.hairline),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 56.dp)
-                        .testTag("provider_pos_selector"),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (preferArabic) "مزود نظام نقاط البيع" else "POS Provider",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = posMeta.label(preferArabic),
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val isCompact = maxWidth < 540.dp
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val posSelectorBox: @Composable (Modifier) -> Unit = { boxMod ->
+                    Box(modifier = boxMod) {
+                        Surface(
+                            onClick = { posMenuExpanded = true },
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, semanticColors.hairline),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 56.dp)
+                                .testTag("provider_pos_selector"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (preferArabic) "مزود نظام نقاط البيع" else "POS Provider",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = posMeta.label(preferArabic),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Icon(Icons.Outlined.ArrowDropDown, contentDescription = null)
+                            }
                         }
-                        Icon(Icons.Outlined.ArrowDropDown, contentDescription = null)
+
+                        DropdownMenu(
+                            expanded = posMenuExpanded,
+                            onDismissRequest = { posMenuExpanded = false },
+                        ) {
+                            PosProviderCatalog.providers.forEach { provider ->
+                                DropdownMenuItem(
+                                    text = { Text(provider.label(preferArabic)) },
+                                    onClick = {
+                                        posMenuExpanded = false
+                                        onPosProviderChange(provider.displayName)
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
 
-                DropdownMenu(
-                    expanded = posMenuExpanded,
-                    onDismissRequest = { posMenuExpanded = false },
-                ) {
-                    PosProviderCatalog.providers.forEach { provider ->
-                        DropdownMenuItem(
-                            text = { Text(provider.label(preferArabic)) },
-                            onClick = {
-                                posMenuExpanded = false
-                                onPosProviderChange(provider.displayName)
+                if (isCompact) {
+                    posSelectorBox(Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = posStoreId,
+                        onValueChange = onPosStoreIdChange,
+                        label = { Text(posMeta.branchIdLabel(preferArabic)) },
+                        placeholder = { Text(posMeta.branchIdPlaceholder) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("provider_pos_store_id_input"),
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        posSelectorBox(Modifier.weight(1f))
+                        OutlinedTextField(
+                            value = posStoreId,
+                            onValueChange = onPosStoreIdChange,
+                            label = { Text(posMeta.branchIdLabel(preferArabic)) },
+                            placeholder = { Text(posMeta.branchIdPlaceholder) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("provider_pos_store_id_input"),
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = posEndpointUrl,
+                    onValueChange = onPosEndpointChange,
+                    label = { Text(if (preferArabic) "رابط نقطة النهاية البرمجية (API Endpoint) *" else "POS API Endpoint URL *") },
+                    placeholder = { Text(posMeta.endpointPlaceholder) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("provider_pos_endpoint_input"),
+                )
+
+                val existingKeyHint = existingTenant?.posApiKeyMasked
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { " ($it)" }
+                    .orEmpty()
+
+                val testPosBtn: @Composable (Modifier) -> Unit = { btnMod ->
+                    OutlinedButton(
+                        onClick = onTestPosClick,
+                        enabled = !isTestingPos && posEndpointUrl.isNotBlank(),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = btnMod
+                            .defaultMinSize(minHeight = 52.dp)
+                            .testTag("provider_pos_test_button"),
+                    ) {
+                        if (isTestingPos) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Outlined.Power, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isTestingPos) {
+                                if (preferArabic) "جاري الاختبار..." else "Testing..."
+                            } else {
+                                if (preferArabic) "اختبار الاتصال" else "Test Connection"
                             },
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                if (isCompact) {
+                    OutlinedTextField(
+                        value = posApiKey,
+                        onValueChange = onPosApiKeyChange,
+                        label = {
+                            Text(
+                                (if (preferArabic) "مفتاح ربط POS" else "POS API Key") +
+                                    " (${posMeta.authHeaderHint})$existingKeyHint",
+                            )
+                        },
+                        placeholder = { Text(if (preferArabic) "أدخل مفتاح API عند الإضافة أو التحديث" else "Enter API key to add or rotate") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("provider_pos_apikey_input"),
+                    )
+                    testPosBtn(Modifier.fillMaxWidth())
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = posApiKey,
+                            onValueChange = onPosApiKeyChange,
+                            label = {
+                                Text(
+                                    (if (preferArabic) "مفتاح ربط POS" else "POS API Key") +
+                                        " (${posMeta.authHeaderHint})$existingKeyHint",
+                                )
+                            },
+                            placeholder = { Text(if (preferArabic) "أدخل مفتاح API عند الإضافة أو التحديث" else "Enter API key to add or rotate") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("provider_pos_apikey_input"),
+                        )
+                        testPosBtn(Modifier)
+                    }
+                }
+
+                if (posTestResult != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.testTag("provider_pos_test_result"),
+                    ) {
+                        Icon(
+                            imageVector = if (posTestResult.ok) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline,
+                            contentDescription = null,
+                            tint = if (posTestResult.ok) semanticColors.syncActive else semanticColors.priorityHigh,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = posTestResult.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (posTestResult.ok) semanticColors.syncActive else semanticColors.priorityHigh,
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = semanticColors.hairline)
+
+                Text(
+                    text = if (preferArabic) "صلاحيات قراءة الكتالوج:" else "POS Read Scope:",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (isCompact) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OnboardingCheckTile(
+                            checked = allowReadProducts,
+                            label = if (preferArabic) "قراءة المنتجات والوجبات" else "Read Products",
+                            onCheckedChange = onAllowProductsChange,
+                            modifier = Modifier.fillMaxWidth(),
+                            tag = "provider_scope_products",
+                        )
+                        OnboardingCheckTile(
+                            checked = allowReadCategories,
+                            label = if (preferArabic) "قراءة التصنيفات" else "Read Categories",
+                            onCheckedChange = onAllowCategoriesChange,
+                            modifier = Modifier.fillMaxWidth(),
+                            tag = "provider_scope_categories",
+                        )
+                        OnboardingCheckTile(
+                            checked = allowReadOffers,
+                            label = if (preferArabic) "قراءة العروض" else "Read Offers",
+                            onCheckedChange = onAllowOffersChange,
+                            modifier = Modifier.fillMaxWidth(),
+                            tag = "provider_scope_offers",
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OnboardingCheckTile(
+                            checked = allowReadProducts,
+                            label = if (preferArabic) "قراءة المنتجات والوجبات" else "Read Products",
+                            onCheckedChange = onAllowProductsChange,
+                            modifier = Modifier.weight(1f),
+                            tag = "provider_scope_products",
+                        )
+                        OnboardingCheckTile(
+                            checked = allowReadCategories,
+                            label = if (preferArabic) "قراءة التصنيفات" else "Read Categories",
+                            onCheckedChange = onAllowCategoriesChange,
+                            modifier = Modifier.weight(1f),
+                            tag = "provider_scope_categories",
+                        )
+                        OnboardingCheckTile(
+                            checked = allowReadOffers,
+                            label = if (preferArabic) "قراءة العروض" else "Read Offers",
+                            onCheckedChange = onAllowOffersChange,
+                            modifier = Modifier.weight(1f),
+                            tag = "provider_scope_offers",
                         )
                     }
                 }
             }
-
-            OutlinedTextField(
-                value = posStoreId,
-                onValueChange = onPosStoreIdChange,
-                label = { Text(posMeta.branchIdLabel(preferArabic)) },
-                placeholder = { Text(posMeta.branchIdPlaceholder) },
-                singleLine = true,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("provider_pos_store_id_input"),
-            )
-        }
-
-        OutlinedTextField(
-            value = posEndpointUrl,
-            onValueChange = onPosEndpointChange,
-            label = { Text(if (preferArabic) "رابط نقطة النهاية البرمجية (API Endpoint) *" else "POS API Endpoint URL *") },
-            placeholder = { Text(posMeta.endpointPlaceholder) },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("provider_pos_endpoint_input"),
-        )
-
-        val existingKeyHint = existingTenant?.posApiKeyMasked
-            ?.takeIf { it.isNotBlank() }
-            ?.let { " ($it)" }
-            .orEmpty()
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OutlinedTextField(
-                value = posApiKey,
-                onValueChange = onPosApiKeyChange,
-                label = {
-                    Text(
-                        (if (preferArabic) "مفتاح ربط POS" else "POS API Key") +
-                            " (${posMeta.authHeaderHint})$existingKeyHint",
-                    )
-                },
-                placeholder = { Text(if (preferArabic) "أدخل مفتاح API عند الإضافة أو التحديث" else "Enter API key to add or rotate") },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("provider_pos_apikey_input"),
-            )
-            OutlinedButton(
-                onClick = onTestPosClick,
-                enabled = !isTestingPos && posEndpointUrl.isNotBlank(),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .defaultMinSize(minHeight = 56.dp)
-                    .testTag("provider_pos_test_button"),
-            ) {
-                if (isTestingPos) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                } else {
-                    Icon(Icons.Outlined.Power, contentDescription = null, modifier = Modifier.size(16.dp))
-                }
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = if (isTestingPos) {
-                        if (preferArabic) "جاري الاختبار..." else "Testing..."
-                    } else {
-                        if (preferArabic) "اختبار الاتصال" else "Test Connection"
-                    },
-                    maxLines = 1,
-                )
-            }
-        }
-
-        if (posTestResult != null) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.testTag("provider_pos_test_result"),
-            ) {
-                Icon(
-                    imageVector = if (posTestResult.ok) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline,
-                    contentDescription = null,
-                    tint = if (posTestResult.ok) semanticColors.syncActive else semanticColors.priorityHigh,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    text = posTestResult.message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (posTestResult.ok) semanticColors.syncActive else semanticColors.priorityHigh,
-                )
-            }
-        }
-
-        HorizontalDivider(color = semanticColors.hairline)
-
-        Text(
-            text = if (preferArabic) "صلاحيات قراءة الكتالوج:" else "POS Read Scope:",
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OnboardingCheckTile(
-                checked = allowReadProducts,
-                label = if (preferArabic) "قراءة المنتجات والوجبات" else "Read Products",
-                onCheckedChange = onAllowProductsChange,
-                modifier = Modifier.weight(1f),
-                tag = "provider_scope_products",
-            )
-            OnboardingCheckTile(
-                checked = allowReadCategories,
-                label = if (preferArabic) "قراءة التصنيفات" else "Read Categories",
-                onCheckedChange = onAllowCategoriesChange,
-                modifier = Modifier.weight(1f),
-                tag = "provider_scope_categories",
-            )
-            OnboardingCheckTile(
-                checked = allowReadOffers,
-                label = if (preferArabic) "قراءة العروض" else "Read Offers",
-                onCheckedChange = onAllowOffersChange,
-                modifier = Modifier.weight(1f),
-                tag = "provider_scope_offers",
-            )
         }
     }
 }
@@ -504,154 +632,242 @@ internal fun ProviderAgentSection(
         },
         tag = "provider_section_agent",
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            OutlinedTextField(
-                value = whatsappBusinessNumber,
-                onValueChange = onWhatsappChange,
-                label = { Text(if (preferArabic) "رقم واتساب الأعمال *" else "WhatsApp Business Number *") },
-                placeholder = { Text("${selectedCountry.dialCode}5xxxxxxx") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("provider_whatsapp_input"),
-            )
-            OutlinedTextField(
-                value = notificationEmail,
-                onValueChange = onEmailChange,
-                label = { Text(if (preferArabic) "بريد إشعارات الطلبات *" else "Notification Email *") },
-                placeholder = { Text("orders@yourbusiness.com") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("provider_email_input"),
-            )
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                OutlinedTextField(
-                    value = paymentMerchantId,
-                    onValueChange = onMerchantIdChange,
-                    label = {
-                        Text(
-                            if (preferArabic) {
-                                "معرّف التاجر لبوابة الدفع ($gatewayLabel)"
-                            } else {
-                                "Payment Merchant ID ($gatewayLabel)"
-                            },
-                        )
-                    },
-                    placeholder = {
-                        Text(
-                            if (gatewayCode == "instapay") {
-                                "instapay_ipa / mobile_or_bank"
-                            } else {
-                                "${gatewayCode}_merchant_id"
-                            },
-                        )
-                    },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("provider_merchant_id_input"),
-                )
-                if (gatewayCode == "instapay") {
-                    Text(
-                        text = if (preferArabic) {
-                            "ملاحظة: التحويل عبر إنستاباي (InstaPay) مفعّل لحساب بنكي أو محفظة برقم الموبايل — ويدعم نظام التقسيط حسب المتاح في إعدادات الدولة."
-                        } else {
-                            "Note: InstaPay (bank or mobile wallet transfer) is active — installment options follow country settings."
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = semanticColors.priorityMedium,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                }
-            }
-
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val isCompact = maxWidth < 540.dp
             val tokenMaskSuffix = existingTenant?.agentTokenMasked
                 ?.takeIf { it.isNotBlank() }
                 ?.let { " ($it)" }
                 .orEmpty()
-            OutlinedTextField(
-                value = agentApiToken,
-                onValueChange = onAgentTokenChange,
-                label = {
-                    Text(
-                        (if (preferArabic) "رمز ربط الوكيل (اختياري)" else "Agent API Token (optional)") +
-                            tokenMaskSuffix,
+
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (isCompact) {
+                    OutlinedTextField(
+                        value = whatsappBusinessNumber,
+                        onValueChange = onWhatsappChange,
+                        label = { Text(if (preferArabic) "رقم واتساب الأعمال *" else "WhatsApp Business Number *") },
+                        placeholder = { Text("${selectedCountry.dialCode}5xxxxxxx") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("provider_whatsapp_input"),
                     )
-                },
-                placeholder = { Text(if (preferArabic) "يُحفظ مشفراً عند الإدخال" else "Stored masked if provided") },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("provider_agent_token_input"),
-            )
-        }
+                    OutlinedTextField(
+                        value = notificationEmail,
+                        onValueChange = onEmailChange,
+                        label = { Text(if (preferArabic) "بريد إشعارات الطلبات *" else "Notification Email *") },
+                        placeholder = { Text("orders@yourbusiness.com") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("provider_email_input"),
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = whatsappBusinessNumber,
+                            onValueChange = onWhatsappChange,
+                            label = { Text(if (preferArabic) "رقم واتساب الأعمال *" else "WhatsApp Business Number *") },
+                            placeholder = { Text("${selectedCountry.dialCode}5xxxxxxx") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("provider_whatsapp_input"),
+                        )
+                        OutlinedTextField(
+                            value = notificationEmail,
+                            onValueChange = onEmailChange,
+                            label = { Text(if (preferArabic) "بريد إشعارات الطلبات *" else "Notification Email *") },
+                            placeholder = { Text("orders@yourbusiness.com") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("provider_email_input"),
+                        )
+                    }
+                }
 
-        HorizontalDivider(color = semanticColors.hairline)
+                val merchantFieldBlock: @Composable (Modifier) -> Unit = { colMod ->
+                    Column(modifier = colMod) {
+                        OutlinedTextField(
+                            value = paymentMerchantId,
+                            onValueChange = onMerchantIdChange,
+                            label = {
+                                Text(
+                                    if (preferArabic) {
+                                        "معرّف التاجر لبوابة الدفع ($gatewayLabel)"
+                                    } else {
+                                        "Payment Merchant ID ($gatewayLabel)"
+                                    },
+                                )
+                            },
+                            placeholder = {
+                                Text(
+                                    if (gatewayCode == "instapay") {
+                                        "instapay_ipa / mobile_or_bank"
+                                    } else {
+                                        "${gatewayCode}_merchant_id"
+                                    },
+                                )
+                            },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("provider_merchant_id_input"),
+                        )
+                        if (gatewayCode == "instapay") {
+                            Text(
+                                text = if (preferArabic) {
+                                    "ملاحظة: التحويل عبر إنستاباي (InstaPay) مفعّل لحساب بنكي أو محفظة برقم الموبايل — ويدعم نظام التقسيط حسب المتاح في إعدادات الدولة."
+                                } else {
+                                    "Note: InstaPay (bank or mobile wallet transfer) is active — installment options follow country settings."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = semanticColors.priorityMedium,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
+                    }
+                }
 
-        Text(
-            text = if (preferArabic) "صلاحيات وكيل مُضيف الآلي (اختر واحدة على الأقل):" else "Automated Agent Capabilities:",
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OnboardingCheckTile(
-                checked = capReceiveOrders,
-                label = if (preferArabic) "استلام وتأكيد الطلبات" else "Receive & Confirm Orders",
-                onCheckedChange = onCapReceiveOrdersChange,
-                modifier = Modifier.weight(1f),
-                tag = "provider_cap_orders",
-            )
-            OnboardingCheckTile(
-                checked = capHandleReturns,
-                label = if (preferArabic) "معالجة المرتجعات والإلغاء" else "Handle Returns",
-                onCheckedChange = onCapHandleReturnsChange,
-                modifier = Modifier.weight(1f),
-                tag = "provider_cap_returns",
-            )
+                if (isCompact) {
+                    merchantFieldBlock(Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = agentApiToken,
+                        onValueChange = onAgentTokenChange,
+                        label = {
+                            Text(
+                                (if (preferArabic) "رمز ربط الوكيل (اختياري)" else "Agent API Token (optional)") +
+                                    tokenMaskSuffix,
+                            )
+                        },
+                        placeholder = { Text(if (preferArabic) "يُحفظ مشفراً عند الإدخال" else "Stored masked if provided") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("provider_agent_token_input"),
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        merchantFieldBlock(Modifier.weight(1f))
+                        OutlinedTextField(
+                            value = agentApiToken,
+                            onValueChange = onAgentTokenChange,
+                            label = {
+                                Text(
+                                    (if (preferArabic) "رمز ربط الوكيل (اختياري)" else "Agent API Token (optional)") +
+                                        tokenMaskSuffix,
+                                )
+                            },
+                            placeholder = { Text(if (preferArabic) "يُحفظ مشفراً عند الإدخال" else "Stored masked if provided") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("provider_agent_token_input"),
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = semanticColors.hairline)
+
+                Text(
+                    text = if (preferArabic) "صلاحيات وكيل مُضيف الآلي (اختر واحدة على الأقل):" else "Automated Agent Capabilities:",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+
+                if (isCompact) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OnboardingCheckTile(
+                            checked = capReceiveOrders,
+                            label = if (preferArabic) "استلام وتأكيد الطلبات" else "Receive & Confirm Orders",
+                            onCheckedChange = onCapReceiveOrdersChange,
+                            modifier = Modifier.fillMaxWidth(),
+                            tag = "provider_cap_orders",
+                        )
+                        OnboardingCheckTile(
+                            checked = capHandleReturns,
+                            label = if (preferArabic) "معالجة المرتجعات والإلغاء" else "Handle Returns",
+                            onCheckedChange = onCapHandleReturnsChange,
+                            modifier = Modifier.fillMaxWidth(),
+                            tag = "provider_cap_returns",
+                        )
+                        OnboardingCheckTile(
+                            checked = capCollectPayments,
+                            label = if (preferArabic) "تحصيل المدفوعات" else "Collect Payments",
+                            onCheckedChange = onCapCollectPaymentsChange,
+                            modifier = Modifier.fillMaxWidth(),
+                            tag = "provider_cap_payments",
+                        )
+                        OnboardingCheckTile(
+                            checked = capResolveComplaints,
+                            label = if (preferArabic) "حل شكاوى العملاء" else "Resolve Complaints",
+                            onCheckedChange = onCapResolveComplaintsChange,
+                            modifier = Modifier.fillMaxWidth(),
+                            tag = "provider_cap_complaints",
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OnboardingCheckTile(
+                            checked = capReceiveOrders,
+                            label = if (preferArabic) "استلام وتأكيد الطلبات" else "Receive & Confirm Orders",
+                            onCheckedChange = onCapReceiveOrdersChange,
+                            modifier = Modifier.weight(1f),
+                            tag = "provider_cap_orders",
+                        )
+                        OnboardingCheckTile(
+                            checked = capHandleReturns,
+                            label = if (preferArabic) "معالجة المرتجعات والإلغاء" else "Handle Returns",
+                            onCheckedChange = onCapHandleReturnsChange,
+                            modifier = Modifier.weight(1f),
+                            tag = "provider_cap_returns",
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OnboardingCheckTile(
+                            checked = capCollectPayments,
+                            label = if (preferArabic) "تحصيل المدفوعات" else "Collect Payments",
+                            onCheckedChange = onCapCollectPaymentsChange,
+                            modifier = Modifier.weight(1f),
+                            tag = "provider_cap_payments",
+                        )
+                        OnboardingCheckTile(
+                            checked = capResolveComplaints,
+                            label = if (preferArabic) "حل شكاوى العملاء" else "Resolve Complaints",
+                            onCheckedChange = onCapResolveComplaintsChange,
+                            modifier = Modifier.weight(1f),
+                            tag = "provider_cap_complaints",
+                        )
+                    }
+                }
+                OnboardingCheckTile(
+                    checked = capNotifyCustomer,
+                    label = if (preferArabic) "إرسال تحديثات حالة الطلب للعميل" else "Notify Customer of Order Status",
+                    onCheckedChange = onCapNotifyCustomerChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    tag = "provider_cap_notify",
+                )
+            }
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OnboardingCheckTile(
-                checked = capCollectPayments,
-                label = if (preferArabic) "تحصيل المدفوعات" else "Collect Payments",
-                onCheckedChange = onCapCollectPaymentsChange,
-                modifier = Modifier.weight(1f),
-                tag = "provider_cap_payments",
-            )
-            OnboardingCheckTile(
-                checked = capResolveComplaints,
-                label = if (preferArabic) "حل شكاوى العملاء" else "Resolve Complaints",
-                onCheckedChange = onCapResolveComplaintsChange,
-                modifier = Modifier.weight(1f),
-                tag = "provider_cap_complaints",
-            )
-        }
-        OnboardingCheckTile(
-            checked = capNotifyCustomer,
-            label = if (preferArabic) "إرسال تحديثات حالة الطلب للعميل" else "Notify Customer of Order Status",
-            onCheckedChange = onCapNotifyCustomerChange,
-            modifier = Modifier.fillMaxWidth(),
-            tag = "provider_cap_notify",
-        )
 
         Row(
             verticalAlignment = Alignment.CenterVertically,

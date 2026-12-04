@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -88,131 +89,204 @@ internal fun ProviderOverviewSection(
         FinancialLedgerCalculator.computeFinancialSummary(dashboardState.financialDocs)
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("provider_overview_section"),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        // Quick KPI Row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            OverviewStatTile(
-                label = if (preferArabic) "صافي المبيعات" else "Net Revenue",
-                value = formatCurrencyAmount(summary.netBalance, activeCountry.currencyDecimals, activeCountry.currencyCode),
-                modifier = Modifier.weight(1f),
-            )
-            OverviewStatTile(
-                label = if (preferArabic) "المنتجات / العروض" else "Products / Offers",
-                value = "$productCount / $offerCount",
-                modifier = Modifier.weight(1f),
-            )
-            OverviewStatTile(
-                label = if (preferArabic) "الطلبات الواردة" else "Orders",
-                value = dashboardState.orders.size.toString(),
-                modifier = Modifier.weight(1f),
-            )
-            OverviewStatTile(
-                label = if (preferArabic) "شكاوى ومرتجعات" else "Tickets",
-                value = dashboardState.complaints.size.toString(),
-                modifier = Modifier.weight(1f),
-            )
-        }
-
-        // Cashier & POS Terminal Control Card
-        Surface(
-            shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, semanticColors.hairline),
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val isCompact = maxWidth < 560.dp
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("provider_cashier_pos_card"),
+                .testTag("provider_overview_section"),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+            // Quick KPI Grid
+            if (isCompact) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = semanticColors.syncContainer,
-                        ) {
-                            Icon(
-                                Icons.Outlined.PointOfSale,
-                                contentDescription = null,
-                                tint = semanticColors.syncActive,
-                                modifier = Modifier
-                                    .padding(10.dp)
-                                    .size(22.dp),
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = if (preferArabic) "مراقبة الكاشير ونقطة البيع (POS)" else "Cashier & POS Terminal Monitor",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Text(
-                                text = "${posMeta.label(preferArabic)} · ${tenant.posEndpointUrl}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        OverviewStatTile(
+                            label = if (preferArabic) "صافي المبيعات" else "Net Revenue",
+                            value = formatCurrencyAmount(summary.netBalance, activeCountry.currencyDecimals, activeCountry.currencyCode),
+                            modifier = Modifier.weight(1f),
+                        )
+                        OverviewStatTile(
+                            label = if (preferArabic) "المنتجات / العروض" else "Products / Offers",
+                            value = "$productCount / $offerCount",
+                            modifier = Modifier.weight(1f),
+                        )
                     }
-
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = semanticColors.syncContainer,
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            text = if (preferArabic) "مربوط ومفعّل ✓" else "Connected ✓",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = semanticColors.syncActive,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        OverviewStatTile(
+                            label = if (preferArabic) "الطلبات الواردة" else "Orders",
+                            value = dashboardState.orders.size.toString(),
+                            modifier = Modifier.weight(1f),
+                        )
+                        OverviewStatTile(
+                            label = if (preferArabic) "شكاوى ومرتجعات" else "Tickets",
+                            value = dashboardState.complaints.size.toString(),
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
-
-                HorizontalDivider(color = semanticColors.hairline)
-
+            } else {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    TerminalInfoBadge(
-                        title = posMeta.branchIdLabel(preferArabic),
-                        value = tenant.posStoreId.ifBlank { if (preferArabic) "الفرع الرئيسي" else "Main Terminal" },
+                    OverviewStatTile(
+                        label = if (preferArabic) "صافي المبيعات" else "Net Revenue",
+                        value = formatCurrencyAmount(summary.netBalance, activeCountry.currencyDecimals, activeCountry.currencyCode),
                         modifier = Modifier.weight(1f),
                     )
-                    TerminalInfoBadge(
-                        title = if (preferArabic) "السجل التجاري" else "Commercial Reg",
-                        value = tenant.commercialRegistration.ifBlank { "-" },
+                    OverviewStatTile(
+                        label = if (preferArabic) "المنتجات / العروض" else "Products / Offers",
+                        value = "$productCount / $offerCount",
                         modifier = Modifier.weight(1f),
                     )
-                    TerminalInfoBadge(
-                        title = if (preferArabic) "بوابة الدفع" else "Payment Gateway",
-                        value = "${activeCountry.resolvedPaymentGatewayLabel(preferArabic)} (${tenant.paymentMerchantId.ifBlank { "-" }})",
+                    OverviewStatTile(
+                        label = if (preferArabic) "الطلبات الواردة" else "Orders",
+                        value = dashboardState.orders.size.toString(),
                         modifier = Modifier.weight(1f),
                     )
-                    TerminalInfoBadge(
-                        title = if (preferArabic) "مفتاح POS" else "POS API Key",
-                        value = tenant.posApiKeyMasked.ifBlank { if (preferArabic) "مهيأ" else "Configured" },
+                    OverviewStatTile(
+                        label = if (preferArabic) "شكاوى ومرتجعات" else "Tickets",
+                        value = dashboardState.complaints.size.toString(),
                         modifier = Modifier.weight(1f),
                     )
                 }
+            }
+
+            // Cashier & POS Terminal Control Card
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, semanticColors.hairline),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("provider_cashier_pos_card"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(if (isCompact) 14.dp else 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.widthIn(min = 220.dp),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = semanticColors.syncContainer,
+                            ) {
+                                Icon(
+                                    Icons.Outlined.PointOfSale,
+                                    contentDescription = null,
+                                    tint = semanticColors.syncActive,
+                                    modifier = Modifier
+                                        .padding(10.dp)
+                                        .size(22.dp),
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = if (preferArabic) "مراقبة الكاشير ونقطة البيع (POS)" else "Cashier & POS Terminal Monitor",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = "${posMeta.label(preferArabic)} · ${tenant.posEndpointUrl}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = semanticColors.syncContainer,
+                        ) {
+                            Text(
+                                text = if (preferArabic) "مربوط ومفعّل ✓" else "Connected ✓",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = semanticColors.syncActive,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = semanticColors.hairline)
+
+                    if (isCompact) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                TerminalInfoBadge(
+                                    title = posMeta.branchIdLabel(preferArabic),
+                                    value = tenant.posStoreId.ifBlank { if (preferArabic) "الفرع الرئيسي" else "Main Terminal" },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TerminalInfoBadge(
+                                    title = if (preferArabic) "السجل التجاري" else "Commercial Reg",
+                                    value = tenant.commercialRegistration.ifBlank { "-" },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                TerminalInfoBadge(
+                                    title = if (preferArabic) "بوابة الدفع" else "Payment Gateway",
+                                    value = "${activeCountry.resolvedPaymentGatewayLabel(preferArabic)} (${tenant.paymentMerchantId.ifBlank { "-" }})",
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TerminalInfoBadge(
+                                    title = if (preferArabic) "مفتاح POS" else "POS API Key",
+                                    value = tenant.posApiKeyMasked.ifBlank { if (preferArabic) "مهيأ" else "Configured" },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            TerminalInfoBadge(
+                                title = posMeta.branchIdLabel(preferArabic),
+                                value = tenant.posStoreId.ifBlank { if (preferArabic) "الفرع الرئيسي" else "Main Terminal" },
+                                modifier = Modifier.weight(1f),
+                            )
+                            TerminalInfoBadge(
+                                title = if (preferArabic) "السجل التجاري" else "Commercial Reg",
+                                value = tenant.commercialRegistration.ifBlank { "-" },
+                                modifier = Modifier.weight(1f),
+                            )
+                            TerminalInfoBadge(
+                                title = if (preferArabic) "بوابة الدفع" else "Payment Gateway",
+                                value = "${activeCountry.resolvedPaymentGatewayLabel(preferArabic)} (${tenant.paymentMerchantId.ifBlank { "-" }})",
+                                modifier = Modifier.weight(1f),
+                            )
+                            TerminalInfoBadge(
+                                title = if (preferArabic) "مفتاح POS" else "POS API Key",
+                                value = tenant.posApiKeyMasked.ifBlank { if (preferArabic) "مهيأ" else "Configured" },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
 
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -303,6 +377,7 @@ internal fun ProviderOverviewSection(
                 }
             }
         }
+        }
     }
 }
 
@@ -333,158 +408,235 @@ internal fun ProviderProductsOffersSection(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("provider_products_section"),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OutlinedTextField(
-                value = search,
-                onValueChange = { search = it },
-                placeholder = { Text(if (preferArabic) "بحث في منتجات وعروض المنشأة..." else "Search products & offers...") },
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-            )
-            OutlinedButton(
-                onClick = { offersOnly = !offersOnly },
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.defaultMinSize(minHeight = 52.dp),
-            ) {
-                Icon(Icons.Outlined.LocalOffer, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(if (offersOnly) (if (preferArabic) "العروض فقط ✓" else "Offers Only ✓") else (if (preferArabic) "العروض" else "Offers"))
-            }
-            Button(
-                onClick = { showAddDialog = true },
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .defaultMinSize(minHeight = 52.dp)
-                    .testTag("dashboard_add_product_button"),
-            ) {
-                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(if (preferArabic) "منتج / عرض جديد" else "Add Product / Offer")
-            }
-        }
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val isCompact = maxWidth < 560.dp
 
-        if (filtered.isEmpty()) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, semanticColors.hairline),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(28.dp),
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("provider_products_section"),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (isCompact) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = search,
+                        onValueChange = { search = it },
+                        placeholder = { Text(if (preferArabic) "بحث في منتجات وعروض المنشأة..." else "Search products & offers...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { offersOnly = !offersOnly },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp),
+                        ) {
+                            Icon(Icons.Outlined.LocalOffer, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (offersOnly) (if (preferArabic) "العروض ✓" else "Offers ✓") else (if (preferArabic) "العروض" else "Offers"),
+                                maxLines = 1,
+                            )
+                        }
+                        Button(
+                            onClick = { showAddDialog = true },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1.3f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("dashboard_add_product_button"),
+                        ) {
+                            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (preferArabic) "منتج / عرض جديد" else "Add Item", maxLines = 1)
+                        }
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        Icons.Outlined.Inventory2,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(32.dp),
+                    OutlinedTextField(
+                        value = search,
+                        onValueChange = { search = it },
+                        placeholder = { Text(if (preferArabic) "بحث في منتجات وعروض المنشأة..." else "Search products & offers...") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
                     )
-                    Text(
-                        text = if (preferArabic) {
-                            "لا توجد منتجات أو عروض مضافة لـ ${tenant.businessName} بعد. اضغط \"منتج / عرض جديد\" للإضافة."
-                        } else {
-                            "No products or offers found for ${tenant.businessName} yet. Tap \"Add Product / Offer\" to publish."
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    OutlinedButton(
+                        onClick = { offersOnly = !offersOnly },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.defaultMinSize(minHeight = 52.dp),
+                    ) {
+                        Icon(Icons.Outlined.LocalOffer, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (offersOnly) (if (preferArabic) "العروض فقط ✓" else "Offers Only ✓") else (if (preferArabic) "العروض" else "Offers"))
+                    }
+                    Button(
+                        onClick = { showAddDialog = true },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 52.dp)
+                            .testTag("dashboard_add_product_button"),
+                    ) {
+                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (preferArabic) "منتج / عرض جديد" else "Add Product / Offer")
+                    }
                 }
             }
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                filtered.forEach { item ->
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, semanticColors.hairline),
-                        modifier = Modifier.fillMaxWidth(),
+
+            if (filtered.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, semanticColors.hairline),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(28.dp),
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        Icon(
+                            Icons.Outlined.Inventory2,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(32.dp),
+                        )
+                        Text(
+                            text = if (preferArabic) {
+                                "لا توجد منتجات أو عروض مضافة لـ ${tenant.businessName} بعد. اضغط \"منتج / عرض جديد\" للإضافة."
+                            } else {
+                                "No products or offers found for ${tenant.businessName} yet. Tap \"Add Product / Offer\" to publish."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    filtered.forEach { item ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, semanticColors.hairline),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Text(
-                                        text = item.displayName(preferArabic),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                    if (item.hasDiscount) {
-                                        Surface(
-                                            shape = RoundedCornerShape(50),
-                                            color = semanticColors.priorityHighContainer,
-                                        ) {
-                                            Text(
-                                                text = if (preferArabic) "عرض خاص" else "OFFER",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = semanticColors.priorityHigh,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                            )
+                            val titleBlock: @Composable (Modifier) -> Unit = { colMod ->
+                                Column(modifier = colMod) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            text = item.displayName(preferArabic),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (item.hasDiscount) {
+                                            Surface(
+                                                shape = RoundedCornerShape(50),
+                                                color = semanticColors.priorityHighContainer,
+                                            ) {
+                                                Text(
+                                                    text = if (preferArabic) "عرض خاص" else "OFFER",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = semanticColors.priorityHigh,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                )
+                                            }
                                         }
                                     }
-                                }
-                                Text(
-                                    text = "${item.category.ifBlank { item.type.code }} · ${item.description}".trimEnd(' ', '·'),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-
-                            Column(horizontalAlignment = Alignment.End) {
-                                val effective = item.effectivePrice ?: 0.0
-                                Text(
-                                    text = formatCurrencyAmount(effective, activeCountry.currencyDecimals, item.currency),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                    color = semanticColors.syncActive,
-                                )
-                                if (item.hasDiscount && item.price != null) {
                                     Text(
-                                        text = formatCurrencyAmount(item.price, activeCountry.currencyDecimals, item.currency),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        textDecoration = TextDecoration.LineThrough,
+                                        text = "${item.category.ifBlank { item.type.code }} · ${item.description}".trimEnd(' ', '·'),
+                                        style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
 
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = if (item.isAvailable) {
-                                        if (preferArabic) "متاح" else "Active"
-                                    } else {
-                                        if (preferArabic) "مخفي" else "Paused"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (item.isAvailable) semanticColors.syncActive else MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Switch(
-                                    checked = item.isAvailable,
-                                    onCheckedChange = { onToggleAvailability(item, it) },
-                                )
+                            val priceBlock: @Composable (Alignment.Horizontal) -> Unit = { align ->
+                                Column(horizontalAlignment = align) {
+                                    val effective = item.effectivePrice ?: 0.0
+                                    Text(
+                                        text = formatCurrencyAmount(effective, activeCountry.currencyDecimals, item.currency),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                        color = semanticColors.syncActive,
+                                    )
+                                    if (item.hasDiscount && item.price != null) {
+                                        Text(
+                                            text = formatCurrencyAmount(item.price, activeCountry.currencyDecimals, item.currency),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            textDecoration = TextDecoration.LineThrough,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+
+                            val switchRow: @Composable () -> Unit = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = if (item.isAvailable) {
+                                            if (preferArabic) "متاح" else "Active"
+                                        } else {
+                                            if (preferArabic) "مخفي" else "Paused"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (item.isAvailable) semanticColors.syncActive else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Switch(
+                                        checked = item.isAvailable,
+                                        onCheckedChange = { onToggleAvailability(item, it) },
+                                    )
+                                }
+                            }
+
+                            if (isCompact) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    titleBlock(Modifier.fillMaxWidth())
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        priceBlock(Alignment.Start)
+                                        switchRow()
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    titleBlock(Modifier.weight(1f))
+                                    priceBlock(Alignment.End)
+                                    switchRow()
+                                }
                             }
                         }
                     }
