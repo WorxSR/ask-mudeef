@@ -467,7 +467,7 @@ class MudeefSmartSearchTest {
             ),
         )
 
-        var recordedAuthRequired = false
+        var recordedCartCheckoutOpened = false
         var guestCallRound = 0
         val guestToolApi = object : GeminiApiService {
             override suspend fun generateContent(
@@ -498,7 +498,8 @@ class MudeefSmartSearchTest {
                     )
                 } else {
                     val toolResp = request.contents.lastOrNull()?.parts?.firstOrNull()?.functionResponse?.response
-                    recordedAuthRequired = toolResp?.get("auth_required") == true
+                    recordedCartCheckoutOpened = toolResp?.get("cart_checkout_opened") == true &&
+                        toolResp["is_guest"] == true
                     Response.success(
                         GeminiGenerateResponse(
                             candidates = listOf(
@@ -549,8 +550,9 @@ class MudeefSmartSearchTest {
             ),
             toolExecutor = fakeExecutor,
         )
-        assertTrue(recordedAuthRequired)
-        assertTrue(guestReply.openAuthRequested)
+        assertTrue(recordedCartCheckoutOpened)
+        assertTrue(guestReply.openCartRequested)
+        assertFalse(guestReply.openAuthRequested)
         assertTrue(submittedOrders.isEmpty())
 
         var authedCallRound = 0

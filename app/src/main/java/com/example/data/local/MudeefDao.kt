@@ -69,4 +69,7 @@ interface MudeefDao {
 
     @Query("DELETE FROM archived_orders WHERE id = :orderId")
     suspend fun deleteArchivedOrder(orderId: String)
+
+    @Query("DELETE FROM archived_orders")
+    suspend fun clearAllArchivedOrders()
 }

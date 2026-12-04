@@ -80,5 +80,11 @@ data class ArchivedOrderEntity(
     val customerArea: String = "",
     val customerAddress: String = "",
     val status: String = "archived",
+    val trackingNumber: String = "",
+    val subtotal: Double = 0.0,
+    val deliveryFee: Double = 0.0,
+    val paymentMethod: String = "cash",
+    val customerName: String = "",
+    val customerPhone: String = "",
     val createdAt: Long = System.currentTimeMillis(),
 )

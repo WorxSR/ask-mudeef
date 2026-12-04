@@ -253,13 +253,17 @@ fun MudeefApp(viewModel: MudeefViewModel) {
         CartSheet(
             cartItems = state.cartItems,
             archivedOrders = state.archivedOrders,
+            lastCompletedOrder = state.lastCompletedOrder,
             selectedTab = state.cartSheetTab,
             preferArabic = state.isArabic,
-            defaultCurrency = state.activeCountry.currencyCode,
+            activeCountry = state.activeCountry,
+            deliveryFee = state.cartDeliveryFee,
+            etaMins = state.cartEtaMins,
             currentUser = state.currentUser,
             savedAddresses = state.savedAddresses,
             onSelectTab = viewModel::switchCartSheetTab,
             onDismiss = viewModel::closeCartSheet,
+            onDismissCompletedOrder = viewModel::dismissCompletedOrder,
             onUpdateQuantity = viewModel::updateCartQuantity,
             onRemoveItem = viewModel::removeCartItem,
             onClearCart = { viewModel.clearCart(postChatNotice = false) },
@@ -271,6 +275,7 @@ fun MudeefApp(viewModel: MudeefViewModel) {
             onSubmitOrder = viewModel::submitOrder,
             onRestoreOrder = viewModel::restoreArchivedOrder,
             onDeleteOrder = viewModel::deleteArchivedOrder,
+            onClearAllArchive = viewModel::clearAllArchivedOrders,
         )
     }
 

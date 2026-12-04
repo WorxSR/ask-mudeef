@@ -54,19 +54,22 @@
     <string name="action_select_item">Select</string>
     <string name="action_select_service">Select Service</string>
 
-    <string name="cart_title">Cart &amp; Orders</string>
+    <string name="cart_title">Cart &amp; Checkout</string>
     <string name="cart_tab_current">Cart</string>
-    <string name="cart_tab_archive">Archive</string>
+    <string name="cart_tab_archive">Order Archive</string>
     <string name="cart_empty">Your cart is empty. Pick any meal, product, or service from chat or catalog.</string>
     <string name="cart_subtotal">Subtotal</string>
+    <string name="cart_delivery_fee">Est. Delivery</string>
+    <string name="cart_total">Total</string>
     <string name="cart_clear">Clear</string>
-    <string name="cart_archive">Archive</string>
-    <string name="cart_submit_order">Confirm Order</string>
+    <string name="cart_archive">Archive Draft</string>
+    <string name="cart_submit_order">Confirm &amp; Complete Order</string>
     <string name="cart_area_hint">Area (e.g. Salmiya)</string>
-    <string name="cart_address_hint">Block, street &amp; building</string>
-    <string name="archive_empty">No archived or saved orders yet.</string>
-    <string name="archive_reorder">Restore to Cart</string>
-    <string name="archive_delete">Remove</string>
+    <string name="cart_address_hint">House, building &amp; apt</string>
+    <string name="archive_empty">No archived or previous orders yet.</string>
+    <string name="archive_reorder">Repeat Order</string>
+    <string name="archive_delete">Delete</string>
+    <string name="archive_clear_all">Clear All Archive</string>
 
     <string name="cd_sync_pill">Live availability status</string>
     <string name="cd_send_message">Send message</string>

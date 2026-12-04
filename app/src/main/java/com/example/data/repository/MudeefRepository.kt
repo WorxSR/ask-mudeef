@@ -341,6 +341,8 @@ class MudeefRepository(
             storeName = first.storeName,
             itemsJson = MudeefMoshi.encodeCartItems(current),
             totalAmount = total,
+            subtotal = total,
+            deliveryFee = 0.0,
             currency = first.currency,
             status = "archived",
             createdAt = System.currentTimeMillis(),
@@ -365,7 +367,9 @@ class MudeefRepository(
         if (current.isEmpty()) return null
         val first = current.first()
         val subtotal = current.sumOf { it.lineTotal }
-        val total = subtotal + deliveryFee
+        val safeDeliveryFee = deliveryFee.coerceAtLeast(0.0)
+        val total = subtotal + safeDeliveryFee
+        val trackingNumber = "MDF-${UUID.randomUUID().toString().replace("-", "").take(6).uppercase(Locale.US)}"
         var status = "saved_local"
 
         val creds = credentialsProvider()
@@ -413,6 +417,12 @@ class MudeefRepository(
             customerArea = customerArea.trim(),
             customerAddress = customerAddress.trim(),
             status = status,
+            trackingNumber = trackingNumber,
+            subtotal = subtotal,
+            deliveryFee = safeDeliveryFee,
+            paymentMethod = paymentMethod.trim().ifBlank { "cash" },
+            customerName = customerName.trim(),
+            customerPhone = customerPhone.trim(),
             createdAt = System.currentTimeMillis(),
         )
         dao.insertArchivedOrder(entity)
@@ -428,6 +438,10 @@ class MudeefRepository(
 
     suspend fun deleteArchivedOrder(orderId: String) {
         dao.deleteArchivedOrder(orderId)
+    }
+
+    suspend fun clearAllArchivedOrders() {
+        dao.clearAllArchivedOrders()
     }
 
     suspend fun syncCountrySettings(): Result<List<CountrySetting>> {

@@ -12,7 +12,7 @@ import androidx.room.RoomDatabase
         CartItemEntity::class,
         ArchivedOrderEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 abstract class MudeefDatabase : RoomDatabase() {

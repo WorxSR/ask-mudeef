@@ -56,6 +56,100 @@ data class CountryCurrencyMeta(
     }
 }
 
+data class PaymentMethodOption(
+    val id: String,
+    val labelAr: String,
+    val labelEn: String,
+    val descAr: String,
+    val descEn: String,
+) {
+    fun label(preferArabic: Boolean): String = if (preferArabic) labelAr else labelEn
+    fun description(preferArabic: Boolean): String = if (preferArabic) descAr else descEn
+
+    companion object {
+        fun forCountry(country: CountrySetting): List<PaymentMethodOption> {
+            val codes = country.paymentMethods
+                .map { it.trim().lowercase() }
+                .filter { it.isNotEmpty() }
+                .ifEmpty { CountryCurrencyMeta.forCountry(country.countryCode).paymentMethods }
+                .distinct()
+            return codes.map { forCode(it) }
+        }
+
+        fun forCode(code: String): PaymentMethodOption = when (code.trim().lowercase()) {
+            "cash" -> PaymentMethodOption(
+                id = "cash",
+                labelAr = "الدفع نقداً عند الاستلام",
+                labelEn = "Cash on Delivery",
+                descAr = "ادفع نقداً لمندوب التوصيل عند استلام الطلب",
+                descEn = "Pay cash to the courier upon delivery",
+            )
+            "knet" -> PaymentMethodOption(
+                id = "knet",
+                labelAr = "كي نت (KNET)",
+                labelEn = "KNET",
+                descAr = "بطاقة السحب الآلي المحلية في الكويت",
+                descEn = "Kuwait local debit network",
+            )
+            "mada" -> PaymentMethodOption(
+                id = "mada",
+                labelAr = "مدى (Mada)",
+                labelEn = "Mada",
+                descAr = "بطاقة مدى البنكية في السعودية",
+                descEn = "Saudi local Mada card",
+            )
+            "apple_pay" -> PaymentMethodOption(
+                id = "apple_pay",
+                labelAr = "Apple Pay / الدفع السريع",
+                labelEn = "Express Wallet Pay",
+                descAr = "دفع سريع ومؤمّن عند التوصيل أو التأكيد",
+                descEn = "Fast digital payment on confirmation",
+            )
+            "instapay" -> PaymentMethodOption(
+                id = "instapay",
+                labelAr = "إنستاباي (InstaPay)",
+                labelEn = "InstaPay",
+                descAr = "تحويل فوري عبر شبكة إنستاباي في مصر",
+                descEn = "Instant bank transfer via InstaPay Egypt",
+            )
+            "benefit" -> PaymentMethodOption(
+                id = "benefit",
+                labelAr = "بنفت (Benefit)",
+                labelEn = "BenefitPay",
+                descAr = "الدفع عبر شبكة بنفت في البحرين",
+                descEn = "Bahrain local Benefit network",
+            )
+            "naps" -> PaymentMethodOption(
+                id = "naps",
+                labelAr = "نابس (NAPS)",
+                labelEn = "NAPS",
+                descAr = "بطاقة السحب القطرية NAPS",
+                descEn = "Qatar local NAPS debit card",
+            )
+            "thawani" -> PaymentMethodOption(
+                id = "thawani",
+                labelAr = "ثواني (Thawani)",
+                labelEn = "Thawani Pay",
+                descAr = "محفظة ثواني في سلطنة عُمان",
+                descEn = "Oman Thawani digital payment",
+            )
+            else -> PaymentMethodOption(
+                id = "card",
+                labelAr = "بطاقة بنكية (Visa / Mastercard)",
+                labelEn = "Credit / Debit Card",
+                descAr = "الدفع بالبطاقة البنكية أو جهاز الدفع عند التسليم",
+                descEn = "Pay by credit/debit card or POS terminal at door",
+            )
+        }
+    }
+}
+
+fun formatCurrencyAmount(amount: Double, decimals: Int = 3, currency: String = "KWD"): String {
+    val safeDecimals = decimals.coerceIn(0, 3)
+    val formatted = String.format(java.util.Locale.US, "%.${safeDecimals}f", amount)
+    return if (currency.isBlank()) formatted else "$formatted $currency"
+}
+
 enum class LegalDocumentType {
     TERMS,
     REFUND,
@@ -385,8 +479,17 @@ data class ArchivedOrder(
     val customerArea: String = "",
     val customerAddress: String = "",
     val status: String = "archived",
+    val trackingNumber: String = "",
+    val subtotal: Double = 0.0,
+    val deliveryFee: Double = 0.0,
+    val paymentMethod: String = "cash",
+    val customerName: String = "",
+    val customerPhone: String = "",
     val createdAt: Long = System.currentTimeMillis(),
-)
+) {
+    val isDraft: Boolean
+        get() = status == "archived" || status == "draft_archived"
+}
 
 data class SyncOverview(
     val status: RealtimeStatus = RealtimeStatus.SETUP_REQUIRED,
@@ -582,5 +685,11 @@ fun ArchivedOrderEntity.toDomain(): ArchivedOrder = ArchivedOrder(
     customerArea = customerArea,
     customerAddress = customerAddress,
     status = status,
+    trackingNumber = trackingNumber,
+    subtotal = subtotal,
+    deliveryFee = deliveryFee,
+    paymentMethod = paymentMethod,
+    customerName = customerName,
+    customerPhone = customerPhone,
     createdAt = createdAt,
 )

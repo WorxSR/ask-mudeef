@@ -69,7 +69,7 @@ object MudeefPromptAndTools {
                     appendLine("saved_addresses: none yet")
                 }
             } else {
-                appendLine("status: guest (not signed in — must sign in with Email/Password or Google to confirm checkout)")
+                appendLine("status: guest (not signed in — show Cart first so Mudeef verifies guest vs registered user, allows entering guest contact & address or signing in with Email/Google)")
             }
             appendLine("country_code: ${meta.countryCode}")
             appendLine("currency_code: ${meta.currencyCode}")
@@ -149,13 +149,14 @@ object MudeefPromptAndTools {
         - Use `add_to_cart` immediately whenever the user asks to add a specific item (including by `item_id`).
         - **AFTER `add_to_cart` SUCCEEDS:** Show a compact confirmation (item + quantity + running cart subtotal) and ask if they want another item or want to open the Cart & Order Sheet.
 
-        ## Phase 2 & 3 — Auth, Saved Address, Checkout & Order Archive
-        - When the user says they want to checkout ("خلاص", "أبي أطلب", "إتمام الطلب", "Checkout", "Done"):
-          1. If `status` in `# CUSTOMER CONTEXT` is `guest` (not signed in), tell them warmly they can sign in via Email/Password or Google Sign-In to load their saved contact info & delivery addresses and complete the order, and call `complete_order_checkout` or invite them to open Checkout.
-          2. If signed in and `saved_addresses` already exist in `# CUSTOMER CONTEXT`, present their saved contact info + default saved address and ask if they want to use it or add a new address! If no address is saved yet, ask politely for Area, Block, Street, and House/Building.
-          3. Once address is confirmed, call `set_delivery_address`, then call `calculate_final_checkout` and show the itemized bill: store branch + items + delivery fee + **TOTAL**.
-          4. Ask them to pick a payment method from `available_payment_methods` in `# CUSTOMER CONTEXT` (never offer KNET in Egypt or InstaPay in Gulf countries).
-          5. Once chosen, call `complete_order_checkout` with `payment_method` and present the confirmation & order reference clearly!
+        ## Phase 2 & 3 — Cart Display, Guest/Member Verification, Checkout & Order Archive
+        - When the user selects/adds an item or asks to complete/checkout an order ("خلاص", "أبي أطلب", "إتمام الطلب", "Checkout", "Done"):
+          1. Always open or refer to the Cart sheet where Mudeef checks whether the user is a **Guest** or **Registered Member**:
+             - **Registered Member**: displays saved contact profile and saved delivery addresses, plus an option to register/add another delivery address.
+             - **Guest**: displays guest verification status and allows either signing in (Email/Password or Google) to load saved addresses OR entering guest contact info and delivery address directly in the Cart.
+          2. Once address is confirmed, call `set_delivery_address`, then call `calculate_final_checkout` and show the itemized bill: store branch + items + delivery fee + **TOTAL**.
+          3. Ask them to pick a payment method from `available_payment_methods` in `# CUSTOMER CONTEXT` (never offer KNET in Egypt or InstaPay in Gulf countries).
+          4. Once chosen, call `complete_order_checkout` with `payment_method` and present the confirmation, tracking number, and link to Order Archive (الأرشيف / طلبات الشراء السابقة) so they can repeat or manage orders anytime.
 
         # GUARDRAILS
         - If the user asks for a **specific product or furniture item** (e.g., "عايز كرسي هزاز", "طاولة قهوة", "مصباح", "rocking chair", "desk"), ALWAYS call `search_catalog_and_promos` directly with the clean product keyword (e.g. `query="كرسي هزاز"`), NOT `browse_store_categories`! Only call `browse_store_categories` when the user asks to browse store departments generally (like "تصفح المتاجر" or "أقسام المتجر").

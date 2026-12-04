@@ -1,0 +1,3022 @@
+/**
+ * CartCheckoutPage.tsx – Dedicated Bidirectional Mudeef Commerce Workspace
+ *
+ * Full-page 5-tab hub managed seamlessly with Mudeef Chat:
+ *  1. Catalog & Search Results (الكتالوج والنتائج): Live API search, category drill-down
+ *     with Lucide icons, 3-column product/menu grid, instant add-to-cart + Chat reply sync
+ *  2. Cart (السلة): Qty steppers, remove/clear, archive draft, quick handoff to Customer Data
+ *  3. Customer Data & Address (بيانات العميل والعنوان): Logged-in profile or guest OTP + address
+ *  4. Payment & Completion (الدفع وإتمام الخدمة): Cash / Mudeef Wallet / Payment Link + receipt
+ *  5. Order Archive (الأرشيف): Saved drafts & completed orders with 1-click reorder or delete
+ */
+
+import React, { useState, useEffect, useCallback } from 'react';
+import {
+  X,
+  ShoppingCart,
+  Archive,
+  Trash2,
+  RotateCcw,
+  Plus,
+  Minus,
+  Package,
+  MapPin,
+  Phone,
+  Mail,
+  KeyRound,
+  Wallet,
+  Banknote,
+  CreditCard,
+  CheckCircle2,
+  ExternalLink,
+  Loader2,
+  Search,
+  Clock,
+  Truck,
+  Sparkles,
+  AlertCircle,
+  User,
+  LayoutGrid,
+  MessageCircle,
+  ArrowRight,
+  ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
+  Sofa,
+  Armchair,
+  BedDouble,
+  BedSingle,
+  Laptop,
+  Table2,
+  BookOpen,
+  UtensilsCrossed,
+  Utensils,
+  CookingPot,
+  Lamp,
+  LampFloor,
+  Lightbulb,
+  Layers,
+  Coffee,
+  Tv,
+  DoorClosed,
+  FolderTree,
+  ShieldCheck,
+  Store,
+  Briefcase,
+  Flame,
+  Building2,
+  ScanBarcode,
+} from 'lucide-react';
+import { useCountry } from '../lib/countryContext';
+import { getPaymentMethodsForCountry } from '../lib/paymentMethods';
+
+export type WorkspaceTab = 'catalog' | 'cart' | 'customer' | 'payment' | 'archive';
+export type CatalogEntityType = 'all' | 'restaurant' | 'store' | 'cafe' | 'company';
+export type OfferingKind = 'meal' | 'beverage' | 'service' | 'product';
+
+export interface CatalogEntitySummary {
+  store_id: string;
+  name: string;
+  entity_type: string;
+  area?: string;
+  delivery_fee?: number;
+  eta_mins?: number;
+  is_external_api?: boolean;
+  pos_provider?: string;
+  fulfillment_mode?: 'direct_merchant' | 'concierge_middleman';
+}
+
+export interface CartPageItem {
+  item_id: string;
+  name_ar: string;
+  name_en: string;
+  price: number;
+  qty: number;
+  discounted_price?: number;
+  external_sku?: string;
+  product_url?: string;
+  image_url?: string;
+  source?: string;
+}
+
+export interface CatalogWorkspaceItem {
+  item_id: string;
+  store_id: string;
+  store_name: string;
+  store_area?: string;
+  entity_type?: string;
+  offering_kind?: OfferingKind;
+  category_id?: string;
+  category_name?: string;
+  calories?: number;
+  name: string;
+  desc?: string;
+  price: number;
+  currency_code?: string;
+  discounted_price?: number;
+  promo_title?: string;
+  image_url?: string;
+  external_sku?: string;
+  product_url?: string;
+  in_stock?: boolean;
+  stock_label?: string;
+  fulfillment_mode?: 'direct_merchant' | 'concierge_middleman';
+}
+
+export interface CatalogWorkspaceCategory {
+  id: string;
+  name: string;
+  icon: string;
+  has_children: boolean;
+  child_count: number;
+  query?: string;
+  category_id?: string;
+}
+
+export interface CatalogStoreMeta {
+  store_id: string;
+  store_name: string;
+  pos_provider?: string;
+}
+
+export interface CatalogParentCategory {
+  id: string;
+  name: string;
+  icon: string;
+  query?: string;
+}
+
+export interface ArchivedOrderEntry {
+  archive_id: string;
+  order_id?: string;
+  tracking_number?: string;
+  created_at: string;
+  store_id: string | null;
+  store_name_ar: string;
+  store_name_en: string;
+  country_code: string;
+  currency_code: string;
+  items: CartPageItem[];
+  subtotal: number;
+  delivery_fee: number;
+  discount: number;
+  total: number;
+  payment_method?: string;
+  status: 'confirmed' | 'paid' | 'pending' | 'draft_archived';
+  fulfillment_mode: 'direct_merchant' | 'concierge_middleman';
+  invoice_url?: string;
+  delivery_address?: Record<string, any> | null;
+}
+
+interface CheckoutTotals {
+  items: CartPageItem[];
+  subtotal: number;
+  delivery_fee: number;
+  discount: number;
+  total: number;
+  currency_code: string;
+  store_name_ar: string;
+  store_name_en: string;
+  eta_mins: number;
+  fulfillment_mode: 'direct_merchant' | 'concierge_middleman';
+}
+
+interface CompletedOrderReceipt {
+  ok: boolean;
+  order_id: string;
+  tracking_number: string;
+  invoice_url: string;
+  payment_url?: string;
+  payment_method: string;
+  status: string;
+  total: number;
+  currency_code: string;
+  eta_mins: number;
+  fulfillment_mode: 'direct_merchant' | 'concierge_middleman';
+  concierge_dispatch?: {
+    mode: 'mudeef_middleman';
+    store_branch: string;
+    items_summary: string;
+    status: 'queued_for_runner_pickup';
+  };
+  wallet_balance_remaining?: number;
+}
+
+const LUCIDE_ICON_MAP: Record<string, React.ComponentType<{ size?: number; className?: string }>> = {
+  Sofa,
+  Armchair,
+  BedDouble,
+  BedSingle,
+  Laptop,
+  Table2,
+  BookOpen,
+  UtensilsCrossed,
+  Utensils,
+  CookingPot,
+  Lamp,
+  LampFloor,
+  Lightbulb,
+  Package,
+  Archive,
+  Layers,
+  Sparkles,
+  Coffee,
+  Tv,
+  DoorClosed,
+  FolderTree,
+  Store,
+  Briefcase,
+  Building2,
+};
+
+function WorkspaceCategoryIcon({ name, size = 16 }: { name?: string; size?: number }) {
+  const IconComp = (name && LUCIDE_ICON_MAP[name]) || Package;
+  return <IconComp size={size} className="shrink-0" />;
+}
+
+function EntityTypeIcon({ type, size = 15 }: { type?: string; size?: number }) {
+  if (type === 'restaurant') return <UtensilsCrossed size={size} className="shrink-0" />;
+  if (type === 'cafe') return <Coffee size={size} className="shrink-0" />;
+  if (type === 'company') return <Briefcase size={size} className="shrink-0" />;
+  if (type === 'store') return <Store size={size} className="shrink-0" />;
+  return <Building2 size={size} className="shrink-0" />;
+}
+
+function OfferingPlaceholderIcon({ kind, size = 36 }: { kind?: OfferingKind; size?: number }) {
+  if (kind === 'meal') return <UtensilsCrossed size={size} className="text-amber-300" />;
+  if (kind === 'beverage') return <Coffee size={size} className="text-sky-300" />;
+  if (kind === 'service') return <Briefcase size={size} className="text-violet-300" />;
+  return <Package size={size} className="text-slate-300" />;
+}
+
+interface CartCheckoutPageProps {
+  open: boolean;
+  onClose: () => void;
+  lang: 'ar' | 'en';
+  sessionKey: string;
+  sessionState: Record<string, any> | null;
+  accessToken: string | null;
+  authUserName?: string | null;
+  authUserEmail?: string | null;
+  authUserPhone?: string | null;
+  initialTab?: WorkspaceTab;
+  initialCatalogItems?: CatalogWorkspaceItem[];
+  initialCategories?: CatalogWorkspaceCategory[];
+  initialCategoryStore?: CatalogStoreMeta | null;
+  initialParentCategory?: CatalogParentCategory | null;
+  onSessionSync: (nextSession: Record<string, any>) => void;
+  onCatalogSync?: (payload: {
+    items?: CatalogWorkspaceItem[];
+    categories?: CatalogWorkspaceCategory[];
+    categoryStore?: CatalogStoreMeta | null;
+    parentCategory?: CatalogParentCategory | null;
+  }) => void;
+  onWorkspaceChatEvent?: (event: {
+    userText?: string;
+    agentText: string;
+    quickReplies?: string[];
+  }) => void;
+  onAskChatSearch: () => void;
+}
+
+export default function CartCheckoutPage({
+  open,
+  onClose,
+  lang,
+  sessionKey,
+  sessionState,
+  accessToken,
+  authUserName,
+  authUserEmail,
+  authUserPhone,
+  initialTab = 'catalog',
+  initialCatalogItems = [],
+  initialCategories = [],
+  initialCategoryStore = null,
+  initialParentCategory = null,
+  onSessionSync,
+  onCatalogSync,
+  onWorkspaceChatEvent,
+  onAskChatSearch,
+}: CartCheckoutPageProps) {
+  const { country } = useCountry();
+  const isRTL = lang === 'ar';
+  const decimals = country.currency_decimals ?? 3;
+  const currencySymbol = isRTL ? country.currency_symbol_ar : country.currency_symbol_en;
+  const gatewayLabel = isRTL
+    ? country.payment_gateway_label_ar
+    : country.payment_gateway_label_en;
+
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>(initialTab);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<{
+    type: 'success' | 'error' | 'info';
+    text: string;
+  } | null>(null);
+
+  // Catalog tab state
+  const [searchQuery, setSearchQuery] = useState('');
+  const [entities, setEntities] = useState<CatalogEntitySummary[]>([]);
+  const [selectedEntityType, setSelectedEntityType] = useState<CatalogEntityType>('all');
+  const [selectedStoreId, setSelectedStoreId] = useState<string | null>(
+    initialCategoryStore?.store_id ?? null,
+  );
+  const [catalogItems, setCatalogItems] = useState<CatalogWorkspaceItem[]>(initialCatalogItems);
+  const [categories, setCategories] = useState<CatalogWorkspaceCategory[]>(initialCategories);
+  const [categoryStore, setCategoryStore] = useState<CatalogStoreMeta | null>(initialCategoryStore);
+  const [parentCategory, setParentCategory] = useState<CatalogParentCategory | null>(
+    initialParentCategory,
+  );
+  const [itemQtys, setItemQtys] = useState<Record<string, number>>({});
+  const [mudeefCatalogHint, setMudeefCatalogHint] = useState<string | null>(null);
+
+  // Checkout / Totals state
+  const [totals, setTotals] = useState<CheckoutTotals | null>(null);
+  const [applyLoyalty, setApplyLoyalty] = useState(false);
+
+  // Customer & OTP state
+  const [otpChannel, setOtpChannel] = useState<'phone' | 'email'>('phone');
+  const [otpTarget, setOtpTarget] = useState('');
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpDemoHint, setOtpDemoHint] = useState<string | null>(null);
+  const [otpCode, setOtpCode] = useState('');
+
+  // Delivery address state
+  const [area, setArea] = useState('');
+  const [block, setBlock] = useState('');
+  const [street, setStreet] = useState('');
+  const [house, setHouse] = useState('');
+  const [addressSaved, setAddressSaved] = useState(false);
+
+  // Payment state
+  const [paymentMethod, setPaymentMethod] = useState<string>('cash');
+  const countryPaymentMethods = getPaymentMethodsForCountry(country);
+
+  useEffect(() => {
+    const valid = countryPaymentMethods.some(
+      (m) => m.id === paymentMethod && !m.isDeferred,
+    );
+    if (!valid) {
+      setPaymentMethod('cash');
+    }
+  }, [country.country_code]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [walletInfo, setWalletInfo] = useState<{
+    available: boolean;
+    balance: number;
+    sufficient: boolean;
+    shortfall: number;
+    currency_code: string;
+  } | null>(null);
+  const [completedOrder, setCompletedOrder] = useState<CompletedOrderReceipt | null>(null);
+
+  const cart: CartPageItem[] = Array.isArray(sessionState?.cart) ? sessionState.cart : [];
+  const archivedOrders: ArchivedOrderEntry[] = Array.isArray(sessionState?.archived_orders)
+    ? sessionState.archived_orders
+    : [];
+  const otpVerified = Boolean(sessionState?.otp_verified || accessToken);
+  const loyaltyPts = Number(sessionState?.loyalty_pts ?? 0);
+
+  const callCartAction = useCallback(
+    async (action: string, extraPayload: Record<string, any> = {}) => {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (accessToken) {
+        headers.Authorization = `Bearer ${accessToken}`;
+      }
+      const res = await fetch('/api/chat', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          session_key: sessionKey,
+          country_code: country.country_code,
+          action,
+          session_state: {
+            ...(sessionState ?? {}),
+            country_code: country.country_code,
+          },
+          ...extraPayload,
+        }),
+      });
+      const json = await res.json();
+      if (json?.session) {
+        onSessionSync(json.session);
+      }
+      return json as { ok: boolean; session?: Record<string, any>; data?: any; error?: string };
+    },
+    [accessToken, sessionKey, country.country_code, sessionState, onSessionSync],
+  );
+
+  // Map raw API items into normalized CatalogWorkspaceItem cards
+  const normalizeCatalogItems = useCallback((rawItems: any[]): CatalogWorkspaceItem[] => {
+    return rawItems.map((it: any) => ({
+      item_id: String(it.item_id ?? ''),
+      store_id: String(it.store_id ?? ''),
+      store_name: String(it.store_name ?? ''),
+      ...(it.store_area ? { store_area: String(it.store_area) } : {}),
+      ...(it.entity_type ? { entity_type: String(it.entity_type) } : {}),
+      ...(it.offering_kind ? { offering_kind: it.offering_kind } : {}),
+      ...(it.category_id ? { category_id: String(it.category_id) } : {}),
+      ...(it.category_name ? { category_name: String(it.category_name) } : {}),
+      ...(typeof it.calories === 'number' ? { calories: it.calories } : {}),
+      name: String(it.name ?? ''),
+      ...(it.desc ? { desc: String(it.desc) } : {}),
+      price: Number(it.price ?? 0),
+      ...(it.currency_code ? { currency_code: String(it.currency_code) } : {}),
+      ...(typeof it.promo?.discounted_price === 'number'
+        ? { discounted_price: it.promo.discounted_price, promo_title: it.promo.title }
+        : typeof it.discounted_price === 'number'
+          ? { discounted_price: it.discounted_price }
+          : {}),
+      ...(it.image_url ? { image_url: String(it.image_url) } : {}),
+      ...(it.external_sku ? { external_sku: String(it.external_sku) } : {}),
+      ...(it.product_url ? { product_url: String(it.product_url) } : {}),
+      ...(typeof it.in_stock === 'boolean' ? { in_stock: it.in_stock } : {}),
+      ...(it.stock_label ? { stock_label: String(it.stock_label) } : {}),
+      ...(it.fulfillment_mode ? { fulfillment_mode: it.fulfillment_mode } : {}),
+    }));
+  }, []);
+
+  // Load multi-entity catalog overview (restaurants, stores, cafes, service companies)
+  const loadCatalogOverview = useCallback(
+    async (opts?: {
+      entityType?: CatalogEntityType;
+      storeId?: string | null;
+      categoryId?: string;
+      preserveInitialItems?: boolean;
+    }) => {
+      const nextEntityType = opts?.entityType ?? selectedEntityType;
+      const nextStoreId = opts?.storeId !== undefined ? opts.storeId : selectedStoreId;
+      setBusyAction('catalog_browse');
+      setStatusNotice(null);
+      try {
+        const res = await callCartAction('catalog_overview', {
+          lang,
+          entity_type: nextEntityType,
+          store_id: nextStoreId || undefined,
+          category_id: opts?.categoryId,
+          area: area.trim() || undefined,
+        });
+
+        const payload = res?.data ?? {};
+        const nextEntities: CatalogEntitySummary[] = Array.isArray(payload.entities)
+          ? payload.entities
+          : [];
+        const nextCats: CatalogWorkspaceCategory[] = Array.isArray(payload.categories)
+          ? payload.categories
+          : [];
+        const nextItems = Array.isArray(payload.items) ? normalizeCatalogItems(payload.items) : [];
+        const nextParent = payload.parent_category ?? null;
+        const storeMetaRaw = payload.store_branch;
+        const nextStore: CatalogStoreMeta | null = storeMetaRaw
+          ? {
+              store_id: String(storeMetaRaw.store_id || nextStoreId || ''),
+              store_name:
+                lang === 'ar'
+                  ? String(storeMetaRaw.name_ar || storeMetaRaw.name_en || '')
+                  : String(storeMetaRaw.name_en || storeMetaRaw.name_ar || ''),
+              pos_provider: storeMetaRaw.pos_provider,
+            }
+          : null;
+
+        setEntities(nextEntities);
+        if (nextStoreId) {
+          if (nextStore) {
+            setCategoryStore(nextStore);
+          } else {
+            const matchedEntity = nextEntities.find((e) => e.store_id === nextStoreId);
+            if (matchedEntity) {
+              setCategoryStore({
+                store_id: matchedEntity.store_id,
+                store_name: matchedEntity.name,
+                pos_provider: matchedEntity.pos_provider,
+              });
+            }
+          }
+        } else {
+          setCategoryStore(null);
+        }
+
+        if (!opts?.preserveInitialItems) {
+          setCategories(nextCats);
+          setParentCategory(nextParent);
+          setCatalogItems(nextItems);
+          if (nextItems.length === 0 && nextCats.length === 0 && payload.ikea_error) {
+            setStatusNotice({
+              type: 'info',
+              text: isRTL
+                ? `تعذر جلب بيانات المتجر (${payload.ikea_error})`
+                : `Could not load catalog (${payload.ikea_error})`,
+            });
+          }
+        } else if (categories.length === 0 && nextCats.length > 0) {
+          setCategories(nextCats);
+        }
+
+        onCatalogSync?.({
+          items: opts?.preserveInitialItems ? catalogItems : nextItems,
+          categories: opts?.preserveInitialItems && categories.length > 0 ? categories : nextCats,
+          categoryStore: nextStoreId ? nextStore : null,
+          parentCategory: nextParent,
+        });
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [
+      selectedEntityType,
+      selectedStoreId,
+      callCartAction,
+      lang,
+      area,
+      normalizeCatalogItems,
+      isRTL,
+      onCatalogSync,
+      catalogItems,
+      categories,
+    ],
+  );
+
+  // Drill-down categories or filter catalog by selected category
+  const loadStoreCategories = useCallback(
+    async (opts: {
+      categoryId?: string;
+      store?: CatalogStoreMeta | null;
+      forceSearch?: boolean;
+      query?: string;
+      label?: string;
+    }) => {
+      const targetStoreId = opts.store?.store_id || selectedStoreId || undefined;
+      setBusyAction('catalog_browse');
+      setStatusNotice(null);
+      try {
+        // When browsing all entities together without selecting one specific merchant, filter items directly by category_id
+        if (!targetStoreId && opts.categoryId) {
+          const searchRes = await callCartAction('catalog_search', {
+            query: '',
+            lang,
+            entity_type: selectedEntityType,
+            category_id: opts.categoryId,
+            area: area.trim() || undefined,
+          });
+          const payload = searchRes?.data ?? {};
+          const nextItems = Array.isArray(payload.items) ? normalizeCatalogItems(payload.items) : [];
+          setCatalogItems(nextItems);
+          if (nextItems.length === 0) {
+            setStatusNotice({
+              type: 'info',
+              text: isRTL
+                ? 'لا توجد أصناف أو خدمات مطابقة في هذا التصنيف حالياً.'
+                : 'No offerings found in this category right now.',
+            });
+          }
+          onCatalogSync?.({
+            items: nextItems,
+            categories,
+            categoryStore: null,
+            parentCategory: null,
+          });
+          return;
+        }
+
+        const res = await callCartAction('browse_category', {
+          lang,
+          store_id: targetStoreId,
+          category_id: opts.categoryId,
+          force_search: Boolean(opts.forceSearch),
+          query: opts.query,
+        });
+
+        const payload = res?.data ?? {};
+        const storeMetaRaw = payload.store_branch;
+        const nextStore: CatalogStoreMeta | null = storeMetaRaw
+          ? {
+              store_id: String(storeMetaRaw.store_id || targetStoreId || ''),
+              store_name:
+                lang === 'ar'
+                  ? String(storeMetaRaw.name_ar || storeMetaRaw.name_en || opts.store?.store_name || '')
+                  : String(storeMetaRaw.name_en || storeMetaRaw.name_ar || opts.store?.store_name || ''),
+              pos_provider: storeMetaRaw.pos_provider,
+            }
+          : opts.store ?? null;
+
+        const nextCats: CatalogWorkspaceCategory[] = Array.isArray(payload.categories)
+          ? payload.categories
+          : [];
+        const nextItems = Array.isArray(payload.items) ? normalizeCatalogItems(payload.items) : [];
+        const nextParent = payload.parent_category ?? null;
+
+        if (nextStore) setCategoryStore(nextStore);
+        if (nextCats.length > 0) {
+          setCategories(nextCats);
+          setParentCategory(nextParent);
+        } else if (opts.forceSearch) {
+          setParentCategory(nextParent);
+        }
+
+        if (nextItems.length > 0) {
+          setCatalogItems(nextItems);
+        } else if (opts.forceSearch) {
+          setCatalogItems([]);
+          setStatusNotice({
+            type: 'info',
+            text: payload.ikea_error
+              ? isRTL
+                ? `تعذر جلب البيانات (${payload.ikea_error})`
+                : `Could not load offerings (${payload.ikea_error})`
+              : isRTL
+                ? 'لم يتم العثور على أصناف مطابقة في هذا التصنيف حالياً.'
+                : 'No offerings found in this category right now.',
+          });
+        }
+
+        onCatalogSync?.({
+          items: nextItems.length > 0 ? nextItems : catalogItems,
+          categories: nextCats.length > 0 ? nextCats : categories,
+          categoryStore: nextStore,
+          parentCategory: nextParent,
+        });
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [
+      selectedStoreId,
+      selectedEntityType,
+      area,
+      callCartAction,
+      lang,
+      normalizeCatalogItems,
+      isRTL,
+      onCatalogSync,
+      catalogItems,
+      categories,
+    ],
+  );
+
+  // Direct fast catalog search inside workspace
+  const handleCatalogSearch = useCallback(
+    async (rawQuery: string) => {
+      const q = rawQuery.trim();
+      setSearchQuery(q);
+      if (!q) {
+        await loadCatalogOverview({ entityType: selectedEntityType, storeId: selectedStoreId });
+        return;
+      }
+      setBusyAction('catalog_search');
+      setStatusNotice(null);
+      setMudeefCatalogHint(null);
+      try {
+        const res = await callCartAction('catalog_search', {
+          query: q,
+          lang,
+          store_id: selectedStoreId || categoryStore?.store_id || undefined,
+          entity_type: selectedEntityType,
+          area: area.trim() || undefined,
+        });
+
+        const payload = res?.data ?? {};
+        const storeMetaRaw = payload.store_branch;
+        const nextStore: CatalogStoreMeta | null = storeMetaRaw
+          ? {
+              store_id: String(storeMetaRaw.store_id || ''),
+              store_name:
+                lang === 'ar'
+                  ? String(storeMetaRaw.name_ar || storeMetaRaw.name_en || '')
+                  : String(storeMetaRaw.name_en || storeMetaRaw.name_ar || ''),
+              pos_provider: storeMetaRaw.pos_provider,
+            }
+          : selectedStoreId
+            ? categoryStore
+            : null;
+
+        const nextCats: CatalogWorkspaceCategory[] = Array.isArray(payload.categories)
+          ? payload.categories
+          : [];
+        const nextItems = Array.isArray(payload.items) ? normalizeCatalogItems(payload.items) : [];
+
+        if (nextStore) {
+          setCategoryStore(nextStore);
+          if (nextStore.store_id) setSelectedStoreId(nextStore.store_id);
+        }
+        if (nextCats.length > 0) {
+          setCategories(nextCats);
+          setParentCategory(payload.parent_category ?? null);
+        }
+        setCatalogItems(nextItems);
+
+        if (payload.ikea_not_configured) {
+          setStatusNotice({
+            type: 'error',
+            text:
+              payload.notice ||
+              (isRTL
+                ? 'خدمة البحث اللحظي تحتاج تفعيل RAPIDAPI_KEY في الخادم.'
+                : 'Live search requires RAPIDAPI_KEY configured on server.'),
+          });
+        } else if (payload.ikea_error) {
+          setStatusNotice({
+            type: 'error',
+            text: isRTL
+              ? `تعذر الاتصال بالمتجر: ${payload.ikea_error}`
+              : `Store connection error: ${payload.ikea_error}`,
+          });
+        } else if (nextItems.length === 0 && nextCats.length === 0) {
+          setStatusNotice({
+            type: 'info',
+            text: isRTL
+              ? `لم أجد نتائج لـ "${q}". جرب: بيتزا، لاتيه، تنظيف، كنبة، شاورما.`
+              : `No results found for "${q}". Try: pizza, latte, cleaning, sofa, shawarma.`,
+          });
+        }
+
+        onCatalogSync?.({
+          items: nextItems,
+          categories: nextCats.length > 0 ? nextCats : categories,
+          categoryStore: nextStore,
+          parentCategory: payload.parent_category ?? null,
+        });
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [
+      loadCatalogOverview,
+      selectedEntityType,
+      selectedStoreId,
+      callCartAction,
+      lang,
+      categoryStore,
+      area,
+      normalizeCatalogItems,
+      isRTL,
+      onCatalogSync,
+      categories,
+    ],
+  );
+
+  // Add item from Catalog Grid -> updates cart AND sends bidirectional reply to Chat
+  const handleSelectCatalogProduct = async (prod: CatalogWorkspaceItem) => {
+    const qty = Math.max(1, itemQtys[prod.item_id] ?? 1);
+    const effectivePrice = Number(prod.discounted_price ?? prod.price ?? 0);
+    const skuLabel = prod.external_sku || prod.item_id;
+    const prodCurrency = prod.currency_code || currencySymbol;
+
+    setBusyAction(`add_${prod.item_id}`);
+    setStatusNotice(null);
+    setCompletedOrder(null);
+
+    try {
+      const res = await callCartAction('cart_add_item', {
+        item_id: prod.item_id,
+        qty,
+        fallback_price: effectivePrice,
+        fallback_name: prod.name,
+        fallback_sku: skuLabel,
+      });
+
+      if (res?.ok) {
+        const subtotal = Number(res.data?.subtotal ?? effectivePrice * qty);
+        const mudeefReply = isRTL
+          ? `تم اختيار "${prod.name}" (${qty}×) بسعر ${effectivePrice.toFixed(decimals)} ${prodCurrency} وإضافته لسلتك! 🛒 مجموع السلة: ${subtotal.toFixed(decimals)} ${prodCurrency}. هل تود إضافة منتج آخر أم ننتقل لبيانات العميل والدفع؟`
+          : `Added ${qty}× "${prod.name}" (${effectivePrice.toFixed(decimals)} ${prodCurrency}) to your cart! 🛒 Subtotal: ${subtotal.toFixed(decimals)} ${prodCurrency}. Want to add more items or continue to customer details & payment?`;
+
+        setMudeefCatalogHint(mudeefReply);
+        setStatusNotice({
+          type: 'success',
+          text: isRTL
+            ? `تمت إضافة "${prod.name}" إلى السلة بنجاح ✓`
+            : `"${prod.name}" added to cart ✓`,
+        });
+
+        onWorkspaceChatEvent?.({
+          userText: isRTL
+            ? `اخترت من الكتالوج: ${prod.name}${prod.external_sku ? ` (${prod.external_sku})` : ''} × ${qty}`
+            : `Selected from catalog: ${prod.name}${prod.external_sku ? ` (${prod.external_sku})` : ''} × ${qty}`,
+          agentText: mudeefReply,
+          quickReplies: isRTL
+            ? ['🛒 مراجعة السلة', '👤 بيانات العميل والعنوان', '💳 صفحة الدفع']
+            : ['🛒 Review Cart', '👤 Customer & Address', '💳 Payment Page'],
+        });
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  // Refresh calculation when opening or when cart/loyalty changes
+  const refreshTotals = useCallback(async () => {
+    if (cart.length === 0) {
+      setTotals(null);
+      return;
+    }
+    try {
+      const res = await callCartAction('checkout_calculate', {
+        apply_loyalty: applyLoyalty,
+      });
+      if (res?.ok && res.data) {
+        setTotals(res.data as CheckoutTotals);
+        if (accessToken || sessionState?.user_id) {
+          const wRes = await callCartAction('checkout_check_wallet', {
+            order_total: res.data.total ?? 0,
+          });
+          if (wRes?.ok && wRes.data) {
+            setWalletInfo(wRes.data);
+          }
+        }
+      }
+    } catch {
+      // Non-fatal fallback computed locally
+    }
+  }, [cart.length, applyLoyalty, callCartAction, accessToken, sessionState?.user_id]);
+
+  // Sync incoming props when workspace opens
+  useEffect(() => {
+    if (!open) return;
+    setActiveTab(initialTab);
+    setStatusNotice(null);
+    setMudeefCatalogHint(null);
+    if (initialCatalogItems.length > 0) {
+      setCatalogItems(initialCatalogItems);
+    }
+    if (initialCategories.length > 0) {
+      setCategories(initialCategories);
+    }
+    if (initialCategoryStore) {
+      setCategoryStore(initialCategoryStore);
+      setSelectedStoreId(initialCategoryStore.store_id || null);
+    } else {
+      setSelectedStoreId(null);
+    }
+    setParentCategory(initialParentCategory ?? null);
+  }, [
+    open,
+    initialTab,
+    initialCatalogItems,
+    initialCategories,
+    initialCategoryStore,
+    initialParentCategory,
+  ]);
+
+  // Auto-load universal multi-entity catalog overview when opening Catalog tab
+  useEffect(() => {
+    if (!open || activeTab !== 'catalog') return;
+    if (entities.length === 0 && !busyAction) {
+      const hasInitialFromChat = catalogItems.length > 0 || categories.length > 0;
+      void loadCatalogOverview({
+        entityType: selectedEntityType,
+        storeId: initialCategoryStore?.store_id ?? selectedStoreId,
+        preserveInitialItems: hasInitialFromChat,
+      });
+    }
+  }, [open, activeTab, entities.length]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Hydrate customer & address fields when opening
+  useEffect(() => {
+    if (!open) return;
+    const savedAddr = sessionState?.delivery_address;
+    if (savedAddr && typeof savedAddr === 'object') {
+      const formattedOrArea = savedAddr.area || savedAddr.formatted || '';
+      setArea((prev) => prev || String(formattedOrArea));
+      setBlock((prev) => prev || String(savedAddr.block ?? ''));
+      setStreet((prev) => prev || String(savedAddr.street ?? ''));
+      setHouse((prev) => prev || String(savedAddr.house ?? ''));
+      if (formattedOrArea) setAddressSaved(true);
+    }
+
+    const defaultPhone = sessionState?.phone || authUserPhone || '';
+    const defaultEmail = sessionState?.email || authUserEmail || '';
+    if (!otpTarget) {
+      if (defaultPhone) {
+        setOtpChannel('phone');
+        setOtpTarget(String(defaultPhone));
+      } else if (defaultEmail) {
+        setOtpChannel('email');
+        setOtpTarget(String(defaultEmail));
+      }
+    }
+  }, [open, sessionState, authUserPhone, authUserEmail, otpTarget]);
+
+  useEffect(() => {
+    if (!open) return;
+    void refreshTotals();
+  }, [open, cart.length, applyLoyalty, activeTab]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (!open) return null;
+
+  const localSubtotal = cart.reduce(
+    (s, c) => s + Number(c.discounted_price ?? c.price ?? 0) * c.qty,
+    0,
+  );
+  const displaySubtotal = totals?.subtotal ?? localSubtotal;
+  const displayDelivery = totals?.delivery_fee ?? (country.delivery_fee ?? 1.0);
+  const displayDiscount = totals?.discount ?? 0;
+  const displayTotal =
+    totals?.total ?? Math.max(0, displaySubtotal + displayDelivery - displayDiscount);
+  const displayCurrency = totals?.currency_code || currencySymbol;
+  const isConcierge =
+    totals?.fulfillment_mode === 'concierge_middleman' ||
+    cart.some((c) => c.source === 'ikea_rapidapi' || c.item_id.startsWith('ikea_'));
+  const storeTitle = isRTL
+    ? totals?.store_name_ar ||
+      sessionState?.external_store_meta?.name_ar ||
+      (isConcierge ? 'جهة خارجية (توصيل مُضيف)' : 'المتجر / الجهة المختارة')
+    : totals?.store_name_en ||
+      sessionState?.external_store_meta?.name_en ||
+      (isConcierge ? 'Partner Store (Mudeef Concierge)' : 'Selected Provider');
+  const cartTotalCount = cart.reduce((s, c) => s + c.qty, 0);
+  const BackArrow = isRTL ? ArrowRight : ArrowLeft;
+  const NextArrow = isRTL ? ChevronLeft : ChevronRight;
+
+  // ── Cart & Archive Action Handlers ─────────────────────────────────────────
+
+  const handleUpdateQty = async (itemId: string, nextQty: number) => {
+    setBusyAction(`qty_${itemId}`);
+    setStatusNotice(null);
+    try {
+      await callCartAction('cart_update_qty', { item_id: itemId, qty: nextQty });
+      await refreshTotals();
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRemoveItem = async (itemId: string) => {
+    setBusyAction(`rm_${itemId}`);
+    setStatusNotice(null);
+    try {
+      await callCartAction('cart_remove_item', { item_id: itemId });
+      await refreshTotals();
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleClearCart = async () => {
+    setBusyAction('clear_cart');
+    setStatusNotice(null);
+    try {
+      await callCartAction('cart_clear');
+      setTotals(null);
+      setStatusNotice({
+        type: 'info',
+        text: isRTL ? 'تم تفريغ السلة لبدء طلب جديد.' : 'Cart cleared for a fresh order.',
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleArchiveCurrentCart = async () => {
+    setBusyAction('archive_cart');
+    setStatusNotice(null);
+    try {
+      const res = await callCartAction('cart_archive_current');
+      if (res?.ok) {
+        setTotals(null);
+        setStatusNotice({
+          type: 'success',
+          text: isRTL
+            ? 'تم نقل السلة إلى الأرشيف بنجاح! يمكنك الآن بدء طلب جديد أو استرجاعها لاحقاً.'
+            : 'Current cart archived! You can start a new order or reorder it anytime.',
+        });
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDeleteArchived = async (archiveId: string) => {
+    setBusyAction(`arch_del_${archiveId}`);
+    try {
+      await callCartAction('archive_delete', { archive_id: archiveId });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleClearAllArchive = async () => {
+    setBusyAction('arch_clear_all');
+    try {
+      await callCartAction('archive_clear_all');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleReorderArchived = async (archiveId: string) => {
+    setBusyAction(`arch_reorder_${archiveId}`);
+    setStatusNotice(null);
+    setCompletedOrder(null);
+    try {
+      const res = await callCartAction('archive_reorder', { archive_id: archiveId });
+      if (res?.ok) {
+        setActiveTab('cart');
+        setStatusNotice({
+          type: 'success',
+          text: isRTL
+            ? 'تم تكرار الطلب وإضافة الأصناف إلى السلة بنجاح!'
+            : 'Order items loaded into your cart!',
+        });
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  // ── Customer OTP & Address Handlers ────────────────────────────────────────
+
+  const handleSendOtp = async () => {
+    if (!otpTarget.trim()) return;
+    setBusyAction('send_otp');
+    setStatusNotice(null);
+    try {
+      const res = await callCartAction('checkout_send_otp', {
+        channel: otpChannel,
+        target: otpTarget.trim(),
+      });
+      if (res?.ok) {
+        setOtpSent(true);
+        setOtpDemoHint(res.data?.demo_otp || '1234');
+        setStatusNotice({
+          type: 'info',
+          text: isRTL
+            ? `تم إرسال رمز التحقق (الرمز التجريبي: ${res.data?.demo_otp || '1234'})`
+            : `Verification code sent (Demo code: ${res.data?.demo_otp || '1234'})`,
+        });
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleVerifyOtp = async () => {
+    if (!otpCode.trim()) return;
+    setBusyAction('verify_otp');
+    setStatusNotice(null);
+    try {
+      const res = await callCartAction('checkout_verify_otp', {
+        otp: otpCode.trim(),
+      });
+      if (res?.ok) {
+        setOtpSent(false);
+        setStatusNotice({
+          type: 'success',
+          text: isRTL ? 'تم توثيق بيانات العميل بنجاح ✓' : 'Customer verified successfully ✓',
+        });
+      } else {
+        setStatusNotice({
+          type: 'error',
+          text: isRTL ? 'رمز التحقق غير صحيح. جرب 1234' : 'Invalid OTP code. Try 1234',
+        });
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSaveAddress = async (silent = false): Promise<boolean> => {
+    if (!area.trim()) {
+      if (!silent) {
+        setStatusNotice({
+          type: 'error',
+          text: isRTL ? 'يرجى إدخال اسم المنطقة على الأقل.' : 'Please enter your delivery area.',
+        });
+      }
+      return false;
+    }
+    setBusyAction('save_addr');
+    try {
+      const res = await callCartAction('checkout_save_address', {
+        area: area.trim(),
+        block: block.trim() || '-',
+        street: street.trim() || '-',
+        house: house.trim() || '-',
+      });
+      if (res?.ok) {
+        setAddressSaved(true);
+        if (!silent) {
+          setStatusNotice({
+            type: 'success',
+            text: isRTL ? 'تم حفظ عنوان التوصيل بنجاح ✓' : 'Delivery address saved ✓',
+          });
+        }
+        return true;
+      }
+      return false;
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleProceedToPayment = async () => {
+    setStatusNotice(null);
+    if (!otpVerified) {
+      setStatusNotice({
+        type: 'error',
+        text: isRTL
+          ? 'يرجى إتمام التحقق (OTP) برقم الهاتف أو البريد قبل الانتقال للدفع.'
+          : 'Please complete phone/email verification (OTP) before proceeding to payment.',
+      });
+      return;
+    }
+    if (!area.trim()) {
+      setStatusNotice({
+        type: 'error',
+        text: isRTL
+          ? 'يرجى إدخال عنوان التوصيل (المنطقة على الأقل).'
+          : 'Please enter your delivery area before proceeding to payment.',
+      });
+      return;
+    }
+    const ok = await handleSaveAddress(true);
+    if (ok) {
+      setActiveTab('payment');
+    }
+  };
+
+  // ── Final Payment & Mudeef Order Completion ────────────────────────────────
+
+  const handleCompleteOrder = async () => {
+    setStatusNotice(null);
+    if (cart.length === 0) return;
+
+    if (!otpVerified || !area.trim()) {
+      setActiveTab('customer');
+      setStatusNotice({
+        type: 'error',
+        text: isRTL
+          ? 'يرجى استكمال التحقق وعنوان التوصيل في صفحة بيانات العميل أولاً.'
+          : 'Please complete verification and delivery address in Customer Details first.',
+      });
+      return;
+    }
+
+    setBusyAction('complete_order');
+    try {
+      await callCartAction('checkout_save_address', {
+        area: area.trim(),
+        block: block.trim() || '-',
+        street: street.trim() || '-',
+        house: house.trim() || '-',
+      });
+
+      const res = await callCartAction('checkout_complete', {
+        payment_method: paymentMethod,
+        apply_loyalty: applyLoyalty,
+      });
+
+      if (res?.ok && res.data?.ok) {
+        const receipt = res.data as CompletedOrderReceipt;
+        setCompletedOrder(receipt);
+        setTotals(null);
+
+        const successText = isRTL
+          ? `تم تأكيد طلبك بإدارة مُضيف! رقم التتبع ${receipt.tracking_number} بمبلغ ${Number(receipt.total).toFixed(decimals)} ${receipt.currency_code} وتم حفظ الطلب في الأرشيف.`
+          : `Order confirmed by Mudeef! Tracking #${receipt.tracking_number} (${Number(receipt.total).toFixed(decimals)} ${receipt.currency_code}) saved to Archive.`;
+
+        setStatusNotice({ type: 'success', text: successText });
+
+        onWorkspaceChatEvent?.({
+          agentText:
+            receipt.fulfillment_mode === 'concierge_middleman'
+              ? isRTL
+                ? `🎉 تم استلام طلبك من ${receipt.concierge_dispatch?.store_branch || storeTitle}!\nرقم التتبع: ${receipt.tracking_number}\nالإجمالي: ${Number(receipt.total).toFixed(decimals)} ${receipt.currency_code}\nسيقوم فريق مُضيف بشراء الأصناف وتوصيلها مباشرة لعنوانك خلال ~${receipt.eta_mins} دقيقة.`
+                : `🎉 Your order from ${receipt.concierge_dispatch?.store_branch || storeTitle} is confirmed!\nTracking: ${receipt.tracking_number}\nTotal: ${Number(receipt.total).toFixed(decimals)} ${receipt.currency_code}\nMudeef Concierge will purchase & deliver to your address in ~${receipt.eta_mins} mins.`
+              : successText,
+          quickReplies: isRTL
+            ? ['📦 عرض الأرشيف', '📖 تصفح الكتالوج']
+            : ['📦 Order Archive', '📖 Browse Catalog'],
+        });
+      } else {
+        const reason = res?.data?.reason;
+        setStatusNotice({
+          type: 'error',
+          text:
+            reason === 'insufficient_wallet_balance'
+              ? isRTL
+                ? 'رصيد المحفظة غير كافٍ لإتمام الطلب. اختر الدفع نقداً عند الاستلام أو رابط الدفع.'
+                : 'Insufficient wallet balance. Please select Cash on Delivery or Payment Link.'
+              : res?.error ||
+                (isRTL
+                  ? 'تعذر إتمام الطلب، حاول مرة أخرى.'
+                  : 'Could not complete order. Please try again.'),
+        });
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const verticalTabs: Array<{
+    id: CatalogEntityType;
+    label: string;
+    icon: React.ReactNode;
+  }> = [
+    { id: 'all', label: isRTL ? 'الكل' : 'All', icon: <LayoutGrid size={14} /> },
+    {
+      id: 'restaurant',
+      label: isRTL ? 'مطاعم ووجبات' : 'Restaurants & Food',
+      icon: <UtensilsCrossed size={14} />,
+    },
+    { id: 'store', label: isRTL ? 'متاجر ومنتجات' : 'Retail & Stores', icon: <Store size={14} /> },
+    { id: 'cafe', label: isRTL ? 'مقاهي ومشروبات' : 'Cafes & Drinks', icon: <Coffee size={14} /> },
+    { id: 'company', label: isRTL ? 'خدمات وشركات' : 'Services', icon: <Briefcase size={14} /> },
+  ];
+
+  const quickSearchTags = (() => {
+    if (selectedEntityType === 'restaurant') {
+      return isRTL
+        ? [
+            { label: '🍕 بيتزا', query: 'بيتزا' },
+            { label: '🍔 برغر', query: 'برغر' },
+            { label: '🌯 شاورما', query: 'شاورما' },
+            { label: '🥗 سلطة', query: 'سلطة' },
+          ]
+        : [
+            { label: '🍕 Pizza', query: 'pizza' },
+            { label: '🍔 Burger', query: 'burger' },
+            { label: '🌯 Shawarma', query: 'shawarma' },
+            { label: '🥗 Salad', query: 'salad' },
+          ];
+    }
+    if (selectedEntityType === 'cafe') {
+      return isRTL
+        ? [
+            { label: '☕ لاتيه', query: 'لاتيه' },
+            { label: '🍵 ماتشا', query: 'ماتشا' },
+            { label: '🥐 كرواسان', query: 'كرواسان' },
+          ]
+        : [
+            { label: '☕ Latte', query: 'latte' },
+            { label: '🍵 Matcha', query: 'matcha' },
+            { label: '🥐 Croissant', query: 'croissant' },
+          ];
+    }
+    if (selectedEntityType === 'company') {
+      return isRTL
+        ? [
+            { label: '✨ تنظيف', query: 'تنظيف' },
+            { label: '❄️ صيانة تكييف', query: 'تكييف' },
+            { label: '🧼 غسيل', query: 'غسيل' },
+          ]
+        : [
+            { label: '✨ Cleaning', query: 'cleaning' },
+            { label: '❄️ AC Service', query: 'ac' },
+            { label: '🧼 Wash', query: 'wash' },
+          ];
+    }
+    if (selectedEntityType === 'store') {
+      return isRTL
+        ? [
+            { label: '🛋️ كنبة', query: 'كنبة' },
+            { label: '🪑 طاولة', query: 'طاولة' },
+            { label: '💡 مصباح', query: 'مصباح' },
+            { label: '🛏️ سرير', query: 'سرير' },
+          ]
+        : [
+            { label: '🛋️ Sofa', query: 'sofa' },
+            { label: '🪑 Table', query: 'table' },
+            { label: '💡 Lamp', query: 'lamp' },
+            { label: '🛏️ Bed', query: 'bed' },
+          ];
+    }
+    return isRTL
+      ? [
+          { label: '🍕 بيتزا', query: 'بيتزا' },
+          { label: '☕ لاتيه', query: 'لاتيه' },
+          { label: '✨ تنظيف', query: 'تنظيف' },
+          { label: '🛋️ كنبة', query: 'كنبة' },
+          { label: '🌯 شاورما', query: 'شاورما' },
+        ]
+      : [
+          { label: '🍕 Pizza', query: 'pizza' },
+          { label: '☕ Latte', query: 'latte' },
+          { label: '✨ Cleaning', query: 'cleaning' },
+          { label: '🛋️ Sofa', query: 'sofa' },
+          { label: '🌯 Shawarma', query: 'shawarma' },
+        ];
+  })();
+
+  const getOfferingBadge = (kind?: OfferingKind) => {
+    if (kind === 'meal') {
+      return {
+        label: isRTL ? 'وجبة' : 'Meal',
+        cls: 'bg-amber-100 text-amber-800',
+      };
+    }
+    if (kind === 'beverage') {
+      return {
+        label: isRTL ? 'مشروب' : 'Drink',
+        cls: 'bg-sky-100 text-sky-800',
+      };
+    }
+    if (kind === 'service') {
+      return {
+        label: isRTL ? 'خدمة' : 'Service',
+        cls: 'bg-violet-100 text-violet-800',
+      };
+    }
+    return {
+      label: isRTL ? 'منتج' : 'Product',
+      cls: 'bg-emerald-100 text-emerald-800',
+    };
+  };
+
+  const tabs: Array<{
+    id: WorkspaceTab;
+    label: string;
+    icon: React.ReactNode;
+    badge?: string | number;
+  }> = [
+    {
+      id: 'catalog',
+      label: isRTL ? 'الكتالوج والنتائج' : 'Catalog & Results',
+      icon: <LayoutGrid size={15} />,
+      badge: catalogItems.length > 0 ? catalogItems.length : undefined,
+    },
+    {
+      id: 'cart',
+      label: isRTL ? 'السلة' : 'Cart',
+      icon: <ShoppingCart size={15} />,
+      badge: cartTotalCount > 0 ? cartTotalCount : undefined,
+    },
+    {
+      id: 'customer',
+      label: isRTL ? 'بيانات العميل والعنوان' : 'Customer & Address',
+      icon: <User size={15} />,
+      badge: otpVerified && area.trim() ? '✓' : undefined,
+    },
+    {
+      id: 'payment',
+      label: isRTL ? 'الدفع وإتمام الخدمة' : 'Payment & Dispatch',
+      icon: <CreditCard size={15} />,
+    },
+    {
+      id: 'archive',
+      label: isRTL ? 'الأرشيف' : 'Archive',
+      icon: <Archive size={15} />,
+      badge: archivedOrders.length > 0 ? archivedOrders.length : undefined,
+    },
+  ];
+
+  return (
+    <div
+      dir={isRTL ? 'rtl' : 'ltr'}
+      className="fixed inset-0 z-[70] flex flex-col bg-slate-50 text-slate-900 overflow-hidden"
+    >
+      {/* Top Bar */}
+      <header className="shrink-0 border-b border-slate-200 bg-white shadow-sm">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-sm">
+              <Sparkles size={20} />
+            </div>
+            <div>
+              <h1 className="text-base sm:text-lg font-extrabold text-slate-900 leading-tight">
+                {isRTL
+                  ? 'مركز مُضيف المتكامل للتسوق وإتمام الطلب'
+                  : 'Mudeef Interactive Commerce Hub'}
+              </h1>
+              <p className="text-xs text-slate-500">
+                {isRTL
+                  ? 'انتقال مرن بين الكتالوج، السلة، بياناتك، والدفع مع مزامنة فورية مع محادثة مُضيف'
+                  : 'Seamlessly move between Catalog, Cart, Customer Details, Payment & Live Chat'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onAskChatSearch();
+              }}
+              className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-100 transition"
+            >
+              <MessageCircle size={14} />
+              {isRTL ? 'متابعة في المحادثة' : 'Continue in Chat'}
+            </button>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 transition"
+              aria-label="Close"
+            >
+              <X size={16} />
+              <span className="hidden sm:inline">{isRTL ? 'إغلاق' : 'Close'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* 5 Connected Navigation Tabs */}
+        <div className="mx-auto flex max-w-6xl gap-2 overflow-x-auto px-4 sm:px-6 pb-3 no-scrollbar">
+          {tabs.map((tab) => {
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  setStatusNotice(null);
+                  setActiveTab(tab.id);
+                }}
+                className={`flex shrink-0 items-center gap-2 rounded-xl px-3.5 py-2 text-xs sm:text-sm font-bold transition ${
+                  isActive
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                {tab.icon}
+                <span>{tab.label}</span>
+                {tab.badge !== undefined && (
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-mono ${
+                      isActive
+                        ? 'bg-white/20 text-white'
+                        : 'bg-emerald-100 text-emerald-800'
+                    }`}
+                  >
+                    {tab.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </header>
+
+      {/* Scrollable Workspace Content */}
+      <main className="flex-1 overflow-y-auto px-4 py-6 sm:px-6">
+        <div className="mx-auto max-w-6xl space-y-5">
+          {/* Status Notice */}
+          {statusNotice && (
+            <div
+              className={`flex items-center justify-between gap-2.5 rounded-2xl border px-4 py-3 text-xs sm:text-sm font-semibold ${
+                statusNotice.type === 'success'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  : statusNotice.type === 'error'
+                    ? 'border-rose-200 bg-rose-50 text-rose-800'
+                    : 'border-blue-200 bg-blue-50 text-blue-800'
+              }`}
+            >
+              <div className="flex items-center gap-2.5">
+                {statusNotice.type === 'success' ? (
+                  <CheckCircle2 size={17} className="shrink-0" />
+                ) : (
+                  <AlertCircle size={17} className="shrink-0" />
+                )}
+                <span>{statusNotice.text}</span>
+              </div>
+              {statusNotice.type === 'success' && activeTab === 'catalog' && cart.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('cart')}
+                  className="shrink-0 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 transition"
+                >
+                  {isRTL ? `عرض السلة (${cartTotalCount})` : `View Cart (${cartTotalCount})`}
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* ══════════════════ TAB 1: UNIVERSAL MULTI-ENTITY CATALOG ══════════════════ */}
+          {activeTab === 'catalog' && (
+            <div className="space-y-5">
+              {/* Search Header, Vertical Filter Tabs & Institution Switcher */}
+              <div className="rounded-3xl border border-slate-200 bg-white p-4 sm:p-5 shadow-sm space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-base sm:text-lg font-extrabold text-slate-900 flex items-center gap-2">
+                      <LayoutGrid size={18} className="text-emerald-600" />
+                      {selectedStoreId && categoryStore?.store_name
+                        ? categoryStore.store_name
+                        : isRTL
+                          ? 'الكتالوج الشامل (مطاعم · متاجر · مقاهي · خدمات)'
+                          : 'Universal Catalog (Restaurants · Stores · Cafes · Services)'}
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {isRTL
+                        ? 'تصفح أي مطعم، متجر، مقهى أو مزود خدمة في مُضيف — واختر وجبة أو منتجاً أو خدمة ليكمل معك مُضيف فوراً.'
+                        : 'Explore any restaurant, store, cafe, or service provider in Mudeef and add meals, items, or services seamlessly.'}
+                    </p>
+                  </div>
+
+                  {cartTotalCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('cart')}
+                      className="flex shrink-0 items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 transition"
+                    >
+                      <ShoppingCart size={14} />
+                      {isRTL
+                        ? `السلة (${cartTotalCount}) · ${displaySubtotal.toFixed(decimals)} ${displayCurrency}`
+                        : `Cart (${cartTotalCount}) · ${displaySubtotal.toFixed(decimals)} ${displayCurrency}`}
+                    </button>
+                  )}
+                </div>
+
+                {/* Business Vertical Tabs */}
+                <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
+                  {verticalTabs.map((vt) => {
+                    const activeVt = selectedEntityType === vt.id;
+                    return (
+                      <button
+                        key={vt.id}
+                        type="button"
+                        disabled={Boolean(busyAction)}
+                        onClick={() => {
+                          setSelectedEntityType(vt.id);
+                          setSelectedStoreId(null);
+                          setCategoryStore(null);
+                          setSearchQuery('');
+                          void loadCatalogOverview({ entityType: vt.id, storeId: null });
+                        }}
+                        className={`flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition disabled:opacity-50 ${
+                          activeVt
+                            ? 'bg-emerald-600 text-white shadow-sm'
+                            : 'border border-slate-200 bg-slate-50 text-slate-700 hover:border-emerald-300 hover:bg-emerald-50'
+                        }`}
+                      >
+                        {vt.icon}
+                        <span>{vt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Institution / Entity Switcher Bar */}
+                {entities.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-slate-500">
+                        {isRTL ? 'الجهات والمؤسسات المتاحة:' : 'Available Providers & Merchants:'}
+                      </span>
+                      {selectedStoreId && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedStoreId(null);
+                            setCategoryStore(null);
+                            setSearchQuery('');
+                            void loadCatalogOverview({ entityType: selectedEntityType, storeId: null });
+                          }}
+                          className="text-[11px] font-bold text-emerald-700 hover:underline"
+                        >
+                          {isRTL ? 'عرض جميع الجهات' : 'Show all providers'}
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
+                      <button
+                        type="button"
+                        disabled={Boolean(busyAction)}
+                        onClick={() => {
+                          setSelectedStoreId(null);
+                          setCategoryStore(null);
+                          setSearchQuery('');
+                          void loadCatalogOverview({ entityType: selectedEntityType, storeId: null });
+                        }}
+                        className={`flex shrink-0 items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold transition disabled:opacity-50 ${
+                          !selectedStoreId
+                            ? 'border-emerald-500 bg-emerald-50 text-emerald-900'
+                            : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-300'
+                        }`}
+                      >
+                        <Building2 size={14} className="text-emerald-600" />
+                        <span>
+                          {isRTL ? `جميع الجهات (${entities.length})` : `All Providers (${entities.length})`}
+                        </span>
+                      </button>
+
+                      {entities.map((ent) => {
+                        const isSelectedEnt = selectedStoreId === ent.store_id;
+                        return (
+                          <button
+                            key={ent.store_id}
+                            type="button"
+                            disabled={Boolean(busyAction)}
+                            onClick={() => {
+                              setSelectedStoreId(ent.store_id);
+                              setSearchQuery('');
+                              void loadCatalogOverview({
+                                entityType: selectedEntityType,
+                                storeId: ent.store_id,
+                              });
+                            }}
+                            className={`flex shrink-0 items-center gap-2 rounded-xl border px-3 py-2 text-start transition disabled:opacity-50 ${
+                              isSelectedEnt
+                                ? 'border-emerald-500 bg-emerald-50 text-emerald-900 shadow-sm'
+                                : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:bg-slate-50'
+                            }`}
+                          >
+                            <span
+                              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+                                isSelectedEnt
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-slate-100 text-emerald-700'
+                              }`}
+                            >
+                              <EntityTypeIcon type={ent.entity_type} size={14} />
+                            </span>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-xs font-bold truncate max-w-[160px]">
+                                  {ent.name}
+                                </span>
+                                {ent.is_external_api && (
+                                  <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold text-amber-800">
+                                    {isRTL ? 'وسيط' : 'Live API'}
+                                  </span>
+                                )}
+                              </div>
+                              {(ent.area || ent.eta_mins) && (
+                                <p className="text-[10px] text-slate-500 truncate">
+                                  {ent.area || ''}
+                                  {ent.area && ent.eta_mins ? ' · ' : ''}
+                                  {ent.eta_mins
+                                    ? isRTL
+                                      ? `~${ent.eta_mins} د`
+                                      : `~${ent.eta_mins}m`
+                                    : ''}
+                                </p>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Search Input */}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleCatalogSearch(searchQuery);
+                  }}
+                  className="flex gap-2"
+                >
+                  <div className="relative flex-1">
+                    <Search
+                      size={16}
+                      className={`absolute top-1/2 -translate-y-1/2 text-slate-400 ${
+                        isRTL ? 'right-3.5' : 'left-3.5'
+                      }`}
+                    />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder={
+                        isRTL
+                          ? 'ابحث عن وجبة، مشروب، منتج، أو خدمة (مثلاً: بيتزا، لاتيه، تنظيف، كنبة)...'
+                          : 'Search meals, drinks, products, or services (e.g. pizza, latte, cleaning, sofa)...'
+                      }
+                      className={`w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 text-sm text-slate-900 outline-none focus:border-emerald-500 focus:bg-white transition ${
+                        isRTL ? 'pr-10 pl-3' : 'pl-10 pr-3'
+                      }`}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStatusNotice({
+                        type: 'info',
+                        text: isRTL
+                          ? 'ميزة البحث بالكاميرا أو مسح الباركود / QR غير مفعلة حالياً — سيتم تفعيلها قريباً.'
+                          : 'Camera, Barcode & QR product search is not enabled yet — coming soon.',
+                      });
+                    }}
+                    className="flex h-[42px] w-[42px] items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-500 hover:bg-slate-100 hover:text-slate-700 transition shrink-0"
+                    title={
+                      isRTL
+                        ? 'بحث بالباركود / QR أو صورة المنتج (قريباً)'
+                        : 'Search by Barcode / QR or product photo (Coming soon)'
+                    }
+                    aria-label={isRTL ? 'مسح باركود أو صورة' : 'Scan barcode or photo'}
+                  >
+                    <ScanBarcode size={18} />
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={busyAction === 'catalog_search'}
+                    className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-5 py-2.5 text-xs sm:text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-40 transition shrink-0"
+                  >
+                    {busyAction === 'catalog_search' ? (
+                      <Loader2 size={15} className="animate-spin" />
+                    ) : (
+                      <Search size={15} />
+                    )}
+                    {isRTL ? 'بحث' : 'Search'}
+                  </button>
+                </form>
+
+                {/* Quick Search Suggestions */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-semibold text-slate-500">
+                    {isRTL ? 'بحث سريع:' : 'Quick search:'}
+                  </span>
+                  {quickSearchTags.map((tag) => (
+                    <button
+                      key={tag.query}
+                      type="button"
+                      disabled={Boolean(busyAction)}
+                      onClick={() => void handleCatalogSearch(tag.query)}
+                      className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-800 transition disabled:opacity-40"
+                    >
+                      {tag.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Interactive Category Drill-Down Bar */}
+              {(categories.length > 0 || parentCategory) && (
+                <div className="rounded-3xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      {parentCategory && (
+                        <button
+                          type="button"
+                          disabled={Boolean(busyAction)}
+                          onClick={() => void loadStoreCategories({ store: categoryStore })}
+                          className="flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-700 hover:bg-emerald-100 transition disabled:opacity-40"
+                        >
+                          <BackArrow size={13} />
+                          {isRTL ? 'التصنيفات الرئيسية' : 'All Categories'}
+                        </button>
+                      )}
+                      <h3 className="text-sm font-extrabold text-slate-800">
+                        {parentCategory
+                          ? parentCategory.name
+                          : isRTL
+                            ? 'تصفح الأقسام والتصنيفات'
+                            : 'Browse Categories'}
+                      </h3>
+                    </div>
+
+                    {parentCategory?.query && (
+                      <button
+                        type="button"
+                        disabled={Boolean(busyAction)}
+                        onClick={() =>
+                          void loadStoreCategories({
+                            categoryId: parentCategory.id,
+                            store: categoryStore,
+                            forceSearch: true,
+                            query: parentCategory.query,
+                            label: parentCategory.name,
+                          })
+                        }
+                        className="rounded-lg bg-slate-100 px-3 py-1 text-xs font-bold text-slate-700 hover:bg-emerald-50 hover:text-emerald-700 transition"
+                      >
+                        {isRTL ? 'عرض كل منتجات القسم' : 'Load All in Category'}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+                    {categories.map((cat) => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        disabled={Boolean(busyAction)}
+                        onClick={() =>
+                          void loadStoreCategories({
+                            categoryId: cat.category_id || cat.id,
+                            store: categoryStore,
+                            forceSearch: !cat.has_children,
+                            query: cat.query || cat.name,
+                            label: cat.name,
+                          })
+                        }
+                        className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-start transition hover:border-emerald-400 hover:bg-emerald-50/70 disabled:opacity-40"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white text-emerald-700 border border-slate-200">
+                            <WorkspaceCategoryIcon name={cat.icon} size={16} />
+                          </span>
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-bold text-slate-900">{cat.name}</p>
+                            {cat.has_children && (
+                              <p className="text-[10px] text-slate-500">
+                                {isRTL ? `${cat.child_count} أقسام فرعية` : `${cat.child_count} groups`}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                        <NextArrow size={14} className="shrink-0 text-slate-400" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Mudeef Bidirectional Assistant Prompt after selecting an item */}
+              {mudeefCatalogHint && (
+                <div className="rounded-2xl border border-emerald-300 bg-emerald-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white text-base">
+                      🌿
+                    </div>
+                    <p className="text-xs sm:text-sm font-semibold text-emerald-950 leading-relaxed">
+                      {mudeefCatalogHint}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('cart')}
+                      className="rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700 transition"
+                    >
+                      {isRTL ? 'مراجعة السلة' : 'Review Cart'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('customer')}
+                      className="rounded-xl border border-emerald-300 bg-white px-3.5 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100 transition"
+                    >
+                      {isRTL ? 'بيانات العميل والدفع' : 'Customer & Checkout'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onAskChatSearch();
+                      }}
+                      className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 transition"
+                    >
+                      {isRTL ? 'مناقشة في الشات' : 'Discuss in Chat'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Loading indicator for catalog */}
+              {(busyAction === 'catalog_search' || busyAction === 'catalog_browse') && (
+                <div className="flex items-center justify-center gap-2.5 rounded-3xl border border-slate-200 bg-white p-8 text-sm font-semibold text-slate-600">
+                  <Loader2 size={20} className="animate-spin text-emerald-600" />
+                  <span>
+                    {isRTL ? 'جاري جلب أحدث المنتجات والأسعار...' : 'Loading latest products & prices...'}
+                  </span>
+                </div>
+              )}
+
+              {/* Spacious 3-Column Product & Menu Grid */}
+              {catalogItems.length > 0 && busyAction !== 'catalog_search' && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between px-1">
+                    <h3 className="text-sm font-extrabold text-slate-800">
+                      {isRTL
+                        ? `النتائج المعروضة (${catalogItems.length})`
+                        : `Showing ${catalogItems.length} Results`}
+                    </h3>
+                    <span className="text-xs text-slate-500">
+                      {isRTL ? 'اضغط "إضافة للسلة" ليقوم مُضيف بتجهيز طلبك' : 'Select any item to sync with your cart & Mudeef'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {catalogItems.map((prod) => {
+                      const effectivePrice = Number(prod.discounted_price ?? prod.price ?? 0);
+                      const prodCurrency = prod.currency_code || currencySymbol;
+                      const qty = Math.max(1, itemQtys[prod.item_id] ?? 1);
+                      const isAdding = busyAction === `add_${prod.item_id}`;
+                      const offeringBadge = getOfferingBadge(prod.offering_kind);
+
+                      return (
+                        <div
+                          key={prod.item_id}
+                          className="flex flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm transition hover:border-emerald-400 hover:shadow-md"
+                        >
+                          <div className="relative flex h-48 w-full items-center justify-center bg-slate-50 p-4">
+                            {prod.image_url ? (
+                              <img
+                                src={prod.image_url}
+                                alt={prod.name}
+                                loading="lazy"
+                                className="h-full w-full object-contain"
+                              />
+                            ) : (
+                              <OfferingPlaceholderIcon kind={prod.offering_kind} size={38} />
+                            )}
+                            <span
+                              className={`absolute top-3 ${isRTL ? 'right-3' : 'left-3'} rounded-lg px-2 py-0.5 text-[10px] font-bold ${offeringBadge.cls}`}
+                            >
+                              {offeringBadge.label}
+                            </span>
+                            {prod.stock_label && (
+                              <span
+                                className={`absolute top-3 ${isRTL ? 'left-3' : 'right-3'} rounded-lg px-2 py-0.5 text-[10px] font-bold ${
+                                  prod.in_stock === false
+                                    ? 'bg-rose-100 text-rose-700'
+                                    : 'bg-emerald-100 text-emerald-800'
+                                }`}
+                              >
+                                {prod.stock_label}
+                              </span>
+                            )}
+                            {prod.store_name && (
+                              <span
+                                className={`absolute bottom-2.5 ${isRTL ? 'right-3' : 'left-3'} flex items-center gap-1 rounded-lg bg-white/95 px-2 py-0.5 text-[10px] font-bold text-slate-700 border border-slate-200`}
+                              >
+                                <EntityTypeIcon type={prod.entity_type} size={11} />
+                                <span>{prod.store_name}</span>
+                                {prod.store_area && (
+                                  <span className="text-slate-400">· {prod.store_area}</span>
+                                )}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-1 flex-col justify-between p-4 gap-3">
+                            <div className="space-y-1.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {prod.category_name && (
+                                  <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                                    {prod.category_name}
+                                  </span>
+                                )}
+                                {prod.promo_title && (
+                                  <span className="rounded-md bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                                    {prod.promo_title}
+                                  </span>
+                                )}
+                              </div>
+                              <h4 className="text-sm font-extrabold text-slate-900 line-clamp-2 leading-snug">
+                                {prod.name}
+                              </h4>
+                              {prod.desc && (
+                                <p className="text-xs text-slate-500 line-clamp-2">{prod.desc}</p>
+                              )}
+                              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                                {prod.calories !== undefined && prod.calories > 0 && (
+                                  <span className="inline-flex items-center gap-1 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                                    <Flame size={11} />
+                                    {isRTL ? `${prod.calories} سعرة` : `${prod.calories} kcal`}
+                                  </span>
+                                )}
+                                {prod.external_sku && (
+                                  <span className="font-mono text-[11px] text-slate-400">
+                                    {isRTL ? `رقم الصنف: ${prod.external_sku}` : `SKU: ${prod.external_sku}`}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="space-y-3 pt-2 border-t border-slate-100">
+                              <div className="flex items-baseline justify-between gap-2">
+                                <span className="font-mono text-base font-extrabold text-emerald-700">
+                                  {effectivePrice.toFixed(decimals)} {prodCurrency}
+                                </span>
+                                {prod.discounted_price !== undefined && prod.discounted_price < prod.price && (
+                                  <span className="font-mono text-xs text-slate-400 line-through">
+                                    {prod.price.toFixed(decimals)}
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="flex items-center gap-2">
+                                <div className="flex items-center rounded-xl border border-slate-200 bg-slate-50 p-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setItemQtys((prev) => ({
+                                        ...prev,
+                                        [prod.item_id]: Math.max(1, (prev[prod.item_id] ?? 1) - 1),
+                                      }))
+                                    }
+                                    className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-600 hover:bg-white transition"
+                                  >
+                                    <Minus size={13} />
+                                  </button>
+                                  <span className="w-7 text-center font-mono text-xs font-bold text-slate-900">
+                                    {qty}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setItemQtys((prev) => ({
+                                        ...prev,
+                                        [prod.item_id]: (prev[prod.item_id] ?? 1) + 1,
+                                      }))
+                                    }
+                                    className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-600 hover:bg-white transition"
+                                  >
+                                    <Plus size={13} />
+                                  </button>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  disabled={Boolean(busyAction) || prod.in_stock === false}
+                                  onClick={() => void handleSelectCatalogProduct(prod)}
+                                  className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-40 transition"
+                                >
+                                  {isAdding ? (
+                                    <Loader2 size={14} className="animate-spin" />
+                                  ) : (
+                                    <Plus size={14} />
+                                  )}
+                                  {prod.offering_kind === 'service'
+                                    ? isRTL
+                                      ? 'حجز وإضافة للسلة'
+                                      : 'Add Service'
+                                    : isRTL
+                                      ? 'اختيار وإضافة للسلة'
+                                      : 'Add to Cart'}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ══════════════════ TAB 2: CART ══════════════════ */}
+          {activeTab === 'cart' && (
+            <>
+              {cart.length === 0 ? (
+                <div className="mx-auto max-w-xl rounded-3xl border border-slate-200 bg-white p-8 text-center shadow-sm space-y-4">
+                  <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-slate-100 text-slate-400">
+                    <ShoppingCart size={30} />
+                  </div>
+                  <h2 className="text-lg font-extrabold text-slate-900">
+                    {isRTL ? 'سلتك فارغة حالياً' : 'Your Cart is Currently Empty'}
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-500">
+                    {isRTL
+                      ? 'استعرض الوجبات، المنتجات، المشروبات أو الخدمات في صفحة الكتالوج، أو كرر طلباً سابقاً من الأرشيف.'
+                      : 'Browse meals, products, drinks, or services in the Catalog tab, or repeat an order from Archive.'}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('catalog')}
+                      className="flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-xs sm:text-sm font-bold text-white hover:bg-emerald-700 transition"
+                    >
+                      <LayoutGrid size={15} />
+                      {isRTL ? 'الانتقال لصفحة الكتالوج' : 'Open Catalog Page'}
+                    </button>
+                    {archivedOrders.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('archive')}
+                        className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-5 py-2.5 text-xs sm:text-sm font-bold text-slate-700 hover:bg-slate-100 transition"
+                      >
+                        <Archive size={15} />
+                        {isRTL
+                          ? `عرض الأرشيف (${archivedOrders.length})`
+                          : `Open Archive (${archivedOrders.length})`}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                  <div className="lg:col-span-8 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <h2 className="text-base font-extrabold text-slate-900">{storeTitle}</h2>
+                          {isConcierge && (
+                            <span className="rounded-lg bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-800">
+                              {isRTL ? 'وسيط مُضيف' : 'Concierge'}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-1.5">
+                          <Clock size={12} />
+                          {isRTL
+                            ? `الوقت التقديري للتوصيل: ~${totals?.eta_mins ?? (isConcierge ? 120 : 35)} دقيقة`
+                            : `Estimated delivery: ~${totals?.eta_mins ?? (isConcierge ? 120 : 35)} mins`}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('catalog')}
+                          className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-700 hover:bg-emerald-100 transition"
+                        >
+                          <Plus size={13} />
+                          {isRTL ? 'إضافة أصناف أخرى' : 'Add More Items'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={Boolean(busyAction)}
+                          onClick={handleArchiveCurrentCart}
+                          className="flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800 hover:bg-amber-100 transition disabled:opacity-50"
+                        >
+                          <Archive size={13} />
+                          {isRTL ? 'أرشفة لطلب جديد' : 'Archive'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={Boolean(busyAction)}
+                          onClick={handleClearCart}
+                          className="flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100 transition disabled:opacity-50"
+                        >
+                          <Trash2 size={13} />
+                          {isRTL ? 'مسح السلة' : 'Clear'}
+                        </button>
+                      </div>
+                    </div>
+
+                    {isConcierge && (
+                      <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5 text-xs text-emerald-900 flex items-start gap-2.5">
+                        <Truck size={16} className="shrink-0 mt-0.5 text-emerald-700" />
+                        <span>
+                          {isRTL
+                            ? `فريق مُضيف يعمل كوسيط شخصي لشراء الأصناف من ${storeTitle} وتوصيلها لباب بيتك مع متابعة كاملة.`
+                            : `Mudeef Concierge purchases items from ${storeTitle} on your behalf and delivers directly to your door.`}
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="divide-y divide-slate-100">
+                      {cart.map((item) => {
+                        const unitPrice = Number(item.discounted_price ?? item.price ?? 0);
+                        const lineTotal = unitPrice * item.qty;
+                        const itemBusy =
+                          busyAction === `qty_${item.item_id}` ||
+                          busyAction === `rm_${item.item_id}`;
+
+                        return (
+                          <div
+                            key={item.item_id}
+                            className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 py-4 first:pt-1 last:pb-1"
+                          >
+                            <div className="flex items-center gap-3.5 min-w-0">
+                              <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 p-1 overflow-hidden">
+                                {item.image_url ? (
+                                  <img
+                                    src={item.image_url}
+                                    alt={isRTL ? item.name_ar : item.name_en}
+                                    className="h-full w-full object-contain"
+                                  />
+                                ) : (
+                                  <Package size={24} className="text-slate-300" />
+                                )}
+                              </div>
+                              <div className="min-w-0 space-y-1">
+                                <p className="text-sm font-bold text-slate-900 line-clamp-2">
+                                  {isRTL ? item.name_ar : item.name_en}
+                                </p>
+                                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                                  {item.external_sku && (
+                                    <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-600">
+                                      {isRTL ? `رقم الصنف: ${item.external_sku}` : `SKU: ${item.external_sku}`}
+                                    </span>
+                                  )}
+                                  <span className="font-mono font-semibold text-emerald-700">
+                                    {unitPrice.toFixed(decimals)} {displayCurrency}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                              <div className="flex items-center rounded-xl border border-slate-200 bg-slate-50 p-1">
+                                <button
+                                  type="button"
+                                  disabled={itemBusy}
+                                  onClick={() => handleUpdateQty(item.item_id, item.qty - 1)}
+                                  className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-600 hover:bg-white transition disabled:opacity-40"
+                                >
+                                  <Minus size={14} />
+                                </button>
+                                <span className="w-8 text-center font-mono text-xs font-bold text-slate-900">
+                                  {item.qty}
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={itemBusy}
+                                  onClick={() => handleUpdateQty(item.item_id, item.qty + 1)}
+                                  className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-600 hover:bg-white transition disabled:opacity-40"
+                                >
+                                  <Plus size={14} />
+                                </button>
+                              </div>
+
+                              <div className="min-w-[84px] text-end font-mono text-sm font-extrabold text-slate-900">
+                                {lineTotal.toFixed(decimals)} {displayCurrency}
+                              </div>
+
+                              <button
+                                type="button"
+                                disabled={itemBusy}
+                                onClick={() => handleRemoveItem(item.item_id)}
+                                className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition disabled:opacity-40"
+                              >
+                                <Trash2 size={15} />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Summary + Step CTA */}
+                  <div className="lg:col-span-4 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+                    <h3 className="text-sm font-extrabold text-slate-900">
+                      {isRTL ? 'ملخص السلة' : 'Cart Summary'}
+                    </h3>
+                    <div className="space-y-2 text-xs sm:text-sm">
+                      <div className="flex justify-between text-slate-600">
+                        <span>{isRTL ? 'مجموع المنتجات' : 'Subtotal'}</span>
+                        <span className="font-mono font-semibold">
+                          {Number(displaySubtotal).toFixed(decimals)} {displayCurrency}
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-slate-600">
+                        <span>{isRTL ? 'رسوم التوصيل التقديرية' : 'Est. Delivery'}</span>
+                        <span className="font-mono font-semibold">
+                          {Number(displayDelivery).toFixed(decimals)} {displayCurrency}
+                        </span>
+                      </div>
+                      <div className="flex justify-between border-t border-slate-200 pt-2.5 text-base font-extrabold text-slate-900">
+                        <span>{isRTL ? 'الإجمالي المتوقع' : 'Est. Total'}</span>
+                        <span className="font-mono text-emerald-700">
+                          {Number(displayTotal).toFixed(decimals)} {displayCurrency}
+                        </span>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('customer')}
+                      className="flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 py-3 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-700 transition"
+                    >
+                      <span>{isRTL ? 'التالي: بيانات العميل والعنوان' : 'Next: Customer & Address'}</span>
+                      <NextArrow size={17} />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('catalog')}
+                      className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-100 transition"
+                    >
+                      <LayoutGrid size={14} />
+                      {isRTL ? 'العودة لتصفح الكتالوج' : 'Back to Catalog'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          {/* ══════════════════ TAB 3: CUSTOMER DATA & ADDRESS ══════════════════ */}
+          {activeTab === 'customer' && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              {/* Identity / Stored Customer Profile / Guest OTP */}
+              <div className="lg:col-span-6 rounded-3xl border border-slate-200 bg-white p-5 sm:p-6 shadow-sm space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+                    <User size={18} className="text-emerald-600" />
+                    {isRTL ? 'بيانات العميل والتحقق' : 'Customer Profile & Verification'}
+                  </h2>
+                  {otpVerified && (
+                    <span className="flex items-center gap-1 rounded-lg bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
+                      <ShieldCheck size={13} />
+                      {isRTL ? 'موثق ✓' : 'Verified ✓'}
+                    </span>
+                  )}
+                </div>
+
+                {accessToken ? (
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 space-y-2.5 text-xs sm:text-sm">
+                    <p className="font-bold text-emerald-900">
+                      {isRTL ? 'بيانات حسابك المسجلة في مُضيف:' : 'Your Registered Mudeef Account:'}
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-slate-700">
+                      <div>
+                        <span className="text-[11px] text-slate-500 block">
+                          {isRTL ? 'الاسم' : 'Name'}
+                        </span>
+                        <span className="font-bold">{authUserName || (isRTL ? 'عضو مُضيف' : 'Mudeef Member')}</span>
+                      </div>
+                      {(authUserPhone || sessionState?.phone) && (
+                        <div>
+                          <span className="text-[11px] text-slate-500 block">
+                            {isRTL ? 'الهاتف' : 'Phone'}
+                          </span>
+                          <span className="font-mono font-bold" dir="ltr">
+                            {authUserPhone || sessionState?.phone}
+                          </span>
+                        </div>
+                      )}
+                      {(authUserEmail || sessionState?.email) && (
+                        <div className="sm:col-span-2">
+                          <span className="text-[11px] text-slate-500 block">
+                            {isRTL ? 'البريد الإلكتروني' : 'Email'}
+                          </span>
+                          <span className="font-mono font-semibold" dir="ltr">
+                            {authUserEmail || sessionState?.email}
+                          </span>
+                        </div>
+                      )}
+                      <div>
+                        <span className="text-[11px] text-slate-500 block">
+                          {isRTL ? 'رصيد المحفظة' : 'Wallet Balance'}
+                        </span>
+                        <span className="font-mono font-bold text-emerald-700">
+                          {Number(walletInfo?.balance ?? sessionState?.wallet_balance ?? 0).toFixed(decimals)}{' '}
+                          {displayCurrency}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[11px] text-slate-500 block">
+                          {isRTL ? 'نقاط الولاء' : 'Loyalty Points'}
+                        </span>
+                        <span className="font-mono font-bold text-amber-700">{loyaltyPts}</span>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {otpVerified ? (
+                      <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-xs sm:text-sm text-emerald-900">
+                        <p className="font-bold">
+                          {isRTL ? 'تم التحقق من بيانات الضيف بنجاح ✓' : 'Guest verification completed ✓'}
+                        </p>
+                        <p className="mt-1 font-mono" dir="ltr">
+                          {sessionState?.phone || sessionState?.email || otpTarget}
+                        </p>
+                      </div>
+                    ) : (
+                      <>
+                        <p className="text-xs text-slate-500">
+                          {isRTL
+                            ? 'أدخل رقم الهاتف أو البريد الإلكتروني لتأكيد الطلب وإرسال تفاصيل التتبع والفاتورة.'
+                            : 'Enter your phone number or email to verify your order and receive tracking updates.'}
+                        </p>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setOtpChannel('phone')}
+                            className={`flex-1 flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-bold border transition ${
+                              otpChannel === 'phone'
+                                ? 'border-emerald-500 bg-emerald-50 text-emerald-800'
+                                : 'border-slate-200 text-slate-600'
+                            }`}
+                          >
+                            <Phone size={13} />
+                            {isRTL ? 'رقم الهاتف' : 'Phone'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setOtpChannel('email')}
+                            className={`flex-1 flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-bold border transition ${
+                              otpChannel === 'email'
+                                ? 'border-emerald-500 bg-emerald-50 text-emerald-800'
+                                : 'border-slate-200 text-slate-600'
+                            }`}
+                          >
+                            <Mail size={13} />
+                            {isRTL ? 'البريد الإلكتروني' : 'Email'}
+                          </button>
+                        </div>
+
+                        <div className="flex gap-2">
+                          <input
+                            type={otpChannel === 'phone' ? 'tel' : 'email'}
+                            value={otpTarget}
+                            onChange={(e) => setOtpTarget(e.target.value)}
+                            placeholder={
+                              otpChannel === 'phone'
+                                ? isRTL
+                                  ? 'مثال: 99887766'
+                                  : 'e.g. 99887766'
+                                : 'name@example.com'
+                            }
+                            className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 outline-none focus:border-emerald-500 focus:bg-white"
+                            dir="ltr"
+                          />
+                          <button
+                            type="button"
+                            disabled={!otpTarget.trim() || busyAction === 'send_otp'}
+                            onClick={handleSendOtp}
+                            className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-40 transition"
+                          >
+                            {busyAction === 'send_otp' ? (
+                              <Loader2 size={14} className="animate-spin" />
+                            ) : isRTL ? (
+                              'إرسال الرمز'
+                            ) : (
+                              'Send OTP'
+                            )}
+                          </button>
+                        </div>
+
+                        {otpSent && (
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              value={otpCode}
+                              onChange={(e) =>
+                                setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 4))
+                              }
+                              placeholder={otpDemoHint ? `OTP: ${otpDemoHint}` : '1234'}
+                              className="flex-1 rounded-xl border border-purple-200 bg-purple-50/50 px-3 py-2 text-center font-mono text-sm font-bold tracking-widest text-slate-900 outline-none focus:border-purple-500"
+                              dir="ltr"
+                            />
+                            <button
+                              type="button"
+                              disabled={otpCode.length < 4 || busyAction === 'verify_otp'}
+                              onClick={handleVerifyOtp}
+                              className="rounded-xl bg-purple-600 px-4 py-2 text-xs font-bold text-white hover:bg-purple-700 disabled:opacity-40 transition"
+                            >
+                              {busyAction === 'verify_otp' ? (
+                                <Loader2 size={14} className="animate-spin" />
+                              ) : isRTL ? (
+                                'تحقق'
+                              ) : (
+                                'Verify'
+                              )}
+                            </button>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Delivery Address Form */}
+              <div className="lg:col-span-6 rounded-3xl border border-slate-200 bg-white p-5 sm:p-6 shadow-sm space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+                    <MapPin size={18} className="text-emerald-600" />
+                    {isRTL ? 'عنوان التوصيل المحفوظ أو المدخل' : 'Saved or Entered Delivery Address'}
+                  </h2>
+                  {addressSaved && area.trim() && (
+                    <span className="text-xs font-bold text-emerald-700">
+                      {isRTL ? 'محفوظ ✓' : 'Saved ✓'}
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="col-span-2">
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      {isRTL ? 'المنطقة / المدينة *' : 'Area / City *'}
+                    </label>
+                    <input
+                      type="text"
+                      value={area}
+                      onChange={(e) => {
+                        setArea(e.target.value);
+                        setAddressSaved(false);
+                      }}
+                      placeholder={isRTL ? 'مثال: السالمية / قرطبة' : 'e.g. Salmiya'}
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 outline-none focus:border-emerald-500 focus:bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      {isRTL ? 'القطعة' : 'Block'}
+                    </label>
+                    <input
+                      type="text"
+                      value={block}
+                      onChange={(e) => {
+                        setBlock(e.target.value);
+                        setAddressSaved(false);
+                      }}
+                      placeholder={isRTL ? 'مثال: 4' : 'Block'}
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 outline-none focus:border-emerald-500 focus:bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      {isRTL ? 'الشارع' : 'Street'}
+                    </label>
+                    <input
+                      type="text"
+                      value={street}
+                      onChange={(e) => {
+                        setStreet(e.target.value);
+                        setAddressSaved(false);
+                      }}
+                      placeholder={isRTL ? 'مثال: 12' : 'Street'}
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 outline-none focus:border-emerald-500 focus:bg-white"
+                    />
+                  </div>
+                  <div className="col-span-2">
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      {isRTL ? 'المنزل / البناية / الشقة' : 'House / Building / Apt'}
+                    </label>
+                    <input
+                      type="text"
+                      value={house}
+                      onChange={(e) => {
+                        setHouse(e.target.value);
+                        setAddressSaved(false);
+                      }}
+                      placeholder={isRTL ? 'مثال: منزل 18 أو شقة 5' : 'House 18 / Apt 5'}
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 outline-none focus:border-emerald-500 focus:bg-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    disabled={!area.trim() || busyAction === 'save_addr'}
+                    onClick={() => void handleSaveAddress(false)}
+                    className="flex-1 rounded-xl border border-slate-200 bg-slate-50 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-40 transition"
+                  >
+                    {busyAction === 'save_addr' ? (
+                      <Loader2 size={14} className="mx-auto animate-spin" />
+                    ) : isRTL ? (
+                      'حفظ العنوان'
+                    ) : (
+                      'Save Address'
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleProceedToPayment()}
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 py-2.5 text-xs sm:text-sm font-extrabold text-white hover:bg-emerald-700 transition"
+                  >
+                    <span>{isRTL ? 'التالي: صفحة الدفع' : 'Next: Payment'}</span>
+                    <NextArrow size={16} />
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ══════════════════ TAB 4: PAYMENT & DISPATCH ══════════════════ */}
+          {activeTab === 'payment' && (
+            <>
+              {completedOrder ? (
+                <div className="mx-auto max-w-2xl rounded-3xl border border-emerald-200 bg-white p-6 sm:p-8 shadow-sm space-y-5">
+                  <div className="flex items-center gap-3">
+                    <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-700">
+                      <CheckCircle2 size={28} />
+                    </div>
+                    <div>
+                      <h2 className="text-lg sm:text-xl font-extrabold text-slate-900">
+                        {isRTL ? 'تم تأكيد طلبك بنجاح!' : 'Your Order is Confirmed!'}
+                      </h2>
+                      <p className="text-xs sm:text-sm text-slate-500">
+                        {isRTL
+                          ? 'تم تفريغ السلة وحفظ نسخة من الطلب في الأرشيف لتكراره مستقبلاً.'
+                          : 'Your cart is now clean and this order has been saved to your Archive.'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-2xl bg-slate-50 p-4 border border-slate-100">
+                    <div>
+                      <p className="text-[11px] font-semibold text-slate-500">
+                        {isRTL ? 'رقم التتبع' : 'Tracking #'}
+                      </p>
+                      <p className="font-mono text-sm font-extrabold text-emerald-700 mt-0.5">
+                        {completedOrder.tracking_number}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] font-semibold text-slate-500">
+                        {isRTL ? 'الإجمالي' : 'Total'}
+                      </p>
+                      <p className="font-mono text-sm font-extrabold text-slate-900 mt-0.5">
+                        {Number(completedOrder.total).toFixed(decimals)} {completedOrder.currency_code}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] font-semibold text-slate-500">
+                        {isRTL ? 'الوقت المتوقع' : 'Est. Delivery'}
+                      </p>
+                      <p className="text-sm font-bold text-slate-800 mt-0.5">
+                        {completedOrder.eta_mins} {isRTL ? 'دقيقة' : 'mins'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {completedOrder.fulfillment_mode === 'concierge_middleman' && (
+                    <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs sm:text-sm text-amber-900 flex items-start gap-2.5">
+                      <Truck size={18} className="shrink-0 mt-0.5 text-amber-700" />
+                      <div>
+                        <p className="font-bold">
+                          {isRTL
+                            ? 'توصيل مُضيف الشخصي (وسيط الشراء والتوصيل)'
+                            : 'Mudeef Concierge Middleman Dispatch'}
+                        </p>
+                        <p className="text-xs text-amber-800 mt-0.5">
+                          {isRTL
+                            ? `سيقوم فريق مُضيف بالتوجه إلى ${completedOrder.concierge_dispatch?.store_branch || 'الفرع'} وشراء الأصناف وتوصيلها مباشرة لعنوانك.`
+                            : `A Mudeef runner will purchase your items from ${completedOrder.concierge_dispatch?.store_branch || 'the store'} and deliver directly to you.`}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap gap-2.5 pt-2">
+                    {completedOrder.payment_url && (
+                      <a
+                        href={completedOrder.payment_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center gap-2 rounded-xl bg-orange-500 px-4 py-2.5 text-xs sm:text-sm font-bold text-white hover:bg-orange-600 transition"
+                      >
+                        <ExternalLink size={15} />
+                        {isRTL ? `ادفع عبر ${gatewayLabel}` : `Pay via ${gatewayLabel}`}
+                      </a>
+                    )}
+                    {completedOrder.invoice_url && (
+                      <a
+                        href={completedOrder.invoice_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs sm:text-sm font-bold text-white hover:bg-emerald-700 transition"
+                      >
+                        <ExternalLink size={15} />
+                        {isRTL ? 'عرض الفاتورة والتتبع' : 'View Invoice & Track'}
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('archive')}
+                      className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs sm:text-sm font-bold text-slate-700 hover:bg-slate-100 transition"
+                    >
+                      <Archive size={15} />
+                      {isRTL ? 'عرض في الأرشيف' : 'View in Archive'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCompletedOrder(null);
+                        setActiveTab('catalog');
+                      }}
+                      className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs sm:text-sm font-bold text-emerald-700 hover:bg-emerald-100 transition"
+                    >
+                      <LayoutGrid size={15} />
+                      {isRTL ? 'بدء طلب جديد' : 'Start New Order'}
+                    </button>
+                  </div>
+                </div>
+              ) : cart.length === 0 ? (
+                <div className="mx-auto max-w-xl rounded-3xl border border-slate-200 bg-white p-8 text-center shadow-sm space-y-4">
+                  <CreditCard size={34} className="mx-auto text-slate-300" />
+                  <h2 className="text-base font-extrabold text-slate-900">
+                    {isRTL ? 'لا توجد أصناف جاهزة للدفع' : 'No Active Items to Pay For'}
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    {isRTL
+                      ? 'أضف منتجات من صفحة الكتالوج أو كرر طلباً من الأرشيف للانتقال لصفحة الدفع.'
+                      : 'Add items from Catalog or repeat an order from Archive to proceed with payment.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('catalog')}
+                    className="rounded-xl bg-emerald-600 px-5 py-2.5 text-xs font-bold text-white hover:bg-emerald-700 transition"
+                  >
+                    {isRTL ? 'تصفح الكتالوج' : 'Browse Catalog'}
+                  </button>
+                </div>
+              ) : (
+                <div className="mx-auto max-w-3xl rounded-3xl border border-slate-200 bg-white p-6 shadow-sm space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-4">
+                    <div>
+                      <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+                        {isRTL ? 'الدفع وإتمام الطلب بإدارة مُضيف' : 'Payment & Mudeef Order Dispatch'}
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {storeTitle} ·{' '}
+                        {area.trim()
+                          ? `${area}${block ? ` · ق ${block}` : ''}`
+                          : isRTL
+                            ? 'لم يتم تحديد العنوان بعد'
+                            : 'Address pending'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('customer')}
+                      className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100 transition"
+                    >
+                      {isRTL ? 'تعديل البيانات / العنوان' : 'Edit Customer / Address'}
+                    </button>
+                  </div>
+
+                  {/* Invoice Summary */}
+                  <div className="rounded-2xl bg-slate-50 p-4 border border-slate-100 space-y-2 text-xs sm:text-sm">
+                    <div className="flex justify-between text-slate-600">
+                      <span>
+                        {isRTL
+                          ? `مجموع الأصناف (${cartTotalCount})`
+                          : `Items Subtotal (${cartTotalCount})`}
+                      </span>
+                      <span className="font-mono font-semibold">
+                        {Number(displaySubtotal).toFixed(decimals)} {displayCurrency}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-slate-600">
+                      <span>{isRTL ? 'رسوم التوصيل والخدمة' : 'Delivery & Service Fee'}</span>
+                      <span className="font-mono font-semibold">
+                        {Number(displayDelivery).toFixed(decimals)} {displayCurrency}
+                      </span>
+                    </div>
+                    {loyaltyPts > 0 && (
+                      <label className="flex items-center justify-between rounded-xl bg-emerald-50 px-3 py-2 text-xs text-emerald-900 cursor-pointer border border-emerald-200">
+                        <span className="flex items-center gap-2 font-semibold">
+                          <input
+                            type="checkbox"
+                            checked={applyLoyalty}
+                            onChange={(e) => setApplyLoyalty(e.target.checked)}
+                            className="rounded accent-emerald-600"
+                          />
+                          {isRTL
+                            ? `استخدام نقاط الولاء (${loyaltyPts} نقطة)`
+                            : `Use Loyalty Points (${loyaltyPts} pts)`}
+                        </span>
+                        {displayDiscount > 0 && (
+                          <span className="font-mono font-bold text-emerald-700">
+                            -{Number(displayDiscount).toFixed(decimals)} {displayCurrency}
+                          </span>
+                        )}
+                      </label>
+                    )}
+                    <div className="flex justify-between border-t border-slate-200 pt-2.5 text-base font-extrabold text-slate-900">
+                      <span>{isRTL ? 'الإجمالي النهائي' : 'Final Total'}</span>
+                      <span className="font-mono text-emerald-700">
+                        {Number(displayTotal).toFixed(decimals)} {displayCurrency}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Payment Options (Country-Filtered) */}
+                  <div className="space-y-2.5">
+                    {countryPaymentMethods.map((method) => {
+                      const isSelected = paymentMethod === method.id;
+                      const isDisabled = Boolean(method.isDeferred);
+                      const MethodIcon =
+                        method.id === 'cash'
+                          ? Banknote
+                          : method.id === 'wallet'
+                            ? Wallet
+                            : CreditCard;
+                      const subtitle =
+                        method.id === 'wallet'
+                          ? walletInfo?.available
+                            ? `${isRTL ? 'الرصيد المتاح:' : 'Balance:'} ${walletInfo.balance.toFixed(decimals)} ${walletInfo.currency_code}`
+                            : isRTL
+                              ? 'متاحة للأعضاء المسجلين'
+                              : 'Available for signed-in members'
+                          : isRTL
+                            ? method.descAr
+                            : method.descEn;
+
+                      return (
+                        <label
+                          key={method.id}
+                          className={`flex items-center justify-between rounded-2xl border p-3.5 transition ${
+                            isDisabled
+                              ? 'border-slate-200 bg-slate-50/70 opacity-60 cursor-not-allowed'
+                              : isSelected
+                                ? 'border-emerald-500 bg-emerald-50/70 cursor-pointer'
+                                : 'border-slate-200 hover:bg-slate-50 cursor-pointer'
+                          }`}
+                        >
+                          <div className="flex items-center gap-3">
+                            <input
+                              type="radio"
+                              name="payment_method"
+                              disabled={isDisabled}
+                              checked={isSelected}
+                              onChange={() => {
+                                if (!isDisabled) setPaymentMethod(method.id);
+                              }}
+                              className="accent-emerald-600"
+                            />
+                            <MethodIcon size={18} className={isDisabled ? 'text-slate-400' : 'text-emerald-700'} />
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <p className="text-xs sm:text-sm font-bold text-slate-900">
+                                  {isRTL ? method.labelAr : method.labelEn}
+                                </p>
+                                {isDisabled && (
+                                  <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                                    {isRTL ? 'قريباً' : 'Coming Soon'}
+                                  </span>
+                                )}
+                              </div>
+                              {subtitle && (
+                                <p className="text-[11px] text-slate-500">{subtitle}</p>
+                              )}
+                            </div>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={Boolean(busyAction)}
+                    onClick={handleCompleteOrder}
+                    className="flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 py-3.5 text-sm font-extrabold text-white shadow-md hover:bg-emerald-700 disabled:opacity-50 transition"
+                  >
+                    {busyAction === 'complete_order' ? (
+                      <Loader2 size={18} className="animate-spin" />
+                    ) : (
+                      <CheckCircle2 size={18} />
+                    )}
+                    {isRTL ? 'تأكيد وإتمام الطلب بإدارة مُضيف' : 'Confirm & Complete with Mudeef'}
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+
+          {/* ══════════════════ TAB 5: ORDER ARCHIVE ══════════════════ */}
+          {activeTab === 'archive' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-4 shadow-sm">
+                <div>
+                  <h2 className="text-base font-extrabold text-slate-900">
+                    {isRTL ? 'أرشيف الطلبات والمسودات المحفوظة' : 'Archived & Previous Orders'}
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {isRTL
+                      ? 'يمكنك تكرار أي طلب سابق بنقرة واحدة إلى السلة أو حذفه من الأرشيف.'
+                      : 'Reorder any previous order straight into your cart or delete entries anytime.'}
+                  </p>
+                </div>
+
+                {archivedOrders.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={Boolean(busyAction)}
+                    onClick={handleClearAllArchive}
+                    className="flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100 transition disabled:opacity-50"
+                  >
+                    <Trash2 size={14} />
+                    {isRTL ? 'حذف كل الأرشيف' : 'Clear All Archive'}
+                  </button>
+                )}
+              </div>
+
+              {archivedOrders.length === 0 ? (
+                <div className="rounded-3xl border border-slate-200 bg-white p-10 text-center shadow-sm space-y-3">
+                  <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-100 text-slate-400">
+                    <Archive size={26} />
+                  </div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    {isRTL ? 'الأرشيف فارغ' : 'No Archived Orders Yet'}
+                  </h3>
+                  <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto">
+                    {isRTL
+                      ? 'أي طلب تكمله أو سلة تؤرشفها من صفحة السلة ستظهر هنا لتتمكن من إدارتها أو تكرارها لاحقاً.'
+                      : 'Completed orders and archived drafts will appear here so you can repeat or manage them anytime.'}
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {archivedOrders.map((entry) => {
+                    const isDraft = entry.status === 'draft_archived';
+                    const formattedDate = new Date(entry.created_at).toLocaleString(
+                      isRTL ? 'ar-KW' : 'en-US',
+                      { dateStyle: 'medium', timeStyle: 'short' },
+                    );
+
+                    return (
+                      <div
+                        key={entry.archive_id}
+                        className="flex flex-col justify-between rounded-3xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
+                      >
+                        <div className="space-y-3">
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <h3 className="text-sm font-extrabold text-slate-900">
+                                  {isRTL ? entry.store_name_ar : entry.store_name_en}
+                                </h3>
+                                <span
+                                  className={`rounded-lg px-2 py-0.5 text-[10px] font-bold ${
+                                    isDraft
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'bg-emerald-100 text-emerald-800'
+                                  }`}
+                                >
+                                  {isDraft
+                                    ? isRTL
+                                      ? 'مسودة محفوظة'
+                                      : 'Saved Draft'
+                                    : entry.status === 'paid'
+                                      ? isRTL
+                                        ? 'مدفوع ومؤكد'
+                                        : 'Paid & Confirmed'
+                                      : isRTL
+                                        ? 'طلب مؤكد'
+                                        : 'Confirmed Order'}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-500 mt-1 flex items-center gap-2">
+                                <span>{formattedDate}</span>
+                                {entry.tracking_number && (
+                                  <span className="font-mono font-bold text-emerald-700">
+                                    #{entry.tracking_number}
+                                  </span>
+                                )}
+                              </p>
+                            </div>
+
+                            <div className="text-end shrink-0">
+                              <p className="font-mono text-sm font-extrabold text-emerald-700">
+                                {Number(entry.total).toFixed(decimals)} {entry.currency_code}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="rounded-2xl bg-slate-50 p-3 space-y-2 border border-slate-100">
+                            {entry.items.map((it) => {
+                              const unitP = Number(it.discounted_price ?? it.price ?? 0);
+                              return (
+                                <div
+                                  key={`${entry.archive_id}_${it.item_id}`}
+                                  className="flex items-center justify-between gap-2 text-xs"
+                                >
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    {it.image_url ? (
+                                      <img
+                                        src={it.image_url}
+                                        alt=""
+                                        className="h-7 w-7 rounded object-contain bg-white border border-slate-200 shrink-0"
+                                      />
+                                    ) : (
+                                      <Package size={14} className="text-slate-400 shrink-0" />
+                                    )}
+                                    <span className="truncate font-semibold text-slate-800">
+                                      {isRTL ? it.name_ar : it.name_en} × {it.qty}
+                                    </span>
+                                  </div>
+                                  <span className="font-mono font-bold text-slate-700 shrink-0">
+                                    {(unitP * it.qty).toFixed(decimals)} {entry.currency_code}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={Boolean(busyAction)}
+                              onClick={() => handleReorderArchived(entry.archive_id)}
+                              className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700 transition disabled:opacity-50"
+                            >
+                              <RotateCcw size={13} />
+                              {isRTL ? 'تكرار الطلب' : 'Repeat Order'}
+                            </button>
+
+                            {entry.invoice_url && (
+                              <a
+                                href={entry.invoice_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 transition"
+                              >
+                                <ExternalLink size={12} />
+                                {isRTL ? 'الفاتورة' : 'Invoice'}
+                              </a>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={Boolean(busyAction)}
+                            onClick={() => handleDeleteArchived(entry.archive_id)}
+                            className="flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100 transition disabled:opacity-50"
+                          >
+                            <Trash2 size={13} />
+                            {isRTL ? 'حذف' : 'Delete'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </main>
+    </div>
+  );
+}

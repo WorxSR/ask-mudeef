@@ -18,6 +18,7 @@ import com.example.data.model.DeliveryAddress
 import com.example.data.model.SavedAddress
 import com.example.data.model.SyncOverview
 import com.example.data.model.UserSession
+import com.example.data.model.formatCurrencyAmount
 import com.example.data.remote.AuthConfig
 import com.example.data.remote.GeminiConfig
 import com.example.data.remote.GoogleSignInHelper
@@ -57,6 +58,7 @@ data class MudeefUiState(
     val chatMessages: List<ChatMessage> = emptyList(),
     val cartItems: List<CartItem> = emptyList(),
     val archivedOrders: List<ArchivedOrder> = emptyList(),
+    val lastCompletedOrder: ArchivedOrder? = null,
     val syncOverview: SyncOverview = SyncOverview(),
     val activeFilter: CatalogFilter = CatalogFilter.ALL,
     val availableOnly: Boolean = false,
@@ -82,10 +84,13 @@ data class MudeefUiState(
     val isDetectingCountry: Boolean = false,
     val isSupabaseConfigured: Boolean = SupabaseConfig.current().isConfigured,
     val isGeminiConfigured: Boolean = GeminiConfig.current().isConfigured,
+    val cartDeliveryFee: Double = 0.0,
+    val cartEtaMins: Int = 35,
 ) {
     val activeCountry: CountrySetting get() = countryResolution.activeCountry
     val cartCount: Int get() = cartItems.sumOf { it.qty }
     val cartSubtotal: Double get() = cartItems.sumOf { it.lineTotal }
+    val cartTotal: Double get() = cartSubtotal + cartDeliveryFee
     val cartCurrency: String get() = cartItems.firstOrNull()?.currency ?: activeCountry.currencyCode
 }
 
@@ -107,6 +112,7 @@ class MudeefViewModel(
     private val deliveryAddress = MutableStateFlow<DeliveryAddress?>(null)
     private val isCartSheetOpen = MutableStateFlow(false)
     private val cartSheetTab = MutableStateFlow(CartSheetTab.CART)
+    private val lastCompletedOrder = MutableStateFlow<ArchivedOrder?>(null)
 
     private val isAuthScreenOpen = MutableStateFlow(false)
     private val isAccountSheetOpen = MutableStateFlow(false)
@@ -120,7 +126,9 @@ class MudeefViewModel(
 
     private val toolExecutor = object : MudeefToolExecutor {
         override suspend fun addToCart(item: CatalogItem, qty: Int): CartAddResult =
-            repository.addToCart(item, qty)
+            repository.addToCart(item, qty).also {
+                lastCompletedOrder.value = null
+            }
 
         override suspend fun clearCart() {
             repository.clearCart()
@@ -136,7 +144,7 @@ class MudeefViewModel(
             deliveryFee: Double,
         ): String? {
             val user = authRepository.currentUser.value ?: return null
-            return repository.submitOrSaveOrder(
+            val saved = repository.submitOrSaveOrder(
                 customerArea = area,
                 customerAddress = address,
                 paymentMethod = paymentMethod,
@@ -146,7 +154,11 @@ class MudeefViewModel(
                 customerEmail = user.email,
                 userId = user.userId,
                 userAccessToken = user.accessToken,
-            )?.status
+            )
+            if (saved != null) {
+                lastCompletedOrder.value = saved
+            }
+            return saved?.status
         }
 
         override suspend fun cacheExternalItems(items: List<CatalogItem>) {
@@ -172,6 +184,7 @@ class MudeefViewModel(
         val area: String,
         val cartOpen: Boolean,
         val cartTab: CartSheetTab,
+        val completedOrder: ArchivedOrder?,
     )
 
     private data class DataBundle(
@@ -219,15 +232,16 @@ class MudeefViewModel(
         combine(isArabic, isSpeechMuted) { arabic, muted -> arabic to muted },
         guestArea,
         isCartSheetOpen,
-        cartSheetTab,
-    ) { sending, langAndMute, area, cartOpen, cartTab ->
+        combine(cartSheetTab, lastCompletedOrder) { tab, completed -> tab to completed },
+    ) { sending, langAndMute, area, cartOpen, cartTabAndCompleted ->
         ChatSessionParams(
             sending = sending,
             arabic = langAndMute.first,
             speechMuted = langAndMute.second,
             area = area,
             cartOpen = cartOpen,
-            cartTab = cartTab,
+            cartTab = cartTabAndCompleted.first,
+            completedOrder = cartTabAndCompleted.second,
         )
     }
 
@@ -321,6 +335,22 @@ class MudeefViewModel(
             matchesType && matchesAvail && matchesQuery
         }
 
+        val cartStoreId = data.cart.firstOrNull()?.storeId.orEmpty()
+        val matchingStore = if (cartStoreId.isNotBlank()) {
+            data.catalog.firstOrNull {
+                it.id == "store:$cartStoreId" || it.storeId == cartStoreId
+            }
+        } else {
+            null
+        }
+        val country = authFlags.countryBundle.resolution.activeCountry
+        val resolvedDeliveryFee = if (data.cart.isEmpty()) {
+            0.0
+        } else {
+            matchingStore?.deliveryFee ?: country.defaultDeliveryFee ?: 0.0
+        }
+        val resolvedEtaMins = matchingStore?.avgEtaMins ?: 35
+
         MudeefUiState(
             selectedTab = params.tab,
             catalog = data.catalog,
@@ -328,6 +358,7 @@ class MudeefViewModel(
             chatMessages = data.messages,
             cartItems = data.cart,
             archivedOrders = data.archived,
+            lastCompletedOrder = session.completedOrder,
             syncOverview = data.overview,
             activeFilter = params.filter,
             availableOnly = params.availableOnly,
@@ -353,6 +384,8 @@ class MudeefViewModel(
             isDetectingCountry = authFlags.countryBundle.detecting,
             isSupabaseConfigured = SupabaseConfig.current().isConfigured,
             isGeminiConfigured = GeminiConfig.current().isConfigured,
+            cartDeliveryFee = resolvedDeliveryFee,
+            cartEtaMins = resolvedEtaMins,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -396,10 +429,15 @@ class MudeefViewModel(
 
     fun closeCartSheet() {
         isCartSheetOpen.value = false
+        lastCompletedOrder.value = null
     }
 
     fun switchCartSheetTab(tab: CartSheetTab) {
         cartSheetTab.value = tab
+    }
+
+    fun dismissCompletedOrder() {
+        lastCompletedOrder.value = null
     }
 
     fun openAccountOrAuth() {
@@ -803,18 +841,20 @@ class MudeefViewModel(
         }
     }
 
-    fun selectItemToCart(item: CatalogItem) {
+    fun selectItemToCart(item: CatalogItem, openCartImmediately: Boolean = true) {
         if (isSending.value) return
         val arabic = isArabic.value
+        val decimals = uiState.value.activeCountry.currencyDecimals
         viewModelScope.launch {
+            lastCompletedOrder.value = null
             val result = repository.addToCart(item)
             val displayName = item.displayName(arabic)
             val skuText = item.externalSku.takeIf { it.isNotBlank() }?.let {
                 if (arabic) " (رقم الصنف: $it)" else " (SKU: $it)"
             }.orEmpty()
-            val priceFormatted = String.format(Locale.US, "%.3f", result.addedItem.unitPrice)
-            val subtotalFormatted = String.format(Locale.US, "%.3f", result.subtotal)
             val currency = result.addedItem.currency
+            val priceFormatted = formatCurrencyAmount(result.addedItem.unitPrice, decimals, currency)
+            val subtotalFormatted = formatCurrencyAmount(result.subtotal, decimals, currency)
 
             repository.saveUserMessage(
                 if (arabic) "اخترت: $displayName$skuText" else "Selected: $displayName$skuText",
@@ -829,14 +869,14 @@ class MudeefViewModel(
                 ""
             }
             val agentText = if (arabic) {
-                "تمت إضافة \"$displayName\"$skuText بسعر $priceFormatted $currency إلى السلة بنجاح! 🛒$replacedNote\n\nمجموع السلة الحالي: $subtotalFormatted $currency (${result.itemCount} صنف)."
+                "تمت إضافة \"$displayName\"$skuText بسعر $priceFormatted إلى السلة بنجاح! 🛒$replacedNote\n\nمجموع السلة الحالي: $subtotalFormatted (${result.itemCount} صنف)."
             } else {
-                "Added \"$displayName\"$skuText for $priceFormatted $currency to your cart! 🛒$replacedNote\n\nCurrent subtotal: $subtotalFormatted $currency (${result.itemCount} items)."
+                "Added \"$displayName\"$skuText for $priceFormatted to your cart! 🛒$replacedNote\n\nCurrent subtotal: $subtotalFormatted (${result.itemCount} items)."
             }
             val replies = if (arabic) {
-                listOf("🛒 فتح السلة والأرشيف", "🗑️ مسح السلة")
+                listOf("🛒 فتح السلة والأرشيف", "📦 عرض الأرشيف", "🗑️ مسح السلة")
             } else {
-                listOf("🛒 Open Cart & Archive", "🗑️ Clear cart")
+                listOf("🛒 Open Cart & Archive", "📦 Order Archive", "🗑️ Clear cart")
             }
             repository.saveAssistantMessage(
                 text = agentText,
@@ -844,6 +884,10 @@ class MudeefViewModel(
                 quickReplies = replies,
                 isAiPlaceholder = false,
             )
+            if (openCartImmediately) {
+                cartSheetTab.value = CartSheetTab.CART
+                isCartSheetOpen.value = true
+            }
         }
     }
 
@@ -862,6 +906,7 @@ class MudeefViewModel(
     fun clearCart(postChatNotice: Boolean = false) {
         val arabic = isArabic.value
         viewModelScope.launch {
+            lastCompletedOrder.value = null
             repository.clearCart()
             if (postChatNotice) {
                 repository.saveAssistantMessage(
@@ -885,9 +930,10 @@ class MudeefViewModel(
     fun archiveCurrentCart() {
         val arabic = isArabic.value
         viewModelScope.launch {
+            lastCompletedOrder.value = null
             val archived = repository.archiveCurrentCart()
             if (archived != null) {
-                isCartSheetOpen.value = false
+                cartSheetTab.value = CartSheetTab.ARCHIVE
                 repository.saveAssistantMessage(
                     text = if (arabic) {
                         "تم نقل السلة الحالية إلى الأرشيف وتفريغ السلة لطلب جديد. 📦"
@@ -906,36 +952,62 @@ class MudeefViewModel(
         }
     }
 
-    fun submitOrder(customerArea: String, customerAddress: String, contactPhone: String = "") {
+    fun submitOrder(
+        customerArea: String,
+        customerAddress: String,
+        contactPhone: String = "",
+        customerName: String = "",
+        customerEmail: String = "",
+        paymentMethod: String = "cash",
+    ) {
         val user = authRepository.currentUser.value
-        if (user == null) {
-            openAuthForCheckout()
-            return
-        }
         val arabic = isArabic.value
+        val currentSnapshot = uiState.value
+        val decimals = currentSnapshot.activeCountry.currencyDecimals
+        val deliveryFee = currentSnapshot.cartDeliveryFee
+        val resolvedName = customerName.trim().ifBlank {
+            user?.displayName ?: if (arabic) "عميل زائر" else "Guest Customer"
+        }
+        val resolvedPhone = contactPhone.trim().ifBlank { user?.phone.orEmpty() }
+        val resolvedEmail = customerEmail.trim().ifBlank { user?.email.orEmpty() }
+
+        if (customerArea.isNotBlank()) {
+            guestArea.value = customerArea.trim()
+            deliveryAddress.value = DeliveryAddress(
+                area = customerArea.trim(),
+                house = customerAddress.trim(),
+            )
+        }
+
         viewModelScope.launch {
             val saved = repository.submitOrSaveOrder(
                 customerArea = customerArea,
                 customerAddress = customerAddress,
-                customerName = user.displayName,
-                customerPhone = contactPhone.ifBlank { user.phone },
-                customerEmail = user.email,
-                userId = user.userId,
-                userAccessToken = user.accessToken,
+                paymentMethod = paymentMethod,
+                deliveryFee = deliveryFee,
+                customerName = resolvedName,
+                customerPhone = resolvedPhone,
+                customerEmail = resolvedEmail,
+                userId = user?.userId.orEmpty(),
+                userAccessToken = user?.accessToken,
             )
             if (saved != null) {
-                cartSheetTab.value = CartSheetTab.ARCHIVE
-                val totalFormatted = String.format(Locale.US, "%.3f", saved.totalAmount)
+                lastCompletedOrder.value = saved
+                cartSheetTab.value = CartSheetTab.CART
+                val totalFormatted = formatCurrencyAmount(saved.totalAmount, decimals, saved.currency)
+                val trackingPart = saved.trackingNumber.takeIf { it.isNotBlank() }?.let {
+                    if (arabic) " (رقم التتبع: #$it)" else " (Tracking: #$it)"
+                }.orEmpty()
                 val syncedText = if (saved.status == "submitted_supabase") {
-                    if (arabic) "وتم إرساله بنجاح" else "and submitted successfully"
+                    if (arabic) "وتم إرساله وحفظه في الأرشيف بنجاح" else "and submitted to your Order Archive"
                 } else {
-                    if (arabic) "وحُفظ في أرشيف الطلبات" else "and saved to your Order Archive"
+                    if (arabic) "وحُفظ في أرشيف الطلبات لتكراره أو إدارته" else "and saved to your Order Archive"
                 }
                 repository.saveAssistantMessage(
                     text = if (arabic) {
-                        "تم تأكيد الطلب بقيمة $totalFormatted ${saved.currency} $syncedText! 📦\nالعنوان: $customerAddress"
+                        "تم تأكيد الطلب$trackingPart بقيمة $totalFormatted $syncedText! 📦\nالعنوان: $customerAddress"
                     } else {
-                        "Order confirmed for $totalFormatted ${saved.currency} $syncedText! 📦\nAddress: $customerAddress"
+                        "Order confirmed$trackingPart for $totalFormatted $syncedText! 📦\nAddress: $customerAddress"
                     },
                     matchedItems = emptyList(),
                     quickReplies = if (arabic) {
@@ -951,6 +1023,7 @@ class MudeefViewModel(
 
     fun restoreArchivedOrder(order: ArchivedOrder) {
         viewModelScope.launch {
+            lastCompletedOrder.value = null
             repository.restoreArchivedOrder(order)
             cartSheetTab.value = CartSheetTab.CART
         }
@@ -959,6 +1032,12 @@ class MudeefViewModel(
     fun deleteArchivedOrder(orderId: String) {
         viewModelScope.launch {
             repository.deleteArchivedOrder(orderId)
+        }
+    }
+
+    fun clearAllArchivedOrders() {
+        viewModelScope.launch {
+            repository.clearAllArchivedOrders()
         }
     }
 

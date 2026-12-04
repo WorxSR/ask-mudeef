@@ -54,19 +54,22 @@
     <string name="action_select_item">اختيار</string>
     <string name="action_select_service">حجز الخدمة</string>
 
-    <string name="cart_title">السلة والأرشيف</string>
-    <string name="cart_tab_current">السلة الحالية</string>
-    <string name="cart_tab_archive">الأرشيف</string>
-    <string name="cart_empty">السلة فارغة حالياً. اختر أي وجبة أو منتج أو خدمة من المحادثة أو الدليل.</string>
-    <string name="cart_subtotal">المجموع</string>
+    <string name="cart_title">السلة وإتمام الطلب</string>
+    <string name="cart_tab_current">السلة</string>
+    <string name="cart_tab_archive">الأرشيف والطلبات</string>
+    <string name="cart_empty">سلتك فارغة حالياً. اختر أي وجبة أو منتج أو خدمة من المحادثة أو الدليل، أو كرر طلباً سابقاً من الأرشيف.</string>
+    <string name="cart_subtotal">مجموع الأصناف</string>
+    <string name="cart_delivery_fee">رسوم التوصيل</string>
+    <string name="cart_total">الإجمالي</string>
     <string name="cart_clear">مسح السلة</string>
-    <string name="cart_archive">أرشفة</string>
-    <string name="cart_submit_order">تأكيد وحفظ الطلب</string>
+    <string name="cart_archive">أرشفة لطلب جديد</string>
+    <string name="cart_submit_order">تأكيد وإتمام الطلب بإدارة مُضيف</string>
     <string name="cart_area_hint">المنطقة (مثال: السالمية)</string>
-    <string name="cart_address_hint">القطعة والشارع والمبنى</string>
-    <string name="archive_empty">لا توجد طلبات مؤرشفة أو محفوظة بعد.</string>
-    <string name="archive_reorder">إعادة للسلة</string>
+    <string name="cart_address_hint">المنزل / البناية / الشقة</string>
+    <string name="archive_empty">لا توجد طلبات سابقة أو مسودات مؤرشفة بعد.</string>
+    <string name="archive_reorder">تكرار الطلب</string>
     <string name="archive_delete">حذف</string>
+    <string name="archive_clear_all">حذف كل الأرشيف</string>
 
     <string name="cd_sync_pill">حالة توفر القائمة</string>
     <string name="cd_send_message">إرسال الرسالة</string>

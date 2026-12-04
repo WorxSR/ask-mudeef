@@ -894,42 +894,50 @@ class GeminiSmartChatRepository(
                 val cart = context.cartItems
                 if (cart.isEmpty() || toolExecutor == null) {
                     ToolOutcome(payload = mapOf("ok" to false, "error" to "Cart is empty"))
-                } else if (context.currentUser == null) {
-                    ToolOutcome(
-                        payload = mapOf(
-                            "ok" to false,
-                            "auth_required" to true,
-                            "error" to "User must sign in with Email/Password or Google before completing checkout.",
-                        ),
-                        openAuth = true,
-                    )
                 } else {
                     val storeId = cart.firstOrNull()?.storeId.orEmpty()
                     val matchingStore = catalog.firstOrNull {
                         it.id == "store:$storeId" || it.storeId == storeId
                     }
-                    val fee = matchingStore?.deliveryFee ?: 0.0
+                    val fee = matchingStore?.deliveryFee
+                        ?: context.countrySetting?.defaultDeliveryFee
+                        ?: 0.0
                     val defaultSaved = context.savedAddresses.firstOrNull { it.isDefault }
                         ?: context.savedAddresses.firstOrNull()
                     val addr = context.deliveryAddress ?: defaultSaved?.toDeliveryAddress()
-                    val status = toolExecutor.submitOrder(
-                        area = addr?.area ?: context.guestArea.orEmpty(),
-                        address = addr?.summary().orEmpty(),
-                        paymentMethod = method,
-                        deliveryFee = fee,
-                    )
-                    ToolOutcome(
-                        payload = mapOf(
-                            "ok" to (status != null),
-                            "status" to (status ?: "error"),
-                            "payment_method" to method,
-                            "eta_mins" to (matchingStore?.avgEtaMins ?: 40),
-                            "total" to (cart.sumOf { it.lineTotal } + fee),
-                            "currency_code" to (cart.firstOrNull()?.currency ?: currencyMeta.currencyCode),
-                        ),
-                        completedOrder = status != null,
-                        updatedCart = if (status != null) emptyList() else null,
-                    )
+
+                    if (context.currentUser == null || addr == null || addr.summary().isBlank()) {
+                        ToolOutcome(
+                            payload = mapOf(
+                                "ok" to false,
+                                "cart_checkout_opened" to true,
+                                "is_guest" to (context.currentUser == null),
+                                "needs_address" to (addr == null || addr.summary().isBlank()),
+                                "message" to "Opened Cart & Checkout sheet so customer status, contact info, delivery address, and payment method can be verified.",
+                            ),
+                            openCart = true,
+                        )
+                    } else {
+                        val status = toolExecutor.submitOrder(
+                            area = addr.area.ifBlank { context.guestArea.orEmpty() },
+                            address = addr.summary(),
+                            paymentMethod = method,
+                            deliveryFee = fee,
+                        )
+                        ToolOutcome(
+                            payload = mapOf(
+                                "ok" to (status != null),
+                                "status" to (status ?: "error"),
+                                "payment_method" to method,
+                                "eta_mins" to (matchingStore?.avgEtaMins ?: 40),
+                                "total" to (cart.sumOf { it.lineTotal } + fee),
+                                "currency_code" to (cart.firstOrNull()?.currency ?: currencyMeta.currencyCode),
+                            ),
+                            completedOrder = status != null,
+                            openCart = status != null,
+                            updatedCart = if (status != null) emptyList() else null,
+                        )
+                    }
                 }
             }
 
