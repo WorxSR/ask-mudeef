@@ -1,0 +1,378 @@
+package com.example.data.repository
+
+import com.example.data.model.BusinessType
+import com.example.data.model.PosConnectionTestResult
+import com.example.data.model.PosProviderCatalog
+import com.example.data.model.TenantOnboardingPayload
+import com.example.data.model.TenantRecord
+import com.example.data.model.UserSession
+import com.example.data.remote.SupabaseApiService
+import com.example.data.remote.SupabaseConfig
+import com.example.data.remote.SupabaseCredentials
+import com.example.data.remote.SupabaseServiceFactory
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.net.URI
+import java.util.concurrent.TimeUnit
+
+class TenantOnboardingRepository(
+    private val credentialsProvider: () -> SupabaseCredentials = { SupabaseConfig.current() },
+    private val apiServiceFactory: (SupabaseCredentials) -> SupabaseApiService = { SupabaseServiceFactory.create(it) },
+    private val posHttpProbe: suspend (provider: String, url: String, branchId: String, apiKey: String?) -> Pair<Int, String> = { provider, url, branchId, apiKey ->
+        defaultPosHttpProbe(provider, url, branchId, apiKey)
+    },
+) {
+    suspend fun fetchExistingTenant(
+        userId: String,
+        userAccessToken: String?,
+    ): TenantRecord? {
+        if (userId.isBlank()) return null
+        val creds = credentialsProvider()
+        if (!creds.isConfigured) return null
+
+        return try {
+            withContext(Dispatchers.IO) {
+                val api = apiServiceFactory(creds)
+                val bearerHeader = userAccessToken?.takeIf { it.isNotBlank() }?.let { "Bearer $it" }
+                val byUserId = runCatching {
+                    api.queryTable(
+                        tableName = "tenants",
+                        filters = mapOf("user_id" to "eq.$userId"),
+                        limit = 1,
+                        authorization = bearerHeader,
+                    )
+                }.getOrNull()
+
+                val rows = when {
+                    byUserId != null && byUserId.isSuccessful -> byUserId.body().orEmpty()
+                    else -> {
+                        val byOwnerId = runCatching {
+                            api.queryTable(
+                                tableName = "tenants",
+                                filters = mapOf("owner_id" to "eq.$userId"),
+                                limit = 1,
+                                authorization = bearerHeader,
+                            )
+                        }.getOrNull()
+                        if (byOwnerId != null && byOwnerId.isSuccessful) byOwnerId.body().orEmpty() else emptyList()
+                    }
+                }
+                rows.firstOrNull()?.let { mapTenantRow(it) }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun testPosConnection(
+        provider: String,
+        baseUrl: String,
+        branchId: String,
+        apiKey: String?,
+        preferArabic: Boolean,
+    ): PosConnectionTestResult {
+        val cleanUrl = baseUrl.trim()
+        val validUrl = runCatching {
+            val uri = URI(cleanUrl)
+            (uri.scheme.equals("https", ignoreCase = true) || uri.scheme.equals("http", ignoreCase = true)) &&
+                !uri.host.isNullOrBlank()
+        }.getOrDefault(false)
+
+        if (!validUrl) {
+            return PosConnectionTestResult(
+                ok = false,
+                message = if (preferArabic) {
+                    "رابط نقطة البيع غير صالح. أدخل رابطاً يبدأ بـ https:// أو http://."
+                } else {
+                    "Invalid POS endpoint URL. Enter a valid https:// or http:// URL."
+                },
+            )
+        }
+
+        return try {
+            withContext(Dispatchers.IO) {
+                val (code, detail) = posHttpProbe(provider, cleanUrl, branchId.trim(), apiKey?.trim())
+                if (code in 200..299) {
+                    PosConnectionTestResult(
+                        ok = true,
+                        message = if (preferArabic) {
+                            "تم الاتصال بنجاح بـ $provider (HTTP $code)"
+                        } else {
+                            "Connected successfully to $provider (HTTP $code)"
+                        },
+                    )
+                } else {
+                    val hint = detail.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
+                    PosConnectionTestResult(
+                        ok = false,
+                        message = if (preferArabic) {
+                            "فشل التحقق من الاتصال مع $provider (HTTP $code)$hint"
+                        } else {
+                            "POS connection check returned HTTP $code$hint"
+                        },
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            PosConnectionTestResult(
+                ok = false,
+                message = e.message?.takeIf { it.isNotBlank() } ?: if (preferArabic) {
+                    "تعذر الوصول إلى خادم نقطة البيع."
+                } else {
+                    "Unable to reach POS endpoint."
+                },
+            )
+        }
+    }
+
+    suspend fun submitTenantOnboarding(
+        payload: TenantOnboardingPayload,
+        user: UserSession?,
+        preferArabic: Boolean,
+    ): Result<TenantRecord> {
+        if (user == null || user.userId.isBlank()) {
+            return Result.failure(
+                IllegalStateException(
+                    if (preferArabic) {
+                        "يرجى تسجيل الدخول بحسابك أولاً لحفظ ملف المنشأة."
+                    } else {
+                        "Please sign in first to save your establishment profile."
+                    },
+                ),
+            )
+        }
+
+        val creds = credentialsProvider()
+        if (!creds.isConfigured) {
+            return Result.failure(
+                IllegalStateException(
+                    if (preferArabic) {
+                        "الربط مع السحابة غير مهيأ حالياً لحفظ تسجيل المنشأة."
+                    } else {
+                        "Backend service is not configured yet to save establishment onboarding."
+                    },
+                ),
+            )
+        }
+
+        return try {
+            withContext(Dispatchers.IO) {
+                val api = apiServiceFactory(creds)
+                val bearerHeader = user.accessToken.takeIf { it.isNotBlank() }?.let { "Bearer $it" }
+                val body = buildMap<String, Any?> {
+                    put("user_id", user.userId)
+                    put("country_code", payload.countryCode.trim().uppercase())
+                    put("business_type", payload.businessType.code)
+                    put("business_name", payload.businessName.trim())
+                    put("manager_name", payload.managerName.trim())
+                    if (payload.managerCivilId.isNotBlank()) {
+                        put("manager_civil_id", payload.managerCivilId.trim())
+                    }
+                    put("commercial_registration", payload.commercialRegistration.trim())
+                    put("pos_provider", payload.posProvider.trim())
+                    put("pos_endpoint_url", payload.posEndpointUrl.trim())
+                    put("pos_store_id", payload.posStoreId.trim())
+                    if (payload.posApiKey.isNotBlank()) {
+                        put("pos_api_key", payload.posApiKey.trim())
+                        put("pos_api_key_masked", maskSecret(payload.posApiKey.trim()))
+                    }
+                    put("allow_read_products", payload.allowReadProducts)
+                    put("allow_read_categories", payload.allowReadCategories)
+                    put("allow_read_offers", payload.allowReadOffers)
+                    put("whatsapp_business_number", payload.whatsappBusinessNumber.trim())
+                    put("notification_email", payload.notificationEmail.trim())
+                    put("payment_merchant_id", payload.paymentMerchantId.trim())
+                    if (payload.agentApiToken.isNotBlank()) {
+                        put("agent_api_token", payload.agentApiToken.trim())
+                        put("agent_token_masked", maskSecret(payload.agentApiToken.trim()))
+                    }
+                    put("cap_receive_orders", payload.capReceiveOrders)
+                    put("cap_handle_returns", payload.capHandleReturns)
+                    put("cap_collect_payments", payload.capCollectPayments)
+                    put("cap_resolve_complaints", payload.capResolveComplaints)
+                    put("cap_notify_customer", payload.capNotifyCustomer)
+                    put("status", "active")
+                }
+
+                var res = api.upsertRow(
+                    tableName = "tenants",
+                    payload = body,
+                    authorization = bearerHeader,
+                    onConflict = "user_id",
+                )
+                if (!res.isSuccessful && res.code() == 400) {
+                    res = api.upsertRow(
+                        tableName = "tenants",
+                        payload = body,
+                        authorization = bearerHeader,
+                        onConflict = null,
+                    )
+                }
+
+                if (!res.isSuccessful) {
+                    val errorBody = res.errorBody()?.string()?.trim().orEmpty()
+                    val detail = errorBody.takeIf { it.isNotBlank() }?.take(160)
+                        ?: "HTTP ${res.code()}"
+                    return@withContext Result.failure(
+                        IllegalStateException(
+                            if (preferArabic) {
+                                "تعذر حفظ بيانات المنشأة ($detail)"
+                            } else {
+                                "Unable to save establishment setup ($detail)"
+                            },
+                        ),
+                    )
+                }
+
+                val savedRow = res.body().orEmpty().firstOrNull()
+                val record = if (savedRow != null) {
+                    mapTenantRow(savedRow)
+                } else {
+                    TenantRecord(
+                        userId = user.userId,
+                        countryCode = payload.countryCode,
+                        businessType = payload.businessType,
+                        businessName = payload.businessName,
+                        managerName = payload.managerName,
+                        managerCivilId = maskSecret(payload.managerCivilId),
+                        commercialRegistration = payload.commercialRegistration,
+                        posProvider = payload.posProvider,
+                        posEndpointUrl = payload.posEndpointUrl,
+                        posStoreId = payload.posStoreId,
+                        posApiKeyMasked = maskSecret(payload.posApiKey),
+                        allowReadProducts = payload.allowReadProducts,
+                        allowReadCategories = payload.allowReadCategories,
+                        allowReadOffers = payload.allowReadOffers,
+                        whatsappBusinessNumber = payload.whatsappBusinessNumber,
+                        notificationEmail = payload.notificationEmail,
+                        paymentMerchantId = payload.paymentMerchantId,
+                        agentTokenMasked = maskSecret(payload.agentApiToken),
+                        capReceiveOrders = payload.capReceiveOrders,
+                        capHandleReturns = payload.capHandleReturns,
+                        capCollectPayments = payload.capCollectPayments,
+                        capResolveComplaints = payload.capResolveComplaints,
+                        capNotifyCustomer = payload.capNotifyCustomer,
+                    )
+                }
+                Result.success(record)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun mapTenantRow(row: Map<String, Any?>): TenantRecord {
+        val rawCivilId = str(row, "manager_civil_id")
+        val rawPosKey = str(row, "pos_api_key_masked").ifBlank { maskSecret(str(row, "pos_api_key")) }
+        val rawAgentToken = str(row, "agent_token_masked").ifBlank { maskSecret(str(row, "agent_api_token")) }
+        return TenantRecord(
+            id = str(row, "id", "uuid"),
+            userId = str(row, "user_id", "owner_id"),
+            countryCode = str(row, "country_code").uppercase().ifBlank { "KW" },
+            businessType = BusinessType.fromCode(str(row, "business_type")),
+            businessName = str(row, "business_name"),
+            managerName = str(row, "manager_name"),
+            managerCivilId = if (rawCivilId.isNotBlank() && !rawCivilId.contains("•")) {
+                maskSecret(rawCivilId)
+            } else {
+                rawCivilId
+            },
+            commercialRegistration = str(row, "commercial_registration"),
+            posProvider = str(row, "pos_provider").ifBlank { "Foodics" },
+            posEndpointUrl = str(row, "pos_endpoint_url")
+                .ifBlank { PosProviderCatalog.getMeta(str(row, "pos_provider")).defaultBaseUrl },
+            posStoreId = str(row, "pos_store_id"),
+            posApiKeyMasked = rawPosKey,
+            allowReadProducts = bool(row, "allow_read_products") ?: true,
+            allowReadCategories = bool(row, "allow_read_categories") ?: true,
+            allowReadOffers = bool(row, "allow_read_offers") ?: true,
+            whatsappBusinessNumber = str(row, "whatsapp_business_number"),
+            notificationEmail = str(row, "notification_email"),
+            paymentMerchantId = str(row, "payment_merchant_id"),
+            agentTokenMasked = rawAgentToken,
+            capReceiveOrders = bool(row, "cap_receive_orders") ?: true,
+            capHandleReturns = bool(row, "cap_handle_returns") ?: true,
+            capCollectPayments = bool(row, "cap_collect_payments") ?: true,
+            capResolveComplaints = bool(row, "cap_resolve_complaints") ?: true,
+            capNotifyCustomer = bool(row, "cap_notify_customer") ?: true,
+            status = str(row, "status").ifBlank { "active" },
+        )
+    }
+
+    private fun maskSecret(secret: String): String {
+        val clean = secret.trim()
+        if (clean.isEmpty()) return ""
+        return if (clean.length <= 4) "••••" else "••••${clean.takeLast(4)}"
+    }
+
+    private fun str(row: Map<String, Any?>, vararg keys: String): String {
+        for (k in keys) {
+            val v = row[k]?.toString()?.trim()
+            if (!v.isNullOrEmpty() && v != "null") return v
+        }
+        return ""
+    }
+
+    private fun bool(row: Map<String, Any?>, vararg keys: String): Boolean? {
+        for (k in keys) {
+            val raw = row[k] ?: continue
+            when (raw) {
+                is Boolean -> return raw
+                is String -> {
+                    if (raw.equals("true", ignoreCase = true)) return true
+                    if (raw.equals("false", ignoreCase = true)) return false
+                }
+                is Number -> return raw.toInt() != 0
+            }
+        }
+        return null
+    }
+
+    companion object {
+        private val probeClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(6, TimeUnit.SECONDS)
+                .readTimeout(8, TimeUnit.SECONDS)
+                .build()
+        }
+
+        private fun defaultPosHttpProbe(
+            provider: String,
+            url: String,
+            branchId: String,
+            apiKey: String?,
+        ): Pair<Int, String> {
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .header("Accept", "application/json")
+                .header("User-Agent", "MudeefPosHealthCheck/1.0")
+                .get()
+
+            if (!apiKey.isNullOrBlank()) {
+                val meta = PosProviderCatalog.getMeta(provider)
+                if (meta.id == "shopify") {
+                    reqBuilder.header("X-Shopify-Access-Token", apiKey)
+                } else {
+                    reqBuilder.header("Authorization", "Bearer $apiKey")
+                    reqBuilder.header("X-API-Key", apiKey)
+                }
+            }
+            if (branchId.isNotBlank()) {
+                reqBuilder.header("X-Branch-Id", branchId)
+            }
+
+            probeClient.newCall(reqBuilder.build()).execute().use { resp ->
+                return resp.code to resp.message
+            }
+        }
+    }
+}

@@ -68,6 +68,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.CountrySetting
 import com.example.data.model.LegalDocumentType
+import com.example.data.model.TenantOnboardingPayload
+import com.example.ui.TenantOnboardingUiState
 import com.example.ui.theme.LocalMudeefColors
 import com.example.ui.theme.MudeefResponsive
 
@@ -86,6 +88,13 @@ fun AuthScreen(
     onClearMessages: () -> Unit,
     activeCountry: CountrySetting = CountrySetting.kuwaitDefault(),
     isTabletOverride: Boolean? = null,
+    availableCountries: List<CountrySetting> = emptyList(),
+    tenantState: TenantOnboardingUiState = TenantOnboardingUiState(),
+    onToggleLanguage: () -> Unit = {},
+    onLoadExistingTenant: () -> Unit = {},
+    onTestPosConnection: (provider: String, endpointUrl: String, branchId: String, apiKey: String) -> Unit = { _, _, _, _ -> },
+    onClearPosTestResult: () -> Unit = {},
+    onSubmitOnboarding: (TenantOnboardingPayload) -> Unit = {},
 ) {
     BackHandler(enabled = true) { onBack() }
 
@@ -485,6 +494,18 @@ fun AuthScreen(
         activeCountry = activeCountry,
         preferArabic = preferArabic,
         onDismiss = { showJoinEstablishment = false },
+        availableCountries = availableCountries,
+        currentUser = null,
+        tenantState = tenantState,
+        onToggleLanguage = onToggleLanguage,
+        onLoadExistingTenant = onLoadExistingTenant,
+        onTestPosConnection = onTestPosConnection,
+        onClearPosTestResult = onClearPosTestResult,
+        onSubmitOnboarding = onSubmitOnboarding,
+        onRequireAuth = {
+            showJoinEstablishment = false
+            onClearMessages()
+        },
     )
 }
 

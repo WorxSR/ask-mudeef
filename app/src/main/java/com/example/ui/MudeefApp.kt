@@ -296,6 +296,26 @@ fun MudeefApp(viewModel: MudeefViewModel) {
                 onSignOut = { viewModel.signOut(context) },
                 activeCountry = state.activeCountry,
                 isTabletOverride = isTabletViewport,
+                availableCountries = state.availableCountries,
+                catalog = state.catalog,
+                tenantState = state.tenantOnboarding,
+                dashboardState = state.providerDashboard,
+                onToggleLanguage = viewModel::toggleLanguage,
+                onLoadExistingTenant = viewModel::loadExistingTenant,
+                onRefreshDashboard = { viewModel.loadProviderDashboard() },
+                onTestPosConnection = viewModel::testPosConnection,
+                onClearPosTestResult = viewModel::clearPosTestResult,
+                onSubmitOnboarding = viewModel::submitTenantOnboarding,
+                onSyncCatalog = viewModel::syncProviderCatalog,
+                onAddProductOrOffer = viewModel::addMerchantProductOrOffer,
+                onToggleProductAvailability = viewModel::toggleMerchantProductAvailability,
+                onUpdateOrderStatus = viewModel::updateTenantOrderStatus,
+                onIssueInvoiceFromOrder = viewModel::createInvoiceFromOrder,
+                onCreateFinancialDocument = viewModel::createFinancialDocument,
+                onClearLastCreatedDoc = viewModel::clearLastCreatedFinancialDoc,
+                onSaveComplaintReturn = viewModel::saveComplaintReturn,
+                onClearDashboardMessage = viewModel::clearProviderDashboardMessage,
+                onRequireAuthForEstablishment = viewModel::openAuthForEstablishment,
             )
         }
     }
@@ -315,6 +335,13 @@ fun MudeefApp(viewModel: MudeefViewModel) {
             onClearMessages = viewModel::clearAuthMessages,
             activeCountry = state.activeCountry,
             isTabletOverride = isTabletViewport,
+            availableCountries = state.availableCountries,
+            tenantState = state.tenantOnboarding,
+            onToggleLanguage = viewModel::toggleLanguage,
+            onLoadExistingTenant = viewModel::loadExistingTenant,
+            onTestPosConnection = viewModel::testPosConnection,
+            onClearPosTestResult = viewModel::clearPosTestResult,
+            onSubmitOnboarding = viewModel::submitTenantOnboarding,
         )
     }
 

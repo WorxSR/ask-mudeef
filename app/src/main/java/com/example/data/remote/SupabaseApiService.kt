@@ -50,6 +50,15 @@ interface SupabaseApiService {
         @Body payload: Map<String, @JvmSuppressWildcards Any?>,
         @retrofit2.http.Header("Authorization") authorization: String? = null,
     ): Response<List<Map<String, Any?>>>
+
+    @Headers("Prefer: resolution=merge-duplicates,return=representation")
+    @POST("rest/v1/{table}")
+    suspend fun upsertRow(
+        @Path("table") tableName: String,
+        @Body payload: Map<String, @JvmSuppressWildcards Any?>,
+        @retrofit2.http.Header("Authorization") authorization: String? = null,
+        @Query("on_conflict") onConflict: String? = null,
+    ): Response<List<Map<String, Any?>>>
 }
 
 object SupabaseServiceFactory {
@@ -379,6 +388,17 @@ object SupabaseRecordMapper {
             "partner_signup_url",
             "vendor_url",
         ).orEmpty()
+        val paymentGateway = firstString(row, "payment_gateway", "default_payment_gateway").orEmpty()
+        val paymentGatewayLabelAr = firstString(row, "payment_gateway_label_ar", "gateway_label_ar").orEmpty()
+        val paymentGatewayLabelEn = firstString(row, "payment_gateway_label_en", "gateway_label_en").orEmpty()
+        val nationalIdLabelAr = firstString(row, "national_id_label_ar", "civil_id_label_ar").orEmpty()
+        val nationalIdLabelEn = firstString(row, "national_id_label_en", "civil_id_label_en").orEmpty()
+        val nationalIdRegex = firstString(row, "national_id_regex", "national_id_pattern", "civil_id_regex").orEmpty()
+        val nationalIdLength = firstDouble(row, "national_id_length", "civil_id_length")?.toInt()?.takeIf { it > 0 }
+        val nationalIdHintAr = firstString(row, "national_id_hint_ar", "civil_id_hint_ar").orEmpty()
+        val nationalIdHintEn = firstString(row, "national_id_hint_en", "civil_id_hint_en").orEmpty()
+        val nationalIdPlaceholderAr = firstString(row, "national_id_placeholder_ar", "civil_id_placeholder_ar").orEmpty()
+        val nationalIdPlaceholderEn = firstString(row, "national_id_placeholder_en", "civil_id_placeholder_en").orEmpty()
 
         val knownKeys = setOf(
             "id", "uuid", "created_at", "updated_at",
@@ -416,6 +436,17 @@ object SupabaseRecordMapper {
             "partner_url", "establishment_url", "merchant_url",
             "join_url", "join_partner_url", "join_establishment_url",
             "business_signup_url", "partner_signup_url", "vendor_url",
+            "payment_gateway", "default_payment_gateway",
+            "payment_gateway_label_ar", "gateway_label_ar",
+            "payment_gateway_label_en", "gateway_label_en",
+            "national_id_label_ar", "civil_id_label_ar",
+            "national_id_label_en", "civil_id_label_en",
+            "national_id_regex", "national_id_pattern", "civil_id_regex",
+            "national_id_length", "civil_id_length",
+            "national_id_hint_ar", "civil_id_hint_ar",
+            "national_id_hint_en", "civil_id_hint_en",
+            "national_id_placeholder_ar", "civil_id_placeholder_ar",
+            "national_id_placeholder_en", "civil_id_placeholder_en",
         )
         val extras = buildMap {
             row.forEach { (k, v) ->
@@ -461,6 +492,17 @@ object SupabaseRecordMapper {
             legalEntity = legalEntity,
             governingLaw = governingLaw,
             partnerUrl = partnerUrl,
+            paymentGateway = paymentGateway,
+            paymentGatewayLabelAr = paymentGatewayLabelAr,
+            paymentGatewayLabelEn = paymentGatewayLabelEn,
+            nationalIdLabelAr = nationalIdLabelAr,
+            nationalIdLabelEn = nationalIdLabelEn,
+            nationalIdRegex = nationalIdRegex,
+            nationalIdLength = nationalIdLength,
+            nationalIdHintAr = nationalIdHintAr,
+            nationalIdHintEn = nationalIdHintEn,
+            nationalIdPlaceholderAr = nationalIdPlaceholderAr,
+            nationalIdPlaceholderEn = nationalIdPlaceholderEn,
             extraSettings = extras,
         )
     }

@@ -304,6 +304,17 @@ data class CountrySetting(
     val legalEntity: String = "",
     val governingLaw: String = "",
     val partnerUrl: String = "",
+    val paymentGateway: String = "",
+    val paymentGatewayLabelAr: String = "",
+    val paymentGatewayLabelEn: String = "",
+    val nationalIdLabelAr: String = "",
+    val nationalIdLabelEn: String = "",
+    val nationalIdRegex: String = "",
+    val nationalIdLength: Int? = null,
+    val nationalIdHintAr: String = "",
+    val nationalIdHintEn: String = "",
+    val nationalIdPlaceholderAr: String = "",
+    val nationalIdPlaceholderEn: String = "",
     val extraSettings: Map<String, String> = emptyMap(),
 ) {
     fun displayName(preferArabic: Boolean): String =
@@ -319,6 +330,41 @@ data class CountrySetting(
     fun resolvePartnerUrl(): String =
         partnerUrl.trim().takeIf { it.startsWith("https://") || it.startsWith("http://") }
             ?: "https://mudeef.me"
+
+    fun resolvedPaymentGateway(): String =
+        paymentGateway.trim().lowercase().ifBlank {
+            when (countryCode.trim().uppercase()) {
+                "KW" -> "knet"
+                "SA" -> "mada"
+                "AE" -> "paytabs"
+                "BH" -> "benefit"
+                "QA" -> "naps"
+                "OM" -> "thawani"
+                "EG" -> "instapay"
+                "JO" -> "paytabs"
+                else -> "card"
+            }
+        }
+
+    fun resolvedPaymentGatewayLabel(preferArabic: Boolean): String {
+        val custom = if (preferArabic) {
+            paymentGatewayLabelAr.ifBlank { paymentGatewayLabelEn }
+        } else {
+            paymentGatewayLabelEn.ifBlank { paymentGatewayLabelAr }
+        }
+        if (custom.isNotBlank()) return custom
+        return when (resolvedPaymentGateway()) {
+            "instapay" -> if (preferArabic) "إنستاباي (InstaPay)" else "InstaPay"
+            "knet" -> if (preferArabic) "كي نت (KNET)" else "KNET"
+            "mada" -> if (preferArabic) "مدى (Mada)" else "Mada"
+            "benefit" -> if (preferArabic) "بنفت (Benefit)" else "BenefitPay"
+            "naps" -> if (preferArabic) "نابس (NAPS)" else "NAPS"
+            "thawani" -> if (preferArabic) "ثواني (Thawani)" else "Thawani"
+            "paytabs" -> if (preferArabic) "باي تابس (PayTabs)" else "PayTabs"
+            "paymob" -> if (preferArabic) "باي موب (Paymob)" else "Paymob"
+            else -> if (preferArabic) "بوابة البطاقات البنكية" else "Card Gateway"
+        }
+    }
 
     fun resolvePolicyUrl(type: LegalDocumentType): String = when (type) {
         LegalDocumentType.TERMS -> termsUrl.trim().takeIf { it.startsWith("http") } ?: type.defaultUrl()
@@ -463,6 +509,9 @@ data class CatalogItem(
 ) {
     val effectivePrice: Double?
         get() = discountedPrice ?: price
+
+    val hasDiscount: Boolean
+        get() = discountedPrice != null && (price == null || discountedPrice < price)
 
     fun displayName(preferArabic: Boolean): String =
         if (preferArabic && nameAr.isNotBlank()) nameAr else name.ifBlank { nameAr }

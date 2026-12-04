@@ -336,6 +336,13 @@ class MudeefCheckoutFlowTest {
             payload: Map<String, Any?>,
             authorization: String?,
         ): Response<List<Map<String, Any?>>> = Response.success(emptyList())
+
+        override suspend fun upsertRow(
+            tableName: String,
+            payload: Map<String, Any?>,
+            authorization: String?,
+            onConflict: String?,
+        ): Response<List<Map<String, Any?>>> = Response.success(listOf(payload))
     }
 
     private class FakeDao : MudeefDao {

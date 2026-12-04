@@ -47,10 +47,18 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.intl.LocaleList
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.CatalogItem
 import com.example.data.model.CountrySetting
+import com.example.data.model.FinancialDocumentDraft
 import com.example.data.model.LegalDocumentType
 import com.example.data.model.SavedAddress
+import com.example.data.model.TenantComplaintReturn
+import com.example.data.model.TenantOnboardingPayload
+import com.example.data.model.TenantOrderRow
+import com.example.data.model.TenantProductDraft
 import com.example.data.model.UserSession
+import com.example.ui.ProviderDashboardUiState
+import com.example.ui.TenantOnboardingUiState
 import com.example.ui.theme.LocalMudeefColors
 import com.example.ui.theme.MudeefResponsive
 
@@ -68,6 +76,26 @@ fun AccountSheet(
     onSignOut: () -> Unit,
     activeCountry: CountrySetting = CountrySetting.kuwaitDefault(),
     isTabletOverride: Boolean? = null,
+    availableCountries: List<CountrySetting> = emptyList(),
+    catalog: List<CatalogItem> = emptyList(),
+    tenantState: TenantOnboardingUiState = TenantOnboardingUiState(),
+    dashboardState: ProviderDashboardUiState = ProviderDashboardUiState(),
+    onToggleLanguage: () -> Unit = {},
+    onLoadExistingTenant: () -> Unit = {},
+    onRefreshDashboard: () -> Unit = {},
+    onTestPosConnection: (provider: String, endpointUrl: String, branchId: String, apiKey: String) -> Unit = { _, _, _, _ -> },
+    onClearPosTestResult: () -> Unit = {},
+    onSubmitOnboarding: (TenantOnboardingPayload) -> Unit = {},
+    onSyncCatalog: () -> Unit = {},
+    onAddProductOrOffer: (TenantProductDraft) -> Unit = {},
+    onToggleProductAvailability: (CatalogItem, Boolean) -> Unit = { _, _ -> },
+    onUpdateOrderStatus: (String, String) -> Unit = { _, _ -> },
+    onIssueInvoiceFromOrder: (TenantOrderRow, Boolean) -> Unit = { _, _ -> },
+    onCreateFinancialDocument: (FinancialDocumentDraft, Boolean) -> Unit = { _, _ -> },
+    onClearLastCreatedDoc: () -> Unit = {},
+    onSaveComplaintReturn: (TenantComplaintReturn, Boolean, Boolean) -> Unit = { _, _, _ -> },
+    onClearDashboardMessage: () -> Unit = {},
+    onRequireAuthForEstablishment: () -> Unit = {},
 ) {
     val semanticColors = LocalMudeefColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -453,10 +481,23 @@ fun AccountSheet(
                     refundTag = "account_link_refund",
                     privacyTag = "account_link_privacy",
                 )
+                val activeTenant = tenantState.existingTenant?.takeIf {
+                    it.status.equals("active", ignoreCase = true)
+                }
+                val establishmentLinkLabel = if (activeTenant != null) {
+                    if (preferArabic) {
+                        "لوحة تحكم المنشأة (${activeTenant.businessName}) ✓"
+                    } else {
+                        "Merchant Console (${activeTenant.businessName}) ✓"
+                    }
+                } else {
+                    null
+                }
                 JoinEstablishmentTextLink(
                     preferArabic = preferArabic,
                     onClick = { showJoinEstablishment = true },
                     tag = "account_link_join_establishment",
+                    customLabel = establishmentLinkLabel,
                 )
             }
         }
@@ -478,5 +519,26 @@ fun AccountSheet(
         activeCountry = activeCountry,
         preferArabic = preferArabic,
         onDismiss = { showJoinEstablishment = false },
+        availableCountries = availableCountries,
+        currentUser = user,
+        catalog = catalog,
+        tenantState = tenantState,
+        dashboardState = dashboardState,
+        onToggleLanguage = onToggleLanguage,
+        onLoadExistingTenant = onLoadExistingTenant,
+        onRefreshDashboard = onRefreshDashboard,
+        onTestPosConnection = onTestPosConnection,
+        onClearPosTestResult = onClearPosTestResult,
+        onSubmitOnboarding = onSubmitOnboarding,
+        onSyncCatalog = onSyncCatalog,
+        onAddProductOrOffer = onAddProductOrOffer,
+        onToggleProductAvailability = onToggleProductAvailability,
+        onUpdateOrderStatus = onUpdateOrderStatus,
+        onIssueInvoiceFromOrder = onIssueInvoiceFromOrder,
+        onCreateFinancialDocument = onCreateFinancialDocument,
+        onClearLastCreatedDoc = onClearLastCreatedDoc,
+        onSaveComplaintReturn = onSaveComplaintReturn,
+        onClearDashboardMessage = onClearDashboardMessage,
+        onRequireAuth = onRequireAuthForEstablishment,
     )
 }

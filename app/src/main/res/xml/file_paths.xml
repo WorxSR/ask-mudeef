@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="visual_search_images" path="visual_search/" />
+    <cache-path name="ledger_exports" path="ledger_exports/" />
 </paths>
+
 

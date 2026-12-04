@@ -1,0 +1,696 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import * as XLSX from 'xlsx';
+import {
+  FileSpreadsheet,
+  Plus,
+  Printer,
+  Search,
+  Receipt,
+  TrendingUp,
+  TrendingDown,
+  Scale,
+  X,
+  Image as ImageIcon,
+  CheckCircle2,
+} from 'lucide-react';
+import type { Language } from '../content/translations';
+import type { TenantRecord } from '../lib/profileService';
+import {
+  buildLedgerWithRunningBalance,
+  computeFinancialSummary,
+  createFinancialDocument,
+  getDocTypeLabels,
+  loadTenantFinancialDocuments,
+  type FinancialDocType,
+  type FinancialDocumentRow,
+  type FinancialLineItem,
+} from '../lib/tenantFinancialService';
+import { ThermalReceiptModal } from './ThermalReceiptModal';
+
+interface TenantFinancialsPanelProps {
+  ownerId: string;
+  tenant: TenantRecord;
+  currencyCode: string;
+  decimals: number;
+  lang: Language;
+}
+
+export function TenantFinancialsPanel({
+  ownerId,
+  tenant,
+  currencyCode,
+  decimals,
+  lang,
+}: TenantFinancialsPanelProps) {
+  const isAr = lang === 'ar';
+
+  const [docs, setDocs] = useState<FinancialDocumentRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [isDemo, setIsDemo] = useState(false);
+
+  const [docFilter, setDocFilter] = useState<'all' | FinancialDocType>('all');
+  const [searchTerm, setSearchTerm] = useState('');
+
+  // Handheld printer & business logo preferences (persisted per tenant)
+  const logoStorageKey = `mudeef_tenant_logo_${ownerId}`;
+  const handheldStorageKey = `mudeef_handheld_enabled_${ownerId}`;
+  const [businessLogoUrl, setBusinessLogoUrl] = useState<string>(() => {
+    try {
+      return localStorage.getItem(logoStorageKey) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [handheldEnabled, setHandheldEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(handheldStorageKey) !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [showLogoConfig, setShowLogoConfig] = useState(false);
+
+  // Active receipt for 58mm modal
+  const [activeReceiptDoc, setActiveReceiptDoc] = useState<FinancialDocumentRow | null>(null);
+
+  // Create Document Modal
+  const [createModalType, setCreateModalType] = useState<FinancialDocType | null>(null);
+  const [customerName, setCustomerName] = useState('');
+  const [customerEmail, setCustomerEmail] = useState('');
+  const [customerPhone, setCustomerPhone] = useState('');
+  const [relatedDocNumber, setRelatedDocNumber] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState(
+    tenant.countryCode === 'EG' ? 'InstaPay' : tenant.countryCode === 'SA' ? 'Mada' : 'KNET',
+  );
+  const [itemName, setItemName] = useState('');
+  const [itemQty, setItemQty] = useState('1');
+  const [itemPrice, setItemPrice] = useState('');
+  const [reason, setReason] = useState('');
+  const [savingDoc, setSavingDoc] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    loadTenantFinancialDocuments(ownerId, tenant, currencyCode).then((res) => {
+      if (!active) return;
+      setDocs(res.rows);
+      setIsDemo(res.isDemo);
+      setLoading(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [ownerId, tenant, currencyCode]);
+
+  const ledger = useMemo(() => buildLedgerWithRunningBalance(docs), [docs]);
+  const summary = useMemo(() => computeFinancialSummary(docs), [docs]);
+
+  const filteredLedger = useMemo(() => {
+    return ledger.filter((entry) => {
+      if (docFilter !== 'all' && entry.doc_type !== docFilter) return false;
+      if (searchTerm.trim()) {
+        const q = searchTerm.toLowerCase();
+        const hay = `${entry.doc_number} ${entry.customer_name} ${entry.related_doc_number || ''} ${entry.reason || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [ledger, docFilter, searchTerm]);
+
+  const handleSaveLogoUrl = (url: string) => {
+    setBusinessLogoUrl(url);
+    try {
+      localStorage.setItem(logoStorageKey, url);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const handleToggleHandheld = (enabled: boolean) => {
+    setHandheldEnabled(enabled);
+    try {
+      localStorage.setItem(handheldStorageKey, String(enabled));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const handleOpenCreate = (type: FinancialDocType) => {
+    setCreateModalType(type);
+    setCustomerName('');
+    setCustomerEmail('');
+    setCustomerPhone('');
+    setRelatedDocNumber('');
+    setItemName(
+      type === 'credit_note'
+        ? isAr
+          ? 'استرجاع صنف / مبلغ'
+          : 'Refunded Item / Amount'
+        : type === 'debit_note'
+          ? isAr
+            ? 'تسوية / رسوم إضافية'
+            : 'Debit Adjustment / Extra Fee'
+          : isAr
+            ? 'طلب مبيعات'
+            : 'Sales Order',
+    );
+    setItemQty('1');
+    setItemPrice('');
+    setReason('');
+  };
+
+  const handleCreateSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!createModalType) return;
+    const qty = Math.max(1, Number(itemQty) || 1);
+    const unitPrice = Math.max(0, Number(itemPrice) || 0);
+    if (unitPrice <= 0) return;
+
+    setSavingDoc(true);
+    const items: FinancialLineItem[] = [
+      {
+        name: itemName.trim() || (isAr ? 'بند مالي' : 'Line Item'),
+        qty,
+        unit_price: unitPrice,
+        total: qty * unitPrice,
+      },
+    ];
+
+    const { row } = await createFinancialDocument(
+      ownerId,
+      {
+        doc_type: createModalType,
+        related_doc_number: relatedDocNumber.trim() || undefined,
+        country_code: tenant.countryCode || 'KW',
+        currency_code: currencyCode,
+        customer_name: customerName.trim() || (isAr ? 'عميل نقدي' : 'Walk-in Customer'),
+        customer_email: customerEmail.trim() || undefined,
+        customer_phone: customerPhone.trim() || undefined,
+        payment_method: paymentMethod,
+        items,
+        reason: reason.trim() || undefined,
+      },
+      docs.length,
+    );
+
+    setDocs((prev) => [row, ...prev]);
+    setSavingDoc(false);
+    setCreateModalType(null);
+    if (handheldEnabled) {
+      setActiveReceiptDoc(row);
+    }
+  };
+
+  const handleExportExcel = () => {
+    const exportRows = filteredLedger.map((r) => ({
+      'Document #': r.doc_number,
+      Type: isAr ? getDocTypeLabels(r.doc_type).ar : getDocTypeLabels(r.doc_type).en,
+      'Reference #': r.related_doc_number || '',
+      Customer: r.customer_name,
+      Payment: r.payment_method || '',
+      [`Debit (${currencyCode})`]: r.debit_amount.toFixed(decimals),
+      [`Credit (${currencyCode})`]: r.credit_amount.toFixed(decimals),
+      [`Running Balance (${currencyCode})`]: r.running_balance.toFixed(decimals),
+      Reason: r.reason || '',
+      Date: new Date(r.issued_at).toLocaleString(),
+    }));
+    const ws = XLSX.utils.json_to_sheet(exportRows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Financial_Ledger');
+    XLSX.writeFile(wb, `${tenant.businessName.replace(/\s+/g, '_')}_Ledger.xlsx`);
+  };
+
+  return (
+    <section
+      aria-label={isAr ? 'الماليات والفواتير والتسوية المحاسبية' : 'Financials, Invoices & Ledger'}
+      className="space-y-5"
+    >
+      {/* Header & Handheld / Logo Controls */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="font-display text-base font-bold text-slate-900">
+            {isAr
+              ? 'الماليات والفواتير والدفتر المحاسبي (الدائن والمدين)'
+              : 'Financials, Invoicing & Accounting Ledger (Debit / Credit)'}
+          </h2>
+          <p className="text-xs text-slate-500">
+            {isAr
+              ? 'مرجع محاسبي للتسوية يوضح الإيرادات والمدفوعات والاسترجاعات وإشعارات الدائن والمدين مع طباعة حرارية 57–58 mm.'
+              : 'Accounting reconciliation ledger tracking revenues, payments, refunds, Credit/Debit Notes & 57–58mm thermal receipts.'}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={handheldEnabled}
+              onChange={(e) => handleToggleHandheld(e.target.checked)}
+              className="accent-emerald-700 rounded"
+            />
+            <Printer className="h-3.5 w-3.5 text-emerald-700" />
+            <span>{isAr ? 'تفعيل طباعة الهاندهيلد 58mm' : 'Handheld 58mm Print'}</span>
+          </label>
+
+          <button
+            type="button"
+            onClick={() => setShowLogoConfig((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            <ImageIcon className="h-3.5 w-3.5 text-emerald-700" />
+            <span>{isAr ? 'شعار المنشأة للريسيت' : 'Receipt Logo'}</span>
+          </button>
+        </div>
+      </div>
+
+      {showLogoConfig && (
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5">
+          <label className="text-xs font-semibold text-emerald-950">
+            {isAr ? 'رابط شعار المنشأة (Logo URL):' : 'Business Logo URL:'}
+          </label>
+          <input
+            type="url"
+            dir="ltr"
+            value={businessLogoUrl}
+            onChange={(e) => handleSaveLogoUrl(e.target.value)}
+            placeholder="https://example.com/logo.png"
+            className="flex-1 min-w-[220px] rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:outline-none"
+          />
+          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-800">
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            {isAr ? 'يظهر أعلى شريط 58mm' : 'Shown at top of 58mm receipt'}
+          </span>
+        </div>
+      )}
+
+      {isDemo && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+          {isAr
+            ? 'عرض تجريبي لحركات الدفتر المحاسبي — قم بتشغيل ترحيل tenant_financial_documents لحفظ الفواتير وإشعارات الدائن والمدين في قاعدة البيانات.'
+            : 'Showing sample ledger entries — run the tenant_financial_documents migration to persist invoices & credit/debit notes in Supabase.'}
+        </div>
+      )}
+
+      {/* 4 KPI Summary Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>{isAr ? 'إجمالي الإيرادات (دائن)' : 'Total Revenue (Credit)'}</span>
+            <TrendingUp className="h-4 w-4 text-emerald-700" />
+          </div>
+          <p className="mt-2 font-mono text-lg font-bold text-emerald-700 tabular-nums" dir="ltr">
+            +{summary.totalCredit.toFixed(decimals)} {currencyCode}
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>{isAr ? 'الاسترجاعات والتسويات (مدين)' : 'Refunds & Debits'}</span>
+            <TrendingDown className="h-4 w-4 text-rose-600" />
+          </div>
+          <p className="mt-2 font-mono text-lg font-bold text-rose-600 tabular-nums" dir="ltr">
+            -{summary.totalDebit.toFixed(decimals)} {currencyCode}
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>{isAr ? 'صافي الرصيد للتسوية' : 'Net Reconciliation Balance'}</span>
+            <Scale className="h-4 w-4 text-slate-700" />
+          </div>
+          <p className="mt-2 font-mono text-lg font-bold text-slate-900 tabular-nums" dir="ltr">
+            {summary.netBalance.toFixed(decimals)} {currencyCode}
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>{isAr ? 'الفواتير والإشعارات' : 'Invoices & Notes'}</span>
+            <Receipt className="h-4 w-4 text-slate-700" />
+          </div>
+          <p className="mt-2 text-xs font-bold text-slate-800">
+            {isAr
+              ? `${summary.invoiceCount} فاتورة · ${summary.creditNoteCount} دائن · ${summary.debitNoteCount} مدين`
+              : `${summary.invoiceCount} Inv · ${summary.creditNoteCount} CN · ${summary.debitNoteCount} DN`}
+          </p>
+        </div>
+      </div>
+
+      {/* Action Buttons + Filter Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => handleOpenCreate('invoice')}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-800 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-900 cursor-pointer"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>{isAr ? 'فاتورة مبيعات' : 'New Invoice'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleOpenCreate('credit_note')}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800 hover:bg-rose-100 cursor-pointer"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>{isAr ? 'إشعار دائن (استرجاع)' : 'Credit Note (Refund)'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleOpenCreate('debit_note')}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100 cursor-pointer"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>{isAr ? 'إشعار مدين' : 'Debit Note'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportExcel}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700" />
+            <span>{isAr ? 'تصدير Excel' : 'Export Excel'}</span>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 start-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input
+              type="search"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder={isAr ? 'بحث برقم الفاتورة أو العميل...' : 'Search doc # or customer...'}
+              className="rounded-lg border border-slate-300 bg-white ps-8 pe-3 py-1.5 text-xs text-slate-900 focus:border-emerald-800 focus:outline-none"
+            />
+          </div>
+
+          <select
+            value={docFilter}
+            onChange={(e) => setDocFilter(e.target.value as any)}
+            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700"
+          >
+            <option value="all">{isAr ? 'كل المستندات' : 'All Documents'}</option>
+            <option value="invoice">{isAr ? 'فواتير المبيعات' : 'Invoices'}</option>
+            <option value="credit_note">{isAr ? 'إشعارات دائنة (استرجاع)' : 'Credit Notes'}</option>
+            <option value="debit_note">{isAr ? 'إشعارات مدينة' : 'Debit Notes'}</option>
+            <option value="settlement">{isAr ? 'التسويات' : 'Settlements'}</option>
+          </select>
+        </div>
+      </div>
+
+      {/* Ledger Table */}
+      <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+        {loading ? (
+          <div className="p-8 text-center text-xs text-slate-500">
+            {isAr ? 'جاري تحميل الدفتر المحاسبي...' : 'Loading accounting ledger...'}
+          </div>
+        ) : filteredLedger.length === 0 ? (
+          <div className="p-8 text-center text-xs text-slate-500">
+            {isAr ? 'لا توجد حركات مالية مطابقة.' : 'No matching financial documents.'}
+          </div>
+        ) : (
+          <table className="w-full text-start text-xs">
+            <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold text-slate-600">
+              <tr>
+                <th className="px-4 py-3">{isAr ? 'رقم المستند' : 'Doc #'}</th>
+                <th className="px-4 py-3">{isAr ? 'النوع' : 'Type'}</th>
+                <th className="px-4 py-3">{isAr ? 'العميل / البيان' : 'Customer / Note'}</th>
+                <th className="px-4 py-3">{isAr ? 'مدين (Debit)' : 'Debit'}</th>
+                <th className="px-4 py-3">{isAr ? 'دائن (Credit)' : 'Credit'}</th>
+                <th className="px-4 py-3">{isAr ? 'الرصيد التراكمي' : 'Balance'}</th>
+                <th className="px-4 py-3">{isAr ? 'التاريخ' : 'Date'}</th>
+                <th className="px-4 py-3 text-end">{isAr ? 'ريسيت 58mm / إيميل' : '58mm / Email'}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {filteredLedger.map((entry) => {
+                const labels = getDocTypeLabels(entry.doc_type);
+                const badgeClass =
+                  entry.doc_type === 'credit_note'
+                    ? 'bg-rose-50 text-rose-800 border-rose-200'
+                    : entry.doc_type === 'debit_note'
+                      ? 'bg-amber-50 text-amber-900 border-amber-200'
+                      : 'bg-emerald-50 text-emerald-900 border-emerald-200';
+                return (
+                  <tr key={entry.id} className="hover:bg-slate-50/70">
+                    <td className="px-4 py-3 font-mono font-bold text-slate-900" dir="ltr">
+                      {entry.doc_number}
+                      {entry.related_doc_number && (
+                        <div className="text-[10px] font-normal text-slate-500">
+                          Ref: {entry.related_doc_number}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
+                      <span
+                        className={`inline-block rounded-full border px-2 py-0.5 text-[10px] font-bold ${badgeClass}`}
+                      >
+                        {isAr ? labels.ar : labels.en}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="font-semibold text-slate-900">{entry.customer_name}</div>
+                      {entry.reason && (
+                        <div className="text-[11px] text-slate-500 truncate max-w-[220px]">
+                          {entry.reason}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 font-mono font-semibold text-rose-600 tabular-nums" dir="ltr">
+                      {entry.debit_amount > 0 ? `-${entry.debit_amount.toFixed(decimals)}` : '—'}
+                    </td>
+                    <td className="px-4 py-3 font-mono font-semibold text-emerald-700 tabular-nums" dir="ltr">
+                      {entry.credit_amount > 0 ? `+${entry.credit_amount.toFixed(decimals)}` : '—'}
+                    </td>
+                    <td className="px-4 py-3 font-mono font-bold text-slate-900 tabular-nums" dir="ltr">
+                      {entry.running_balance.toFixed(decimals)} {currencyCode}
+                    </td>
+                    <td className="px-4 py-3 text-[11px] text-slate-500 whitespace-nowrap" dir="ltr">
+                      {new Date(entry.issued_at).toLocaleDateString()}
+                    </td>
+                    <td className="px-4 py-3 text-end">
+                      <button
+                        type="button"
+                        onClick={() => setActiveReceiptDoc(entry)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-800 hover:bg-emerald-50 hover:border-emerald-400 cursor-pointer"
+                      >
+                        <Printer className="h-3.5 w-3.5 text-emerald-700" />
+                        <span>{isAr ? 'طباعة / إيميل' : 'Print / Email'}</span>
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      {/* Create Financial Document Modal */}
+      {createModalType && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleCreateSubmit}
+            className="w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-xl overflow-hidden"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 bg-slate-50">
+              <h3 className="font-display text-sm font-bold text-slate-900">
+                {isAr
+                  ? `إصدار ${getDocTypeLabels(createModalType).ar}`
+                  : `Issue ${getDocTypeLabels(createModalType).en}`}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setCreateModalType(null)}
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  {isAr ? 'اسم العميل' : 'Customer Name'}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={customerName}
+                  onChange={(e) => setCustomerName(e.target.value)}
+                  placeholder={isAr ? 'الاسم الكامل' : 'Full name'}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    {isAr ? 'البريد الإلكتروني (للإرسال)' : 'Customer Email'}
+                  </label>
+                  <input
+                    type="email"
+                    dir="ltr"
+                    value={customerEmail}
+                    onChange={(e) => setCustomerEmail(e.target.value)}
+                    placeholder="client@email.com"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    {isAr ? 'رقم الجوال' : 'Phone'}
+                  </label>
+                  <input
+                    type="tel"
+                    dir="ltr"
+                    value={customerPhone}
+                    onChange={(e) => setCustomerPhone(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                  />
+                </div>
+              </div>
+
+              {(createModalType === 'credit_note' || createModalType === 'debit_note') && (
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    {isAr ? 'رقم الفاتورة المرجعية (اختياري)' : 'Related Invoice # (Optional)'}
+                  </label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={relatedDocNumber}
+                    onChange={(e) => setRelatedDocNumber(e.target.value)}
+                    placeholder="INV-2026-1001"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  {isAr ? 'البند / الوصف' : 'Item / Description'}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={itemName}
+                  onChange={(e) => setItemName(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                />
+              </div>
+
+              <div className="grid grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    {isAr ? 'الكمية' : 'Qty'}
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    required
+                    dir="ltr"
+                    value={itemQty}
+                    onChange={(e) => setItemQty(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    {isAr ? `السعر (${currencyCode})` : `Unit Price (${currencyCode})`}
+                  </label>
+                  <input
+                    type="number"
+                    step="0.001"
+                    min="0.001"
+                    required
+                    dir="ltr"
+                    value={itemPrice}
+                    onChange={(e) => setItemPrice(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    {isAr ? 'طريقة الدفع' : 'Payment'}
+                  </label>
+                  <input
+                    type="text"
+                    value={paymentMethod}
+                    onChange={(e) => setPaymentMethod(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  {isAr ? 'السبب / ملاحظات التسوية' : 'Reason / Settlement Notes'}
+                </label>
+                <input
+                  type="text"
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  placeholder={
+                    createModalType === 'credit_note'
+                      ? isAr
+                        ? 'مثال: استرجاع جزئي أو إلغاء صنف'
+                        : 'e.g., Partial refund or cancelled item'
+                      : isAr
+                        ? 'ملاحظات اختيارية'
+                        : 'Optional notes'
+                  }
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-slate-200 px-5 py-3.5 bg-slate-50">
+              <button
+                type="button"
+                onClick={() => setCreateModalType(null)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+              >
+                {isAr ? 'إلغاء' : 'Cancel'}
+              </button>
+              <button
+                type="submit"
+                disabled={savingDoc}
+                className="rounded-lg bg-emerald-800 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-900 disabled:opacity-50 cursor-pointer"
+              >
+                {savingDoc
+                  ? isAr
+                    ? 'جاري الحفظ...'
+                    : 'Saving...'
+                  : handheldEnabled
+                    ? isAr
+                      ? 'حفظ وفتح ريسيت 58mm'
+                      : 'Save & Open 58mm Receipt'
+                    : isAr
+                      ? 'حفظ المستند'
+                      : 'Save Document'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* 57-58mm Thermal Receipt Modal */}
+      {activeReceiptDoc && (
+        <ThermalReceiptModal
+          doc={activeReceiptDoc}
+          tenant={tenant}
+          businessLogoUrl={businessLogoUrl}
+          decimals={decimals}
+          lang={lang}
+          onClose={() => setActiveReceiptDoc(null)}
+        />
+      )}
+    </section>
+  );
+}

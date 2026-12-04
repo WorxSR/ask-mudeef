@@ -15,11 +15,21 @@ import com.example.data.model.ChatMessage
 import com.example.data.model.CountryResolution
 import com.example.data.model.CountrySetting
 import com.example.data.model.DeliveryAddress
+import com.example.data.model.FinancialDocType
+import com.example.data.model.FinancialDocumentDraft
+import com.example.data.model.FinancialDocumentRow
+import com.example.data.model.FinancialLineItem
 import com.example.data.model.InstallmentCheckStatus
 import com.example.data.model.InstallmentVerificationResult
 import com.example.data.model.PaymentMethodOption
+import com.example.data.model.PosConnectionTestResult
 import com.example.data.model.SavedAddress
 import com.example.data.model.SyncOverview
+import com.example.data.model.TenantComplaintReturn
+import com.example.data.model.TenantOnboardingPayload
+import com.example.data.model.TenantOrderRow
+import com.example.data.model.TenantProductDraft
+import com.example.data.model.TenantRecord
 import com.example.data.model.UserSession
 import com.example.data.model.formatCurrencyAmount
 import com.example.data.remote.AuthConfig
@@ -33,6 +43,8 @@ import com.example.data.repository.MudeefRepository
 import com.example.data.repository.MudeefSessionContext
 import com.example.data.repository.MudeefToolExecutor
 import com.example.data.repository.SmartChatReply
+import com.example.data.repository.TenantDashboardRepository
+import com.example.data.repository.TenantOnboardingRepository
 import com.example.ui.util.CountryLocationHelper
 import com.example.ui.util.VisualSearchHelper
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,6 +65,31 @@ enum class CartSheetTab {
     CART,
     ARCHIVE,
 }
+
+data class TenantOnboardingUiState(
+    val existingTenant: TenantRecord? = null,
+    val isLoadingTenant: Boolean = false,
+    val isSavingTenant: Boolean = false,
+    val isTestingPos: Boolean = false,
+    val posTestResult: PosConnectionTestResult? = null,
+    val saveError: String? = null,
+    val saveSuccess: String? = null,
+)
+
+data class ProviderDashboardUiState(
+    val isLoading: Boolean = false,
+    val isSyncingCatalog: Boolean = false,
+    val isSavingItem: Boolean = false,
+    val isSavingDoc: Boolean = false,
+    val financialDocs: List<FinancialDocumentRow> = emptyList(),
+    val financialsIsDemo: Boolean = false,
+    val orders: List<TenantOrderRow> = emptyList(),
+    val complaints: List<TenantComplaintReturn> = emptyList(),
+    val complaintsIsDemo: Boolean = false,
+    val localProducts: List<CatalogItem> = emptyList(),
+    val lastCreatedDoc: FinancialDocumentRow? = null,
+    val actionMessage: String? = null,
+)
 
 data class MudeefUiState(
     val selectedTab: MudeefTab = MudeefTab.CHAT,
@@ -90,6 +127,8 @@ data class MudeefUiState(
     val cartDeliveryFee: Double = 0.0,
     val cartEtaMins: Int = 35,
     val installmentVerification: InstallmentVerificationResult = InstallmentVerificationResult(),
+    val tenantOnboarding: TenantOnboardingUiState = TenantOnboardingUiState(),
+    val providerDashboard: ProviderDashboardUiState = ProviderDashboardUiState(),
 ) {
     val activeCountry: CountrySetting get() = countryResolution.activeCountry
     val cartCount: Int get() = cartItems.sumOf { it.qty }
@@ -102,6 +141,8 @@ class MudeefViewModel(
     private val repository: MudeefRepository,
     private val aiRepository: AiRepository,
     private val authRepository: AuthRepository,
+    private val tenantRepository: TenantOnboardingRepository = TenantOnboardingRepository(),
+    private val dashboardRepository: TenantDashboardRepository = TenantDashboardRepository(),
 ) : ViewModel() {
 
     private val sessionKey = "s_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
@@ -127,6 +168,8 @@ class MudeefViewModel(
     private val isCountrySheetOpen = MutableStateFlow(false)
     private val isDetectingCountry = MutableStateFlow(false)
     private val installmentVerification = MutableStateFlow(InstallmentVerificationResult())
+    private val tenantOnboardingState = MutableStateFlow(TenantOnboardingUiState())
+    private val providerDashboardState = MutableStateFlow(ProviderDashboardUiState())
     private var lastHandledOAuthUri: String? = null
 
     private val toolExecutor = object : MudeefToolExecutor {
@@ -223,6 +266,8 @@ class MudeefViewModel(
         val loading: Boolean,
         val error: String?,
         val notice: String?,
+        val tenantState: TenantOnboardingUiState,
+        val dashboardState: ProviderDashboardUiState,
     )
 
     private val exploreParamsFlow = combine(
@@ -305,13 +350,25 @@ class MudeefViewModel(
     }
 
     private val authBundleFlow = combine(
-        authRepository.currentUser,
+        combine(
+            authRepository.currentUser,
+            tenantOnboardingState,
+            providerDashboardState,
+        ) { user, tenant, dashboard -> Triple(user, tenant, dashboard) },
         authRepository.savedAddresses,
         authRepository.isLoading,
         authRepository.authError,
         authRepository.authNotice,
-    ) { user, addresses, loading, error, notice ->
-        AuthBundle(user, addresses, loading, error, notice)
+    ) { userTenantDash, addresses, loading, error, notice ->
+        AuthBundle(
+            userTenantDash.first,
+            addresses,
+            loading,
+            error,
+            notice,
+            userTenantDash.second,
+            userTenantDash.third,
+        )
     }
 
     val uiState: StateFlow<MudeefUiState> = combine(
@@ -395,6 +452,8 @@ class MudeefViewModel(
             cartDeliveryFee = resolvedDeliveryFee,
             cartEtaMins = resolvedEtaMins,
             installmentVerification = session.installmentVerification,
+            tenantOnboarding = auth.tenantState,
+            providerDashboard = auth.dashboardState,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -453,6 +512,7 @@ class MudeefViewModel(
     fun openAccountOrAuth() {
         if (authRepository.currentUser.value != null) {
             isAccountSheetOpen.value = true
+            loadExistingTenant()
         } else {
             pendingCheckoutAfterAuth.value = false
             authRepository.clearMessages()
@@ -630,6 +690,325 @@ class MudeefViewModel(
             cartSheetTab.value = CartSheetTab.CART
             isCartSheetOpen.value = true
         }
+        loadExistingTenant()
+    }
+
+    fun loadExistingTenant() {
+        val user = authRepository.currentUser.value ?: run {
+            tenantOnboardingState.value = TenantOnboardingUiState()
+            return
+        }
+        viewModelScope.launch {
+            tenantOnboardingState.value = tenantOnboardingState.value.copy(
+                isLoadingTenant = true,
+                saveError = null,
+            )
+            val existing = tenantRepository.fetchExistingTenant(
+                userId = user.userId,
+                userAccessToken = user.accessToken,
+            )
+            tenantOnboardingState.value = tenantOnboardingState.value.copy(
+                existingTenant = existing,
+                isLoadingTenant = false,
+            )
+            if (existing != null) {
+                loadProviderDashboard(existing)
+            }
+        }
+    }
+
+    fun loadProviderDashboard(tenantOverride: TenantRecord? = null) {
+        val tenant = tenantOverride ?: tenantOnboardingState.value.existingTenant ?: return
+        val user = authRepository.currentUser.value
+        val currency = uiState.value.activeCountry.currencyCode
+        viewModelScope.launch {
+            providerDashboardState.value = providerDashboardState.value.copy(isLoading = true)
+            val snap = dashboardRepository.loadDashboardSnapshot(tenant, user, currency)
+            providerDashboardState.value = providerDashboardState.value.copy(
+                isLoading = false,
+                financialDocs = snap.financialDocs,
+                financialsIsDemo = snap.financialsIsDemo,
+                orders = snap.orders,
+                complaints = snap.complaints,
+                complaintsIsDemo = snap.complaintsIsDemo,
+            )
+        }
+    }
+
+    fun syncProviderCatalog() {
+        val arabic = isArabic.value
+        viewModelScope.launch {
+            providerDashboardState.value = providerDashboardState.value.copy(isSyncingCatalog = true)
+            val res = repository.syncFromSupabase()
+            providerDashboardState.value = providerDashboardState.value.copy(
+                isSyncingCatalog = false,
+                actionMessage = if (res.isSuccess) {
+                    if (arabic) "تمت مزامنة المنتجات والعروض والبيانات الحية ✓" else "Products, offers & catalog synced ✓"
+                } else {
+                    if (arabic) "تعذر إتمام المزامنة حالياً" else "Unable to complete sync right now"
+                },
+            )
+        }
+    }
+
+    fun createFinancialDocument(draft: FinancialDocumentDraft, autoPrintPrompt: Boolean) {
+        val user = authRepository.currentUser.value
+        val tenant = tenantOnboardingState.value.existingTenant
+        val ownerId = user?.userId?.ifBlank { tenant?.userId.orEmpty() } ?: tenant?.userId.orEmpty()
+        viewModelScope.launch {
+            providerDashboardState.value = providerDashboardState.value.copy(isSavingDoc = true)
+            val currentDocs = providerDashboardState.value.financialDocs
+            val created = dashboardRepository.createFinancialDocument(
+                ownerId = ownerId.ifBlank { "local-owner" },
+                draft = draft,
+                existingCount = currentDocs.size,
+                userAccessToken = user?.accessToken,
+            )
+            providerDashboardState.value = providerDashboardState.value.copy(
+                isSavingDoc = false,
+                financialDocs = listOf(created) + currentDocs,
+                lastCreatedDoc = if (autoPrintPrompt) created else null,
+            )
+        }
+    }
+
+    fun clearLastCreatedFinancialDoc() {
+        if (providerDashboardState.value.lastCreatedDoc != null) {
+            providerDashboardState.value = providerDashboardState.value.copy(lastCreatedDoc = null)
+        }
+    }
+
+    fun createInvoiceFromOrder(order: TenantOrderRow, autoPrintPrompt: Boolean) {
+        val tenant = tenantOnboardingState.value.existingTenant ?: return
+        val arabic = isArabic.value
+        val draft = FinancialDocumentDraft(
+            docType = FinancialDocType.INVOICE,
+            relatedDocNumber = order.trackingNumber,
+            countryCode = tenant.countryCode,
+            currencyCode = order.currencyCode.ifBlank { uiState.value.activeCountry.currencyCode },
+            customerName = order.customerName,
+            customerEmail = order.customerEmail,
+            customerPhone = order.customerPhone,
+            paymentMethod = order.paymentMethod,
+            items = listOf(
+                FinancialLineItem(
+                    name = order.itemsSummary.ifBlank {
+                        if (arabic) "طلب #${order.trackingNumber}" else "Order #${order.trackingNumber}"
+                    },
+                    qty = 1,
+                    unitPrice = order.totalAmount,
+                    total = order.totalAmount,
+                ),
+            ),
+            reason = if (arabic) "فاتورة من لوحة المبيعات #${order.trackingNumber}" else "Invoice from Sales #${order.trackingNumber}",
+        )
+        createFinancialDocument(draft, autoPrintPrompt)
+    }
+
+    fun updateTenantOrderStatus(orderId: String, newStatus: String) {
+        val user = authRepository.currentUser.value
+        val arabic = isArabic.value
+        viewModelScope.launch {
+            providerDashboardState.value = providerDashboardState.value.copy(
+                orders = providerDashboardState.value.orders.map { o ->
+                    if (o.id == orderId) o.copy(status = newStatus) else o
+                },
+            )
+            val ok = dashboardRepository.updateOrderStatus(orderId, newStatus, user)
+            providerDashboardState.value = providerDashboardState.value.copy(
+                actionMessage = if (ok) {
+                    if (arabic) "تم تحديث حالة الطلب إلى $newStatus ✓" else "Order status updated to $newStatus ✓"
+                } else {
+                    if (arabic) "تم التحديث محلياً" else "Updated in active session"
+                },
+            )
+        }
+    }
+
+    fun addMerchantProductOrOffer(draft: TenantProductDraft) {
+        val tenant = tenantOnboardingState.value.existingTenant ?: return
+        val user = authRepository.currentUser.value
+        val arabic = isArabic.value
+        viewModelScope.launch {
+            providerDashboardState.value = providerDashboardState.value.copy(isSavingItem = true)
+            val res = dashboardRepository.upsertMerchantItem(tenant, draft, user)
+            res.onSuccess { createdItem ->
+                repository.upsertExternalCatalogItems(listOf(createdItem))
+                providerDashboardState.value = providerDashboardState.value.copy(
+                    isSavingItem = false,
+                    localProducts = listOf(createdItem) + providerDashboardState.value.localProducts,
+                    actionMessage = if (arabic) {
+                        "تمت إضافة (${createdItem.displayName(true)}) إلى المنتجات والعروض ✓"
+                    } else {
+                        "Added (${createdItem.displayName(false)}) to products & offers ✓"
+                    },
+                )
+            }.onFailure {
+                providerDashboardState.value = providerDashboardState.value.copy(isSavingItem = false)
+            }
+        }
+    }
+
+    fun toggleMerchantProductAvailability(item: CatalogItem, isAvailable: Boolean) {
+        val user = authRepository.currentUser.value
+        viewModelScope.launch {
+            dashboardRepository.toggleMerchantItemAvailability(item, isAvailable, user)
+            val updated = item.copy(isAvailable = isAvailable)
+            repository.upsertExternalCatalogItems(listOf(updated))
+            providerDashboardState.value = providerDashboardState.value.copy(
+                localProducts = providerDashboardState.value.localProducts.map {
+                    if (it.id == item.id) updated else it
+                },
+            )
+        }
+    }
+
+    fun saveComplaintReturn(
+        ticket: TenantComplaintReturn,
+        alsoIssueCreditNote: Boolean,
+        autoPrintPrompt: Boolean,
+    ) {
+        val user = authRepository.currentUser.value
+        val tenant = tenantOnboardingState.value.existingTenant
+        val ownerId = user?.userId?.ifBlank { tenant?.userId.orEmpty() } ?: tenant?.userId.orEmpty()
+        val arabic = isArabic.value
+        viewModelScope.launch {
+            val saved = dashboardRepository.upsertComplaintReturn(
+                ownerId = ownerId.ifBlank { "local-owner" },
+                ticket = ticket,
+                userAccessToken = user?.accessToken,
+            )
+            val existingList = providerDashboardState.value.complaints
+            val updatedList = if (existingList.any { it.id == saved.id || it.ticketNumber == saved.ticketNumber }) {
+                existingList.map { if (it.id == saved.id || it.ticketNumber == saved.ticketNumber) saved else it }
+            } else {
+                listOf(saved) + existingList
+            }
+            providerDashboardState.value = providerDashboardState.value.copy(
+                complaints = updatedList,
+                actionMessage = if (arabic) {
+                    "تم حفظ التذكرة (${saved.ticketNumber}) بنجاح ✓"
+                } else {
+                    "Ticket (${saved.ticketNumber}) updated ✓"
+                },
+            )
+            if (alsoIssueCreditNote && saved.refundAmount > 0.0) {
+                val draft = FinancialDocumentDraft(
+                    docType = FinancialDocType.CREDIT_NOTE,
+                    relatedDocNumber = saved.relatedDocNumber.ifBlank { saved.ticketNumber },
+                    countryCode = tenant?.countryCode ?: uiState.value.activeCountry.countryCode,
+                    currencyCode = saved.currencyCode.ifBlank { uiState.value.activeCountry.currencyCode },
+                    customerName = saved.customerName.ifBlank { if (arabic) "عميل مسترجع" else "Refund Customer" },
+                    customerEmail = saved.customerEmail,
+                    customerPhone = saved.customerPhone,
+                    paymentMethod = if ((tenant?.countryCode ?: "").equals("EG", true)) "InstaPay" else "KNET",
+                    items = listOf(
+                        FinancialLineItem(
+                            name = saved.reason.ifBlank {
+                                if (arabic) "استرجاع تذكرة ${saved.ticketNumber}" else "Refund ${saved.ticketNumber}"
+                            },
+                            qty = 1,
+                            unitPrice = saved.refundAmount,
+                            total = saved.refundAmount,
+                        ),
+                    ),
+                    reason = saved.reason.ifBlank { saved.resolutionNotes },
+                )
+                createFinancialDocument(draft, autoPrintPrompt)
+            }
+        }
+    }
+
+    fun clearProviderDashboardMessage() {
+        if (providerDashboardState.value.actionMessage != null) {
+            providerDashboardState.value = providerDashboardState.value.copy(actionMessage = null)
+        }
+    }
+
+    fun testPosConnection(
+        provider: String,
+        endpointUrl: String,
+        branchId: String,
+        apiKey: String,
+    ) {
+        val arabic = isArabic.value
+        tenantOnboardingState.value = tenantOnboardingState.value.copy(
+            isTestingPos = true,
+            posTestResult = null,
+        )
+        viewModelScope.launch {
+            val res = tenantRepository.testPosConnection(
+                provider = provider,
+                baseUrl = endpointUrl,
+                branchId = branchId,
+                apiKey = apiKey.takeIf { it.isNotBlank() },
+                preferArabic = arabic,
+            )
+            tenantOnboardingState.value = tenantOnboardingState.value.copy(
+                isTestingPos = false,
+                posTestResult = res,
+            )
+        }
+    }
+
+    fun clearPosTestResult() {
+        if (tenantOnboardingState.value.posTestResult != null) {
+            tenantOnboardingState.value = tenantOnboardingState.value.copy(posTestResult = null)
+        }
+    }
+
+    fun submitTenantOnboarding(payload: TenantOnboardingPayload) {
+        val user = authRepository.currentUser.value
+        val arabic = isArabic.value
+        tenantOnboardingState.value = tenantOnboardingState.value.copy(
+            isSavingTenant = true,
+            saveError = null,
+            saveSuccess = null,
+        )
+        viewModelScope.launch {
+            val result = tenantRepository.submitTenantOnboarding(
+                payload = payload,
+                user = user,
+                preferArabic = arabic,
+            )
+            result.onSuccess { saved ->
+                tenantOnboardingState.value = tenantOnboardingState.value.copy(
+                    existingTenant = saved,
+                    isSavingTenant = false,
+                    saveError = null,
+                    saveSuccess = if (arabic) {
+                        "تم حفظ وتفعيل منشأة (${saved.businessName}) والانتقال إلى لوحة التحكم ✓"
+                    } else {
+                        "Establishment (${saved.businessName}) activated — dashboard ready ✓"
+                    },
+                )
+                loadProviderDashboard(saved)
+            }.onFailure { err ->
+                tenantOnboardingState.value = tenantOnboardingState.value.copy(
+                    isSavingTenant = false,
+                    saveError = err.message ?: if (arabic) {
+                        "تعذر حفظ بيانات المنشأة."
+                    } else {
+                        "Unable to save tenant setup."
+                    },
+                )
+            }
+        }
+    }
+
+    fun clearTenantMessages() {
+        tenantOnboardingState.value = tenantOnboardingState.value.copy(
+            saveError = null,
+            saveSuccess = null,
+            posTestResult = null,
+        )
+    }
+
+    fun openAuthForEstablishment() {
+        isAccountSheetOpen.value = false
+        pendingCheckoutAfterAuth.value = false
+        authRepository.clearMessages()
+        isAuthScreenOpen.value = true
     }
 
     fun updateContactInfo(fullName: String, phone: String) {
@@ -666,6 +1045,8 @@ class MudeefViewModel(
     fun signOut(context: Context) {
         viewModelScope.launch {
             isAccountSheetOpen.value = false
+            tenantOnboardingState.value = TenantOnboardingUiState()
+            providerDashboardState.value = ProviderDashboardUiState()
             authRepository.signOut()
             GoogleSignInHelper.clearCredentials(context)
         }
