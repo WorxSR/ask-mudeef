@@ -28,8 +28,12 @@ class TenantOnboardingRepository(
     suspend fun fetchExistingTenant(
         userId: String,
         userAccessToken: String?,
+        ownerProfileId: String = userId,
+        preferArabic: Boolean = true,
     ): TenantRecord? {
-        if (userId.isBlank()) return null
+        val cleanProfileId = ownerProfileId.ifBlank { userId }.trim()
+        val cleanUserId = userId.trim()
+        if (cleanProfileId.isBlank() && cleanUserId.isBlank()) return null
         val creds = credentialsProvider()
         if (!creds.isConfigured) return null
 
@@ -37,36 +41,111 @@ class TenantOnboardingRepository(
             withContext(Dispatchers.IO) {
                 val api = apiServiceFactory(creds)
                 val bearerHeader = userAccessToken?.takeIf { it.isNotBlank() }?.let { "Bearer $it" }
-                val byUserId = runCatching {
-                    api.queryTable(
-                        tableName = "tenants",
-                        filters = mapOf("user_id" to "eq.$userId"),
-                        limit = 1,
-                        authorization = bearerHeader,
-                    )
-                }.getOrNull()
 
-                val rows = when {
-                    byUserId != null && byUserId.isSuccessful -> byUserId.body().orEmpty()
-                    else -> {
-                        val byOwnerId = runCatching {
-                            api.queryTable(
-                                tableName = "tenants",
-                                filters = mapOf("owner_id" to "eq.$userId"),
-                                limit = 1,
-                                authorization = bearerHeader,
-                            )
-                        }.getOrNull()
-                        if (byOwnerId != null && byOwnerId.isSuccessful) byOwnerId.body().orEmpty() else emptyList()
-                    }
+                val storeRow = queryLinkedStoreRow(
+                    api = api,
+                    ownerProfileId = cleanProfileId,
+                    authUserId = cleanUserId,
+                    bearerHeader = bearerHeader,
+                )
+                val tenantRow = queryExistingTenantRow(
+                    api = api,
+                    ownerProfileId = cleanProfileId,
+                    authUserId = cleanUserId,
+                    bearerHeader = bearerHeader,
+                )
+
+                when {
+                    storeRow != null -> mapStoreRowToTenantRecord(
+                        storeRow = storeRow,
+                        tenantOverlay = tenantRow?.let { mapTenantRow(it) },
+                        fallbackOwnerId = cleanProfileId.ifBlank { cleanUserId },
+                        preferArabic = preferArabic,
+                    )
+                    tenantRow != null -> mapTenantRow(tenantRow)
+                    else -> null
                 }
-                rows.firstOrNull()?.let { mapTenantRow(it) }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             null
         }
+    }
+
+    private suspend fun queryLinkedStoreRow(
+        api: SupabaseApiService,
+        ownerProfileId: String,
+        authUserId: String,
+        bearerHeader: String?,
+    ): Map<String, Any?>? {
+        if (ownerProfileId.isNotBlank()) {
+            val byOwnerProfile = runCatching {
+                api.queryTable(
+                    tableName = "stores",
+                    filters = mapOf("owner_id" to "eq.$ownerProfileId"),
+                    limit = 1,
+                    authorization = bearerHeader,
+                )
+            }.getOrNull()
+            if (byOwnerProfile != null && byOwnerProfile.isSuccessful) {
+                val row = byOwnerProfile.body().orEmpty().firstOrNull()
+                if (row != null) return row
+            }
+        }
+        if (authUserId.isNotBlank() && authUserId != ownerProfileId) {
+            val byAuthOwner = runCatching {
+                api.queryTable(
+                    tableName = "stores",
+                    filters = mapOf("owner_id" to "eq.$authUserId"),
+                    limit = 1,
+                    authorization = bearerHeader,
+                )
+            }.getOrNull()
+            if (byAuthOwner != null && byAuthOwner.isSuccessful) {
+                val row = byAuthOwner.body().orEmpty().firstOrNull()
+                if (row != null) return row
+            }
+        }
+        return null
+    }
+
+    private suspend fun queryExistingTenantRow(
+        api: SupabaseApiService,
+        ownerProfileId: String,
+        authUserId: String,
+        bearerHeader: String?,
+    ): Map<String, Any?>? {
+        val candidateIds = listOf(ownerProfileId, authUserId).filter { it.isNotBlank() }.distinct()
+        for (id in candidateIds) {
+            val byUserId = runCatching {
+                api.queryTable(
+                    tableName = "tenants",
+                    filters = mapOf("user_id" to "eq.$id"),
+                    limit = 1,
+                    authorization = bearerHeader,
+                )
+            }.getOrNull()
+            if (byUserId != null && byUserId.isSuccessful) {
+                val row = byUserId.body().orEmpty().firstOrNull()
+                if (row != null) return row
+            }
+        }
+        for (id in candidateIds) {
+            val byOwnerId = runCatching {
+                api.queryTable(
+                    tableName = "tenants",
+                    filters = mapOf("owner_id" to "eq.$id"),
+                    limit = 1,
+                    authorization = bearerHeader,
+                )
+            }.getOrNull()
+            if (byOwnerId != null && byOwnerId.isSuccessful) {
+                val row = byOwnerId.body().orEmpty().firstOrNull()
+                if (row != null) return row
+            }
+        }
+        return null
     }
 
     suspend fun testPosConnection(
@@ -305,6 +384,83 @@ class TenantOnboardingRepository(
             capResolveComplaints = bool(row, "cap_resolve_complaints") ?: true,
             capNotifyCustomer = bool(row, "cap_notify_customer") ?: true,
             status = str(row, "status").ifBlank { "active" },
+        )
+    }
+
+    private fun mapStoreRowToTenantRecord(
+        storeRow: Map<String, Any?>,
+        tenantOverlay: TenantRecord?,
+        fallbackOwnerId: String,
+        preferArabic: Boolean,
+    ): TenantRecord {
+        val storeId = str(storeRow, "id", "uuid")
+        val ownerId = str(storeRow, "owner_id", "user_id").ifBlank { fallbackOwnerId }
+        val nameAr = str(storeRow, "name_ar", "title_ar", "business_name")
+        val nameEn = str(storeRow, "name_en", "name", "title", "business_name")
+        val resolvedName = if (preferArabic && nameAr.isNotBlank()) {
+            nameAr
+        } else {
+            nameEn.ifBlank { nameAr }
+        }
+
+        val rawStatus = str(storeRow, "status").lowercase()
+        val isActiveFlag = bool(storeRow, "is_active", "is_available", "available") ?: true
+        val normalizedStatus = when {
+            rawStatus in setOf("active", "open", "available", "approved", "verified") -> "active"
+            rawStatus.isNotBlank() -> rawStatus
+            isActiveFlag -> "active"
+            else -> "inactive"
+        }
+
+        val posProvider = str(storeRow, "pos_provider")
+            .ifBlank { tenantOverlay?.posProvider.orEmpty() }
+            .ifBlank { "Foodics" }
+        val posEndpointUrl = str(storeRow, "pos_endpoint_url")
+            .ifBlank { tenantOverlay?.posEndpointUrl.orEmpty() }
+            .ifBlank { PosProviderCatalog.getMeta(posProvider).defaultBaseUrl }
+        val resolvedPosStoreId = str(storeRow, "pos_store_id")
+            .ifBlank { tenantOverlay?.posStoreId.orEmpty() }
+            .ifBlank { storeId }
+
+        return TenantRecord(
+            id = storeId.ifBlank { tenantOverlay?.id.orEmpty() },
+            userId = ownerId,
+            countryCode = str(storeRow, "country_code")
+                .uppercase()
+                .ifBlank { tenantOverlay?.countryCode ?: "KW" },
+            businessType = BusinessType.fromCode(
+                str(storeRow, "type", "business_type")
+                    .ifBlank { tenantOverlay?.businessType?.code },
+            ),
+            businessName = resolvedName.ifBlank { tenantOverlay?.businessName.orEmpty() },
+            managerName = str(storeRow, "manager_name")
+                .ifBlank { tenantOverlay?.managerName.orEmpty() },
+            managerCivilId = tenantOverlay?.managerCivilId.orEmpty(),
+            commercialRegistration = str(storeRow, "commercial_registration", "cr_number")
+                .ifBlank { tenantOverlay?.commercialRegistration.orEmpty() },
+            posProvider = posProvider,
+            posEndpointUrl = posEndpointUrl,
+            posStoreId = resolvedPosStoreId,
+            posApiKeyMasked = tenantOverlay?.posApiKeyMasked.orEmpty(),
+            allowReadProducts = tenantOverlay?.allowReadProducts ?: true,
+            allowReadCategories = tenantOverlay?.allowReadCategories ?: true,
+            allowReadOffers = tenantOverlay?.allowReadOffers ?: true,
+            whatsappBusinessNumber = str(storeRow, "whatsapp_business_number", "phone", "whatsapp")
+                .ifBlank { tenantOverlay?.whatsappBusinessNumber.orEmpty() },
+            notificationEmail = str(storeRow, "notification_email", "email")
+                .ifBlank { tenantOverlay?.notificationEmail.orEmpty() },
+            paymentMerchantId = str(storeRow, "payment_merchant_id")
+                .ifBlank { tenantOverlay?.paymentMerchantId.orEmpty() },
+            agentTokenMasked = tenantOverlay?.agentTokenMasked.orEmpty(),
+            capReceiveOrders = tenantOverlay?.capReceiveOrders ?: true,
+            capHandleReturns = tenantOverlay?.capHandleReturns ?: true,
+            capCollectPayments = tenantOverlay?.capCollectPayments ?: true,
+            capResolveComplaints = tenantOverlay?.capResolveComplaints ?: true,
+            capNotifyCustomer = tenantOverlay?.capNotifyCustomer ?: true,
+            status = normalizedStatus,
+            storeArea = str(storeRow, "area_ar", "area_en", "location", "city", "area"),
+            storeLogoUrl = str(storeRow, "logo_url", "cover_url", "image_url", "image"),
+            isStoreLinked = true,
         )
     }
 

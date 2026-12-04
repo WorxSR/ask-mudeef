@@ -84,8 +84,14 @@ fun JoinEstablishmentTextLink(
     }
 }
 
+enum class EstablishmentLaunchMode {
+    AUTO,
+    DASHBOARD,
+    ONBOARDING,
+}
+
 /**
- * Opens ProviderDashboardDialog (for active establishments) or ProviderOnboardingDialog
+ * Opens ProviderDashboardDialog (for active/linked establishments) or ProviderOnboardingDialog
  * across both mobile phones and tablets. On mobile phones (!isTablet), displays a top
  * non-blocking hint suggesting the website for an enhanced follow-up experience.
  */
@@ -101,6 +107,7 @@ fun JoinEstablishmentFlow(
     catalog: List<CatalogItem> = emptyList(),
     tenantState: TenantOnboardingUiState = TenantOnboardingUiState(),
     dashboardState: ProviderDashboardUiState = ProviderDashboardUiState(),
+    launchMode: EstablishmentLaunchMode = EstablishmentLaunchMode.AUTO,
     onToggleLanguage: () -> Unit = {},
     onLoadExistingTenant: () -> Unit = {},
     onRefreshDashboard: () -> Unit = {},
@@ -123,25 +130,35 @@ fun JoinEstablishmentFlow(
     val context = LocalContext.current
     val partnerUrl = remember(activeCountry) { activeCountry.resolvePartnerUrl() }
     var forceEditSetup by remember(isOpen) { mutableStateOf(false) }
+    var requestedOnboarding by remember(isOpen, launchMode) {
+        mutableStateOf(launchMode == EstablishmentLaunchMode.ONBOARDING)
+    }
 
-    LaunchedEffect(isOpen, currentUser?.userId) {
+    LaunchedEffect(isOpen, currentUser?.userId, currentUser?.effectiveProfileId) {
         onLoadExistingTenant()
     }
 
     LaunchedEffect(tenantState.saveSuccess) {
         if (!tenantState.saveSuccess.isNullOrBlank()) {
             forceEditSetup = false
+            requestedOnboarding = false
         }
     }
 
-    val activeTenant = tenantState.existingTenant?.takeIf {
+    val linkedTenant = tenantState.existingTenant
+    val activeTenant = linkedTenant?.takeIf {
         it.status.equals("active", ignoreCase = true)
+    }
+    val dashboardTarget = when {
+        forceEditSetup || requestedOnboarding -> null
+        launchMode == EstablishmentLaunchMode.DASHBOARD -> linkedTenant
+        else -> activeTenant
     }
     val showMobileWebsiteHint = !isTablet
 
-    if (activeTenant != null && !forceEditSetup) {
+    if (dashboardTarget != null) {
         ProviderDashboardDialog(
-            tenant = activeTenant,
+            tenant = dashboardTarget,
             activeCountry = activeCountry,
             preferArabic = preferArabic,
             currentUser = currentUser,

@@ -607,13 +607,28 @@ class AuthRepository(
             val profName = (profileData["full_name"] as? String)?.trim().orEmpty()
             val profPhone = (profileData["phone"] as? String)?.trim().orEmpty()
             val profAvatar = (profileData["avatar_url"] as? String)?.trim().orEmpty()
+            val profId = profileData["id"]
+                ?.toString()
+                ?.trim()
+                ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                .orEmpty()
+            val profRole = listOf("role", "user_role", "account_role", "account_type", "user_type", "type")
+                .firstNotNullOfOrNull { key ->
+                    (profileData[key] as? String)
+                        ?.trim()
+                        ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                }.orEmpty()
             session.copy(
                 fullName = session.fullName.ifBlank { profName },
                 phone = session.phone.ifBlank { profPhone },
                 avatarUrl = session.avatarUrl ?: profAvatar.takeIf { it.isNotBlank() },
+                role = profRole.ifBlank { session.role },
+                profileId = profId.ifBlank { session.profileId.ifBlank { session.userId } },
             )
         } else {
-            session
+            session.copy(
+                profileId = session.profileId.ifBlank { session.userId },
+            )
         }
 
         val profileAddress = (profileData?.get("address") as? String)
@@ -653,11 +668,45 @@ class AuthRepository(
         if (!creds.isConfigured || session.accessToken.isBlank() || session.userId.isBlank()) return null
         return runCatching {
             withContext(Dispatchers.IO) {
-                val res = authServiceFactory(creds).fetchUserProfile(
-                    authorization = "Bearer ${session.accessToken}",
-                    idFilter = "eq.${session.userId}",
-                )
-                if (res.isSuccessful) res.body()?.firstOrNull() else null
+                val api = authServiceFactory(creds)
+                val authHeader = "Bearer ${session.accessToken}"
+
+                val byIdRes = runCatching {
+                    api.fetchUserProfile(
+                        authorization = authHeader,
+                        idFilter = "eq.${session.userId}",
+                    )
+                }.getOrNull()
+                if (byIdRes != null && byIdRes.isSuccessful) {
+                    val row = byIdRes.body()?.firstOrNull()
+                    if (row != null) return@withContext row
+                }
+
+                val byUserIdRes = runCatching {
+                    api.queryUserProfiles(
+                        authorization = authHeader,
+                        filters = mapOf("user_id" to "eq.${session.userId}"),
+                    )
+                }.getOrNull()
+                if (byUserIdRes != null && byUserIdRes.isSuccessful) {
+                    val row = byUserIdRes.body()?.firstOrNull()
+                    if (row != null) return@withContext row
+                }
+
+                if (session.email.isNotBlank()) {
+                    val byEmailRes = runCatching {
+                        api.queryUserProfiles(
+                            authorization = authHeader,
+                            filters = mapOf("email" to "eq.${session.email.trim()}"),
+                        )
+                    }.getOrNull()
+                    if (byEmailRes != null && byEmailRes.isSuccessful) {
+                        val row = byEmailRes.body()?.firstOrNull()
+                        if (row != null) return@withContext row
+                    }
+                }
+
+                null
             }
         }.getOrNull()
     }
@@ -687,11 +736,11 @@ class AuthRepository(
                         },
                     ),
                 )
-                if (session.userId.isNotBlank()) {
+                if (session.effectiveProfileId.isNotBlank()) {
                     api.upsertUserProfile(
                         authorization = "Bearer ${session.accessToken}",
                         payload = buildMap<String, Any?> {
-                            put("id", session.userId)
+                            put("id", session.effectiveProfileId)
                             put("full_name", session.fullName)
                             put("email", session.email)
                             put("phone", session.phone)

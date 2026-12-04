@@ -37,7 +37,7 @@ class TenantDashboardRepository(
         currencyCode: String,
     ): TenantDashboardSnapshot {
         val creds = credentialsProvider()
-        val ownerId = user?.userId?.ifBlank { tenant.userId } ?: tenant.userId
+        val ownerId = tenant.userId.ifBlank { user?.effectiveProfileId ?: user?.userId.orEmpty() }
         val bearer = user?.accessToken?.takeIf { it.isNotBlank() }?.let { "Bearer $it" }
 
         if (!creds.isConfigured || ownerId.isBlank()) {

@@ -311,6 +311,9 @@ data class TenantRecord(
     val capResolveComplaints: Boolean = true,
     val capNotifyCustomer: Boolean = true,
     val status: String = "active",
+    val storeArea: String = "",
+    val storeLogoUrl: String = "",
+    val isStoreLinked: Boolean = false,
 )
 
 data class TenantOnboardingPayload(

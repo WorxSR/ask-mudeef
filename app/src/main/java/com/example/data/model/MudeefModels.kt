@@ -556,9 +556,53 @@ data class UserSession(
     val accessToken: String,
     val refreshToken: String = "",
     val expiresAtEpochSec: Long = 0L,
+    val role: String = "",
+    val profileId: String = "",
 ) {
     val displayName: String
         get() = fullName.ifBlank { email.substringBefore("@").ifBlank { "User" } }
+
+    val effectiveProfileId: String
+        get() = profileId.ifBlank { userId }
+
+    val isServiceProvider: Boolean
+        get() = isProviderRole(role)
+
+    fun roleLabel(preferArabic: Boolean): String = if (isServiceProvider) {
+        if (preferArabic) "مزود خدمة" else "Service Provider"
+    } else {
+        if (preferArabic) "عميل" else "Customer"
+    }
+
+    companion object {
+        fun isProviderRole(rawRole: String?): Boolean {
+            val normalized = rawRole.orEmpty().trim().lowercase()
+            if (normalized.isBlank()) return false
+            if (normalized in setOf("customer", "client", "user", "buyer", "guest", "عميل", "مستخدم", "زبون")) {
+                return false
+            }
+            return normalized in setOf(
+                "provider",
+                "service_provider",
+                "service provider",
+                "merchant",
+                "vendor",
+                "store_owner",
+                "owner",
+                "partner",
+                "establishment",
+                "مزود خدمة",
+                "مزود_خدمة",
+                "مقدم خدمة",
+                "تاجر",
+                "منشأة",
+                "بروفيدر",
+            ) ||
+                normalized.contains("provider") ||
+                normalized.contains("مزود") ||
+                normalized.contains("merchant")
+        }
+    }
 }
 
 data class SavedAddress(

@@ -217,6 +217,22 @@ class MudeefViewModel(
 
     init {
         repository.startRealtimeIfConfigured()
+        viewModelScope.launch {
+            var lastLoadedKey: String? = null
+            authRepository.currentUser.collect { user ->
+                if (user == null) {
+                    lastLoadedKey = null
+                    tenantOnboardingState.value = TenantOnboardingUiState()
+                    providerDashboardState.value = ProviderDashboardUiState()
+                } else {
+                    val key = "${user.userId}:${user.effectiveProfileId}:${user.role}"
+                    if (key != lastLoadedKey) {
+                        lastLoadedKey = key
+                        loadExistingTenant()
+                    }
+                }
+            }
+        }
     }
 
     private data class ExploreParams(
@@ -689,6 +705,8 @@ class MudeefViewModel(
             pendingCheckoutAfterAuth.value = false
             cartSheetTab.value = CartSheetTab.CART
             isCartSheetOpen.value = true
+        } else {
+            isAccountSheetOpen.value = true
         }
         loadExistingTenant()
     }
@@ -696,8 +714,10 @@ class MudeefViewModel(
     fun loadExistingTenant() {
         val user = authRepository.currentUser.value ?: run {
             tenantOnboardingState.value = TenantOnboardingUiState()
+            providerDashboardState.value = ProviderDashboardUiState()
             return
         }
+        val arabic = isArabic.value
         viewModelScope.launch {
             tenantOnboardingState.value = tenantOnboardingState.value.copy(
                 isLoadingTenant = true,
@@ -706,6 +726,8 @@ class MudeefViewModel(
             val existing = tenantRepository.fetchExistingTenant(
                 userId = user.userId,
                 userAccessToken = user.accessToken,
+                ownerProfileId = user.effectiveProfileId,
+                preferArabic = arabic,
             )
             tenantOnboardingState.value = tenantOnboardingState.value.copy(
                 existingTenant = existing,
@@ -713,6 +735,8 @@ class MudeefViewModel(
             )
             if (existing != null) {
                 loadProviderDashboard(existing)
+            } else {
+                providerDashboardState.value = ProviderDashboardUiState()
             }
         }
     }

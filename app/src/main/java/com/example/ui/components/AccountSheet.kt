@@ -2,10 +2,14 @@ package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
@@ -19,11 +23,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.AddBusiness
 import androidx.compose.material.icons.outlined.AddLocationAlt
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -43,6 +51,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.intl.LocaleList
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,7 +72,7 @@ import com.example.ui.TenantOnboardingUiState
 import com.example.ui.theme.LocalMudeefColors
 import com.example.ui.theme.MudeefResponsive
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AccountSheet(
     user: UserSession,
@@ -104,6 +114,7 @@ fun AccountSheet(
     var contactSavedNotice by remember { mutableStateOf(false) }
     var activeLegalDoc by remember { mutableStateOf<LegalDocumentType?>(null) }
     var showJoinEstablishment by remember { mutableStateOf(false) }
+    var establishmentLaunchMode by remember { mutableStateOf(EstablishmentLaunchMode.AUTO) }
     var isTabletWorkspace by remember(isTabletOverride) { mutableStateOf(isTabletOverride ?: false) }
 
     var showNewAddressForm by remember { mutableStateOf(false) }
@@ -140,6 +151,7 @@ fun AccountSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -152,28 +164,96 @@ fun AccountSheet(
                         Text(
                             text = user.displayName,
                             style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = user.email,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = semanticColors.syncContainer,
+                Spacer(modifier = Modifier.width(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text(
-                        text = if (user.provider == "google") "Google" else "Email",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = semanticColors.syncActive,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (user.isServiceProvider) {
+                            semanticColors.syncContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        border = if (user.isServiceProvider) {
+                            BorderStroke(1.dp, semanticColors.syncActive.copy(alpha = 0.45f))
+                        } else {
+                            null
+                        },
+                        modifier = Modifier
+                            .semantics(mergeDescendants = true) {}
+                            .testTag("account_role_badge"),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            if (user.isServiceProvider) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Storefront,
+                                    contentDescription = null,
+                                    tint = semanticColors.syncActive,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                            Text(
+                                text = user.roleLabel(preferArabic),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (user.isServiceProvider) {
+                                    semanticColors.syncActive
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = semanticColors.syncContainer,
+                    ) {
+                        Text(
+                            text = if (user.provider == "google") "Google" else "Email",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = semanticColors.syncActive,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
                 }
             }
 
             HorizontalDivider(color = semanticColors.hairline)
+
+            if (user.isServiceProvider) {
+                ProviderStoreProfileSection(
+                    preferArabic = preferArabic,
+                    activeCountry = activeCountry,
+                    tenantState = tenantState,
+                    onOpenStoreDashboard = {
+                        establishmentLaunchMode = EstablishmentLaunchMode.DASHBOARD
+                        showJoinEstablishment = true
+                    },
+                    onCreateEstablishment = {
+                        establishmentLaunchMode = EstablishmentLaunchMode.ONBOARDING
+                        showJoinEstablishment = true
+                    },
+                )
+                HorizontalDivider(color = semanticColors.hairline)
+            }
 
             Text(
                 text = if (preferArabic) "بيانات الاتصال المسجلة" else "Saved Contact Info",
@@ -481,21 +561,26 @@ fun AccountSheet(
                     refundTag = "account_link_refund",
                     privacyTag = "account_link_privacy",
                 )
-                val activeTenant = tenantState.existingTenant?.takeIf {
-                    it.status.equals("active", ignoreCase = true)
-                }
-                val establishmentLinkLabel = if (activeTenant != null) {
-                    if (preferArabic) {
-                        "لوحة تحكم المنشأة (${activeTenant.businessName}) ✓"
+                val linkedTenant = tenantState.existingTenant
+                val establishmentLinkLabel = when {
+                    linkedTenant != null -> if (preferArabic) {
+                        "لوحة تحكم المنشأة (${linkedTenant.businessName}) ✓"
                     } else {
-                        "Merchant Console (${activeTenant.businessName}) ✓"
+                        "Merchant Console (${linkedTenant.businessName}) ✓"
                     }
-                } else {
-                    null
+                    user.isServiceProvider -> if (preferArabic) "إنشاء منشأة" else "Create Establishment"
+                    else -> null
                 }
                 JoinEstablishmentTextLink(
                     preferArabic = preferArabic,
-                    onClick = { showJoinEstablishment = true },
+                    onClick = {
+                        establishmentLaunchMode = when {
+                            user.isServiceProvider && linkedTenant != null -> EstablishmentLaunchMode.DASHBOARD
+                            user.isServiceProvider && linkedTenant == null -> EstablishmentLaunchMode.ONBOARDING
+                            else -> EstablishmentLaunchMode.AUTO
+                        }
+                        showJoinEstablishment = true
+                    },
                     tag = "account_link_join_establishment",
                     customLabel = establishmentLinkLabel,
                 )
@@ -524,6 +609,7 @@ fun AccountSheet(
         catalog = catalog,
         tenantState = tenantState,
         dashboardState = dashboardState,
+        launchMode = establishmentLaunchMode,
         onToggleLanguage = onToggleLanguage,
         onLoadExistingTenant = onLoadExistingTenant,
         onRefreshDashboard = onRefreshDashboard,
@@ -541,4 +627,242 @@ fun AccountSheet(
         onClearDashboardMessage = onClearDashboardMessage,
         onRequireAuth = onRequireAuthForEstablishment,
     )
+}
+
+@Composable
+private fun ProviderStoreProfileSection(
+    preferArabic: Boolean,
+    activeCountry: CountrySetting,
+    tenantState: TenantOnboardingUiState,
+    onOpenStoreDashboard: () -> Unit,
+    onCreateEstablishment: () -> Unit,
+) {
+    val semanticColors = LocalMudeefColors.current
+    val linkedStore = tenantState.existingTenant
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("provider_profile_section"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = if (preferArabic) "منشأتي والمتجر المرتبط" else "My Linked Store",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+        )
+
+        when {
+            tenantState.isLoadingTenant && linkedStore == null -> {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.background,
+                    border = BorderStroke(1.dp, semanticColors.hairline),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("provider_store_loading_card"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = semanticColors.syncActive,
+                        )
+                        Text(
+                            text = if (preferArabic) {
+                                "جاري التحقق من المتجر المرتبط بحسابك..."
+                            } else {
+                                "Checking your linked store..."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            linkedStore != null -> {
+                val storeTitle = linkedStore.businessName.ifBlank {
+                    if (preferArabic) "المتجر المرتبط" else "Linked Store"
+                }
+                val isActive = linkedStore.status.equals("active", ignoreCase = true)
+                val subtitle = buildString {
+                    append(activeCountry.flagEmoji)
+                    append(" ")
+                    append(linkedStore.businessType.label(preferArabic))
+                    if (linkedStore.storeArea.isNotBlank()) {
+                        append(" · ")
+                        append(linkedStore.storeArea)
+                    }
+                }
+
+                Surface(
+                    onClick = onOpenStoreDashboard,
+                    shape = RoundedCornerShape(16.dp),
+                    color = semanticColors.syncContainer.copy(alpha = 0.45f),
+                    border = BorderStroke(1.5.dp, semanticColors.syncActive.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 64.dp)
+                        .testTag("provider_linked_store_card"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = semanticColors.syncActive.copy(alpha = 0.14f),
+                            modifier = Modifier.size(44.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Storefront,
+                                    contentDescription = storeTitle,
+                                    tint = semanticColors.syncActive,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = storeTitle,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .testTag("provider_linked_store_name"),
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = if (isActive) {
+                                        semanticColors.syncContainer
+                                    } else {
+                                        semanticColors.priorityMediumContainer
+                                    },
+                                ) {
+                                    Text(
+                                        text = if (isActive) {
+                                            if (preferArabic) "نشط" else "Active"
+                                        } else {
+                                            linkedStore.status
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isActive) {
+                                            semanticColors.syncActive
+                                        } else {
+                                            semanticColors.priorityMedium
+                                        },
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = if (preferArabic) {
+                                    "اضغط لفتح لوحة التحكم الخاصة بالمتجر"
+                                } else {
+                                    "Tap to open the Store Control Panel"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = semanticColors.syncActive,
+                            )
+                        }
+
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = if (preferArabic) "فتح لوحة التحكم" else "Open Store Dashboard",
+                            tint = semanticColors.syncActive,
+                        )
+                    }
+                }
+            }
+
+            else -> {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.background,
+                    border = BorderStroke(1.dp, semanticColors.hairline),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("provider_no_store_card"),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.AddBusiness,
+                                contentDescription = null,
+                                tint = semanticColors.syncActive,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Text(
+                                text = if (preferArabic) {
+                                    "لا يوجد متجر مرتبط بحسابك حالياً. أنشئ منشأتك للبدء بإدارة المنتجات والطلبات."
+                                } else {
+                                    "No store is linked to your account yet. Create your establishment to manage products and orders."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Button(
+                            onClick = onCreateEstablishment,
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("provider_create_establishment_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.AddBusiness,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (preferArabic) "إنشاء منشأة" else "Create Establishment",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

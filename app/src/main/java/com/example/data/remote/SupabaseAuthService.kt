@@ -57,6 +57,14 @@ interface SupabaseAuthService {
         @Query("select") select: String = "*",
     ): Response<List<Map<String, Any?>>>
 
+    @GET("rest/v1/user_profiles")
+    suspend fun queryUserProfiles(
+        @Header("Authorization") authorization: String,
+        @retrofit2.http.QueryMap filters: Map<String, String>,
+        @Query("select") select: String = "*",
+        @Query("limit") limit: Int = 1,
+    ): Response<List<Map<String, Any?>>>
+
     @Headers("Prefer: resolution=merge-duplicates,return=representation")
     @POST("rest/v1/user_profiles")
     suspend fun upsertUserProfile(
@@ -206,6 +214,17 @@ object SupabaseAuthParser {
             ?: (identityData["avatar_url"] as? String)
             ?: (identityData["picture"] as? String)
         val provider = (appMeta["provider"] as? String)?.takeIf { it.isNotBlank() } ?: "email"
+        val metaRole = (userMeta["role"] as? String)
+            ?: (userMeta["user_role"] as? String)
+            ?: (userMeta["account_role"] as? String)
+            ?: (userMeta["account_type"] as? String)
+            ?: (appMeta["role"] as? String)?.takeUnless {
+                it.equals("authenticated", ignoreCase = true) || it.equals("anon", ignoreCase = true)
+            }
+            ?: (userMap["role"] as? String)?.takeUnless {
+                it.equals("authenticated", ignoreCase = true) || it.equals("anon", ignoreCase = true)
+            }
+            ?: ""
 
         val metadataAddresses = parseSavedAddresses(userMeta["saved_addresses"], userId)
         val fallbackProfileAddress = (userMeta["address"] as? String)
@@ -242,6 +261,8 @@ object SupabaseAuthParser {
             accessToken = accessToken,
             refreshToken = refreshToken,
             expiresAtEpochSec = expiresAt,
+            role = metaRole.trim(),
+            profileId = userId,
         )
         return ParsedAuthResult(session = session, addresses = parsedAddresses, needsEmailConfirmation = false)
     }

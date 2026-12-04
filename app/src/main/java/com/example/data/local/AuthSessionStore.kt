@@ -25,6 +25,8 @@ class AuthSessionStore(private val context: Context) {
         val REFRESH_TOKEN = stringPreferencesKey("auth_refresh_token")
         val EXPIRES_AT = longPreferencesKey("auth_expires_at")
         val PKCE_VERIFIER = stringPreferencesKey("auth_pkce_verifier")
+        val ROLE = stringPreferencesKey("auth_role")
+        val PROFILE_ID = stringPreferencesKey("auth_profile_id")
     }
 
     private fun addressesKey(userId: String) = stringPreferencesKey("saved_addresses_$userId")
@@ -44,6 +46,8 @@ class AuthSessionStore(private val context: Context) {
             accessToken = token,
             refreshToken = prefs[Keys.REFRESH_TOKEN].orEmpty(),
             expiresAtEpochSec = prefs[Keys.EXPIRES_AT] ?: 0L,
+            role = prefs[Keys.ROLE].orEmpty(),
+            profileId = prefs[Keys.PROFILE_ID].orEmpty(),
         )
     }
 
@@ -58,6 +62,8 @@ class AuthSessionStore(private val context: Context) {
             prefs[Keys.ACCESS_TOKEN] = session.accessToken
             prefs[Keys.REFRESH_TOKEN] = session.refreshToken
             prefs[Keys.EXPIRES_AT] = session.expiresAtEpochSec
+            prefs[Keys.ROLE] = session.role
+            prefs[Keys.PROFILE_ID] = session.profileId
         }
     }
 
@@ -72,6 +78,8 @@ class AuthSessionStore(private val context: Context) {
             prefs.remove(Keys.ACCESS_TOKEN)
             prefs.remove(Keys.REFRESH_TOKEN)
             prefs.remove(Keys.EXPIRES_AT)
+            prefs.remove(Keys.ROLE)
+            prefs.remove(Keys.PROFILE_ID)
         }
     }
 
