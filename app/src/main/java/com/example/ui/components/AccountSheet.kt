@@ -47,9 +47,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.intl.LocaleList
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.CountrySetting
+import com.example.data.model.LegalDocumentType
 import com.example.data.model.SavedAddress
 import com.example.data.model.UserSession
 import com.example.ui.theme.LocalMudeefColors
+import com.example.ui.theme.MudeefResponsive
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -63,12 +66,17 @@ fun AccountSheet(
     onSelectAddress: (String) -> Unit,
     onDeleteAddress: (String) -> Unit,
     onSignOut: () -> Unit,
+    activeCountry: CountrySetting = CountrySetting.kuwaitDefault(),
+    isTabletOverride: Boolean? = null,
 ) {
     val semanticColors = LocalMudeefColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var editName by remember(user.fullName) { mutableStateOf(user.fullName) }
     var editPhone by remember(user.phone) { mutableStateOf(user.phone) }
     var contactSavedNotice by remember { mutableStateOf(false) }
+    var activeLegalDoc by remember { mutableStateOf<LegalDocumentType?>(null) }
+    var showJoinEstablishment by remember { mutableStateOf(false) }
+    var isTabletWorkspace by remember(isTabletOverride) { mutableStateOf(isTabletOverride ?: false) }
 
     var showNewAddressForm by remember { mutableStateOf(false) }
     var newLabel by remember { mutableStateOf("") }
@@ -86,6 +94,7 @@ fun AccountSheet(
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val isVeryNarrow = maxWidth < 360.dp
             val isCompactFields = maxWidth < 440.dp
+            isTabletWorkspace = isTabletOverride ?: MudeefResponsive.metrics(maxWidth, maxHeight).isTablet
 
             Column(
                 modifier = Modifier
@@ -419,7 +428,55 @@ fun AccountSheet(
                     color = semanticColors.priorityHigh,
                 )
             }
+
+            HorizontalDivider(color = semanticColors.hairline)
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("account_legal_footer"),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = if (preferArabic) {
+                        "${activeCountry.flagEmoji} السياسات المعتمدة لدولة ${activeCountry.displayName(true)}"
+                    } else {
+                        "${activeCountry.flagEmoji} Policies for ${activeCountry.displayName(false)}"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = semanticColors.charcoalText,
+                )
+                LegalPolicyTextLinks(
+                    preferArabic = preferArabic,
+                    onSelect = { activeLegalDoc = it },
+                    termsTag = "account_link_terms",
+                    refundTag = "account_link_refund",
+                    privacyTag = "account_link_privacy",
+                )
+                JoinEstablishmentTextLink(
+                    preferArabic = preferArabic,
+                    onClick = { showJoinEstablishment = true },
+                    tag = "account_link_join_establishment",
+                )
+            }
         }
         }
     }
+
+    activeLegalDoc?.let { docType ->
+        LegalPolicySheet(
+            initialType = docType,
+            activeCountry = activeCountry,
+            preferArabic = preferArabic,
+            onDismiss = { activeLegalDoc = null },
+        )
+    }
+
+    JoinEstablishmentFlow(
+        isOpen = showJoinEstablishment,
+        isTablet = isTabletWorkspace,
+        activeCountry = activeCountry,
+        preferArabic = preferArabic,
+        onDismiss = { showJoinEstablishment = false },
+    )
 }

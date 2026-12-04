@@ -9,6 +9,7 @@ val WarmSand = Color(0xFFF2F7F4)
 val HairlineLight = Color(0xFFDCE7E0)
 
 val InkPrimary = Color(0xFF14221C)
+val CharcoalInk = Color(0xFF374151)
 val SlateMuted = Color(0xFF52665C)
 val StoneSubtle = Color(0xFF7D9186)
 

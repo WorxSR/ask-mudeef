@@ -66,15 +66,11 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.intl.LocaleList
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.ui.text.style.TextDecoration
 import com.example.data.model.CountrySetting
 import com.example.data.model.LegalDocumentType
 import com.example.ui.theme.LocalMudeefColors
 import com.example.ui.theme.MudeefResponsive
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AuthScreen(
     preferArabic: Boolean,
@@ -89,6 +85,7 @@ fun AuthScreen(
     onGoogleBrowserSignIn: () -> Unit = onGoogleSignIn,
     onClearMessages: () -> Unit,
     activeCountry: CountrySetting = CountrySetting.kuwaitDefault(),
+    isTabletOverride: Boolean? = null,
 ) {
     BackHandler(enabled = true) { onBack() }
 
@@ -100,6 +97,8 @@ fun AuthScreen(
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var activeLegalDoc by remember { mutableStateOf<LegalDocumentType?>(null) }
+    var showJoinEstablishment by remember { mutableStateOf(false) }
+    var isTabletWorkspace by remember(isTabletOverride) { mutableStateOf(isTabletOverride ?: false) }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -110,6 +109,7 @@ fun AuthScreen(
         contentAlignment = Alignment.TopCenter,
     ) {
         val layoutMetrics = MudeefResponsive.metrics(maxWidth, maxHeight)
+        isTabletWorkspace = isTabletOverride ?: layoutMetrics.isTablet
 
         Column(
             modifier = Modifier
@@ -451,27 +451,19 @@ fun AuthScreen(
                             modifier = Modifier.testTag("auth_legal_country_note"),
                         )
 
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            AuthLegalLinkItem(
-                                label = LegalDocumentType.TERMS.title(preferArabic),
-                                onClick = { activeLegalDoc = LegalDocumentType.TERMS },
-                                modifier = Modifier.testTag("auth_link_terms"),
-                            )
-                            AuthLegalLinkItem(
-                                label = LegalDocumentType.REFUND.title(preferArabic),
-                                onClick = { activeLegalDoc = LegalDocumentType.REFUND },
-                                modifier = Modifier.testTag("auth_link_refund"),
-                            )
-                            AuthLegalLinkItem(
-                                label = LegalDocumentType.PRIVACY.title(preferArabic),
-                                onClick = { activeLegalDoc = LegalDocumentType.PRIVACY },
-                                modifier = Modifier.testTag("auth_link_privacy"),
-                            )
-                        }
+                        LegalPolicyTextLinks(
+                            preferArabic = preferArabic,
+                            onSelect = { activeLegalDoc = it },
+                            termsTag = "auth_link_terms",
+                            refundTag = "auth_link_refund",
+                            privacyTag = "auth_link_privacy",
+                        )
+
+                        JoinEstablishmentTextLink(
+                            preferArabic = preferArabic,
+                            onClick = { showJoinEstablishment = true },
+                            tag = "auth_link_join_establishment",
+                        )
                     }
                 }
             }
@@ -486,37 +478,14 @@ fun AuthScreen(
             onDismiss = { activeLegalDoc = null },
         )
     }
-}
 
-@Composable
-private fun AuthLegalLinkItem(
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val semanticColors = LocalMudeefColors.current
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(50),
-        color = semanticColors.syncContainer.copy(alpha = 0.7f),
-        border = BorderStroke(1.dp, semanticColors.syncActive.copy(alpha = 0.35f)),
-        modifier = modifier.defaultMinSize(minHeight = 48.dp),
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium.copy(
-                    textDecoration = TextDecoration.Underline,
-                ),
-                color = semanticColors.syncActive,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
+    JoinEstablishmentFlow(
+        isOpen = showJoinEstablishment,
+        isTablet = isTabletWorkspace,
+        activeCountry = activeCountry,
+        preferArabic = preferArabic,
+        onDismiss = { showJoinEstablishment = false },
+    )
 }
 
 @Composable

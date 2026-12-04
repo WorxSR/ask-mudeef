@@ -17,6 +17,7 @@ data class MudeefLayoutMetrics(
     val isNarrowPhone: Boolean,
     val isUltraNarrowPhone: Boolean,
     val isTabletOrLandscape: Boolean,
+    val isTablet: Boolean,
     val isExpanded: Boolean,
     val isShortHeight: Boolean,
     val useNavigationRail: Boolean,
@@ -46,6 +47,7 @@ object MudeefResponsive {
         val isNarrowPhone = maxWidth < 400.dp
         val isUltraNarrowPhone = maxWidth < 370.dp
         val isTabletOrLandscape = maxWidth >= 600.dp
+        val isTablet = minOf(maxWidth, maxHeight) >= 600.dp
         val isExpanded = maxWidth >= 840.dp
         val isShortHeight = maxHeight < 520.dp
 
@@ -75,6 +77,7 @@ object MudeefResponsive {
             isNarrowPhone = isNarrowPhone,
             isUltraNarrowPhone = isUltraNarrowPhone,
             isTabletOrLandscape = isTabletOrLandscape,
+            isTablet = isTablet,
             isExpanded = isExpanded,
             isShortHeight = isShortHeight,
             useNavigationRail = isTabletOrLandscape,

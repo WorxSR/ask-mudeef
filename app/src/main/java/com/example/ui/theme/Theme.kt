@@ -22,6 +22,7 @@ data class MudeefSemanticColors(
     val priorityMediumContainer: Color,
     val hairline: Color,
     val subtleText: Color,
+    val charcoalText: Color,
 )
 
 val LocalMudeefColors = staticCompositionLocalOf {
@@ -34,6 +35,7 @@ val LocalMudeefColors = staticCompositionLocalOf {
         priorityMediumContainer = AmberSoft,
         hairline = HairlineLight,
         subtleText = StoneSubtle,
+        charcoalText = CharcoalInk,
     )
 }
 
@@ -46,6 +48,7 @@ private val LightMudeefColors = MudeefSemanticColors(
     priorityMediumContainer = AmberSoft,
     hairline = HairlineLight,
     subtleText = StoneSubtle,
+    charcoalText = CharcoalInk,
 )
 
 private val DarkMudeefColors = MudeefSemanticColors(
@@ -57,6 +60,7 @@ private val DarkMudeefColors = MudeefSemanticColors(
     priorityMediumContainer = OchreContainerDark,
     hairline = HairlineDark,
     subtleText = DimStoneText,
+    charcoalText = WarmAshText,
 )
 
 private val DarkColorScheme = darkColorScheme(

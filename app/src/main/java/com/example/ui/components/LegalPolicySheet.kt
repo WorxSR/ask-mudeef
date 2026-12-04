@@ -4,10 +4,13 @@ import android.content.Intent
 import android.net.Uri
 import android.text.Html
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -117,6 +120,57 @@ private object LegalRemoteFetcher {
             .filter { it.isNotEmpty() }
             .joinToString("\n\n")
             .take(8000)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun LegalPolicyTextLinks(
+    preferArabic: Boolean,
+    onSelect: (LegalDocumentType) -> Unit,
+    modifier: Modifier = Modifier,
+    termsTag: String = "legal_link_terms",
+    refundTag: String = "legal_link_refund",
+    privacyTag: String = "legal_link_privacy",
+) {
+    val semanticColors = LocalMudeefColors.current
+    val items = listOf(
+        LegalDocumentType.TERMS to termsTag,
+        LegalDocumentType.REFUND to refundTag,
+        LegalDocumentType.PRIVACY to privacyTag,
+    )
+    FlowRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.Center,
+    ) {
+        items.forEachIndexed { index, (docType, tag) ->
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clickable(onClick = { onSelect(docType) })
+                    .padding(horizontal = 4.dp)
+                    .testTag(tag),
+            ) {
+                Text(
+                    text = docType.title(preferArabic),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = semanticColors.charcoalText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (index < items.lastIndex) {
+                Text(
+                    text = "·",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = semanticColors.charcoalText,
+                    modifier = Modifier.align(Alignment.CenterVertically),
+                )
+            }
+        }
     }
 }
 

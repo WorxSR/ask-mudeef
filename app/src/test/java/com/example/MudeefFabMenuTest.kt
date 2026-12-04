@@ -13,8 +13,10 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.CatalogFilter
 import com.example.data.model.CountrySetting
 import com.example.data.model.LegalDocumentType
+import com.example.data.model.UserSession
 import com.example.data.remote.SupabaseRecordMapper
 import com.example.ui.MudeefTab
+import com.example.ui.components.AccountSheet
 import com.example.ui.components.AuthScreen
 import com.example.ui.components.ChatScreen
 import com.example.ui.components.CountrySettingsSheet
@@ -301,5 +303,101 @@ class MudeefFabMenuTest {
         composeRule.onNodeWithTag("auth_link_terms").performScrollTo().performClick()
         composeRule.onNodeWithTag("legal_policy_sheet").assertIsDisplayed()
         composeRule.onNodeWithTag("legal_sheet_country_subtitle").assertTextContains("السعودية", substring = true)
+    }
+
+    @Test
+    fun `account sheet displays charcoal text legal links and opens policy sheet`() {
+        val kwCountry = CountrySetting.kuwaitDefault()
+        val user = UserSession(
+            userId = "u1",
+            email = "test@mudeef.me",
+            fullName = "أحمد",
+            accessToken = "tok",
+        )
+        composeRule.setContent {
+            MudeefTheme {
+                AccountSheet(
+                    user = user,
+                    savedAddresses = emptyList(),
+                    preferArabic = true,
+                    onDismiss = {},
+                    onUpdateContact = { _, _ -> },
+                    onAddAddress = { _, _, _, _, _, _ -> },
+                    onSelectAddress = {},
+                    onDeleteAddress = {},
+                    onSignOut = {},
+                    activeCountry = kwCountry,
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("account_legal_footer").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("account_link_terms").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("account_link_refund").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("account_link_privacy").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("account_link_privacy").performScrollTo().performClick()
+        composeRule.onNodeWithTag("legal_policy_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("legal_sheet_country_subtitle").assertTextContains("الكويت", substring = true)
+    }
+
+    @Test
+    fun `join establishment link shows browser and computer notice on mobile`() {
+        composeRule.setContent {
+            MudeefTheme {
+                AuthScreen(
+                    preferArabic = true,
+                    isLoading = false,
+                    pendingCheckout = false,
+                    errorMessage = null,
+                    noticeMessage = null,
+                    onBack = {},
+                    onSignInEmail = { _, _ -> },
+                    onSignUpEmail = { _, _, _, _ -> },
+                    onGoogleSignIn = {},
+                    onClearMessages = {},
+                    activeCountry = CountrySetting.kuwaitDefault(),
+                    isTabletOverride = false,
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("auth_link_join_establishment").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("auth_link_join_establishment").performScrollTo().performClick()
+        composeRule.onNodeWithTag("establishment_mobile_notice_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("establishment_mobile_desktop_tip").assertTextContains("الكمبيوتر", substring = true)
+        composeRule.onNodeWithTag("establishment_mobile_open_browser_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun `join establishment link opens registration page directly on tablet`() {
+        val user = UserSession(
+            userId = "u1",
+            email = "test@mudeef.me",
+            fullName = "أحمد",
+            accessToken = "tok",
+        )
+        composeRule.setContent {
+            MudeefTheme {
+                AccountSheet(
+                    user = user,
+                    savedAddresses = emptyList(),
+                    preferArabic = true,
+                    onDismiss = {},
+                    onUpdateContact = { _, _ -> },
+                    onAddAddress = { _, _, _, _, _, _ -> },
+                    onSelectAddress = {},
+                    onDeleteAddress = {},
+                    onSignOut = {},
+                    activeCountry = CountrySetting.kuwaitDefault(),
+                    isTabletOverride = true,
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("account_link_join_establishment").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("account_link_join_establishment").performScrollTo().performClick()
+        composeRule.onNodeWithTag("establishment_tablet_page_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("establishment_tablet_webview").assertExists()
     }
 }

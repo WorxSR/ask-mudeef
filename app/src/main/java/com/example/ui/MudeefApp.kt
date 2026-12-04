@@ -105,10 +105,13 @@ fun MudeefApp(viewModel: MudeefViewModel) {
     }
 
     CompositionLocalProvider(LocalLayoutDirection provides layoutDirection) {
+        var isTabletViewport by remember { mutableStateOf(false) }
+
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val screenWidth = maxWidth
             val screenHeight = maxHeight
             val layoutMetrics = MudeefResponsive.metrics(screenWidth, screenHeight)
+            isTabletViewport = layoutMetrics.isTablet
 
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
@@ -283,6 +286,8 @@ fun MudeefApp(viewModel: MudeefViewModel) {
                 onSelectAddress = viewModel::selectSavedAddress,
                 onDeleteAddress = viewModel::deleteSavedAddress,
                 onSignOut = { viewModel.signOut(context) },
+                activeCountry = state.activeCountry,
+                isTabletOverride = isTabletViewport,
             )
         }
     }
@@ -301,6 +306,7 @@ fun MudeefApp(viewModel: MudeefViewModel) {
             onGoogleBrowserSignIn = { viewModel.signInWithGoogle(context, forceBrowserFallback = true) },
             onClearMessages = viewModel::clearAuthMessages,
             activeCountry = state.activeCountry,
+            isTabletOverride = isTabletViewport,
         )
     }
 

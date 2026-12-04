@@ -105,6 +105,7 @@ data class CountrySetting(
     val privacyContentEn: String = "",
     val legalEntity: String = "",
     val governingLaw: String = "",
+    val partnerUrl: String = "",
     val extraSettings: Map<String, String> = emptyMap(),
 ) {
     fun displayName(preferArabic: Boolean): String =
@@ -116,6 +117,10 @@ data class CountrySetting(
         } else {
             currencySymbolEn.ifBlank { currencyCode }
         }
+
+    fun resolvePartnerUrl(): String =
+        partnerUrl.trim().takeIf { it.startsWith("https://") || it.startsWith("http://") }
+            ?: "https://mudeef.me"
 
     fun resolvePolicyUrl(type: LegalDocumentType): String = when (type) {
         LegalDocumentType.TERMS -> termsUrl.trim().takeIf { it.startsWith("http") } ?: type.defaultUrl()

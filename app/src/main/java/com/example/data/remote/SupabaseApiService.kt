@@ -307,6 +307,18 @@ object SupabaseRecordMapper {
         val privacyContentEn = firstString(row, "privacy_en", "privacy_content_en", "privacy_policy", "privacy_content").orEmpty()
         val legalEntity = firstString(row, "legal_entity", "company_name", "operator_name").orEmpty()
         val governingLaw = firstString(row, "governing_law", "jurisdiction").orEmpty()
+        val partnerUrl = firstString(
+            row,
+            "partner_url",
+            "establishment_url",
+            "merchant_url",
+            "join_url",
+            "join_partner_url",
+            "join_establishment_url",
+            "business_signup_url",
+            "partner_signup_url",
+            "vendor_url",
+        ).orEmpty()
 
         val knownKeys = setOf(
             "id", "uuid", "created_at", "updated_at",
@@ -337,6 +349,9 @@ object SupabaseRecordMapper {
             "privacy_en", "privacy_content_en", "privacy_policy", "privacy_content",
             "legal_entity", "company_name", "operator_name",
             "governing_law", "jurisdiction",
+            "partner_url", "establishment_url", "merchant_url",
+            "join_url", "join_partner_url", "join_establishment_url",
+            "business_signup_url", "partner_signup_url", "vendor_url",
         )
         val extras = buildMap {
             row.forEach { (k, v) ->
@@ -379,6 +394,7 @@ object SupabaseRecordMapper {
             privacyContentEn = privacyContentEn,
             legalEntity = legalEntity,
             governingLaw = governingLaw,
+            partnerUrl = partnerUrl,
             extraSettings = extras,
         )
     }
