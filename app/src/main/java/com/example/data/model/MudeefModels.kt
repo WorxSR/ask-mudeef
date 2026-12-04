@@ -50,7 +50,8 @@ data class CountryCurrencyMeta(
             "BH" -> CountryCurrencyMeta("BH", "BHD", "د.ب", 3, listOf("cash", "benefit", "card"))
             "QA" -> CountryCurrencyMeta("QA", "QAR", "ر.ق", 2, listOf("cash", "naps", "card"))
             "OM" -> CountryCurrencyMeta("OM", "OMR", "ر.ع", 3, listOf("cash", "thawani", "card"))
-            "EG" -> CountryCurrencyMeta("EG", "EGP", "ج.م", 2, listOf("cash", "instapay"))
+            "EG" -> CountryCurrencyMeta("EG", "EGP", "ج.م", 2, listOf("cash", "instapay", "paymob", "valu", "souhoola"))
+            "JO" -> CountryCurrencyMeta("JO", "JOD", "د.أ", 3, listOf("cash", "card", "valu", "souhoola"))
             else -> CountryCurrencyMeta("KW", "KWD", "د.ك", 3, listOf("cash", "knet", "apple_pay", "card"))
         }
     }
@@ -62,24 +63,59 @@ data class PaymentMethodOption(
     val labelEn: String,
     val descAr: String,
     val descEn: String,
+    val isInstallment: Boolean = false,
 ) {
     fun label(preferArabic: Boolean): String = if (preferArabic) labelAr else labelEn
     fun description(preferArabic: Boolean): String = if (preferArabic) descAr else descEn
 
     companion object {
-        fun forCountry(country: CountrySetting): List<PaymentMethodOption> {
-            val codes = country.paymentMethods
-                .map { it.trim().lowercase() }
-                .filter { it.isNotEmpty() }
-                .ifEmpty { CountryCurrencyMeta.forCountry(country.countryCode).paymentMethods }
-                .distinct()
-            return codes.map { forCode(it) }
+        private val INSTALLMENT_IDS = setOf("valu", "souhoola", "tabby", "tamara")
+
+        fun normalizeCode(raw: String): String {
+            val clean = raw.trim().lowercase()
+                .replace('-', '_')
+                .replace(' ', '_')
+            return when (clean) {
+                "val_u", "valu", "فاليو" -> "valu"
+                "souhoola", "sohoola", "suhoola", "سهولة" -> "souhoola"
+                "paymob", "pay_mob", "paymob_card", "باي_موب", "بايموب" -> "paymob"
+                "instapay", "insta_pay", "انستاباي", "إنستاباي" -> "instapay"
+                "cod", "cash_on_delivery", "كاش", "نقدا", "نقداً" -> "cash"
+                "tabby", "تابي" -> "tabby"
+                "tamara", "تمارا" -> "tamara"
+                "knet", "k_net", "كي_نت" -> "knet"
+                "mada", "مدى" -> "mada"
+                "applepay", "apple_pay" -> "apple_pay"
+                "credit_card", "debit_card", "visa", "mastercard", "card" -> "card"
+                else -> clean
+            }
         }
 
-        fun forCode(code: String): PaymentMethodOption = when (code.trim().lowercase()) {
+        fun isInstallmentCode(code: String): Boolean =
+            normalizeCode(code) in INSTALLMENT_IDS
+
+        fun forCountry(country: CountrySetting): List<PaymentMethodOption> {
+            val baseMethods = country.paymentMethods
+                .map { normalizeCode(it) }
+                .filter { it.isNotEmpty() }
+            val installmentMethods = if (country.installmentsEnabled != false) {
+                country.installmentProviders
+                    .map { normalizeCode(it) }
+                    .filter { it.isNotEmpty() }
+            } else {
+                emptyList()
+            }
+            val merged = (baseMethods + installmentMethods)
+                .filterNot { country.installmentsEnabled == false && isInstallmentCode(it) }
+                .distinct()
+                .ifEmpty { CountryCurrencyMeta.forCountry(country.countryCode).paymentMethods }
+            return merged.map { forCode(it) }
+        }
+
+        fun forCode(code: String): PaymentMethodOption = when (normalizeCode(code)) {
             "cash" -> PaymentMethodOption(
                 id = "cash",
-                labelAr = "الدفع نقداً عند الاستلام",
+                labelAr = "الدفع نقداً عند الاستلام (كاش)",
                 labelEn = "Cash on Delivery",
                 descAr = "ادفع نقداً لمندوب التوصيل عند استلام الطلب",
                 descEn = "Pay cash to the courier upon delivery",
@@ -112,6 +148,45 @@ data class PaymentMethodOption(
                 descAr = "تحويل فوري عبر شبكة إنستاباي في مصر",
                 descEn = "Instant bank transfer via InstaPay Egypt",
             )
+            "paymob" -> PaymentMethodOption(
+                id = "paymob",
+                labelAr = "باي موب (Paymob)",
+                labelEn = "Paymob (Cards & Wallets)",
+                descAr = "الدفع الإلكتروني بالبطاقات البنكية والمحافظ عبر باي موب",
+                descEn = "Pay online via cards or mobile wallets through Paymob",
+            )
+            "valu" -> PaymentMethodOption(
+                id = "valu",
+                labelAr = "تقسيط فاليو (valU)",
+                labelEn = "valU Installments",
+                descAr = "قسّط مشترياتك عبر فاليو بعد التحقق من رصيد رقم هاتفك",
+                descEn = "Split payments with valU after checking your phone account limit",
+                isInstallment = true,
+            )
+            "souhoola" -> PaymentMethodOption(
+                id = "souhoola",
+                labelAr = "تقسيط سهولة (Souhoola)",
+                labelEn = "Souhoola Installments",
+                descAr = "قسّط عبر سهولة بعد التحقق من تغطية رصيد حسابك",
+                descEn = "Installments via Souhoola after verifying your available limit",
+                isInstallment = true,
+            )
+            "tabby" -> PaymentMethodOption(
+                id = "tabby",
+                labelAr = "تقسيط تابي (Tabby)",
+                labelEn = "Tabby Installments",
+                descAr = "قسّط مشترياتك على دفعات شهرية عبر تابي",
+                descEn = "Pay in monthly installments with Tabby",
+                isInstallment = true,
+            )
+            "tamara" -> PaymentMethodOption(
+                id = "tamara",
+                labelAr = "تقسيط تمارا (Tamara)",
+                labelEn = "Tamara Installments",
+                descAr = "قسّط مشترياتك على دفعات عبر تمارا",
+                descEn = "Split your purchase into installments with Tamara",
+                isInstallment = true,
+            )
             "benefit" -> PaymentMethodOption(
                 id = "benefit",
                 labelAr = "بنفت (Benefit)",
@@ -142,6 +217,33 @@ data class PaymentMethodOption(
             )
         }
     }
+}
+
+enum class InstallmentCheckStatus {
+    IDLE,
+    CHECKING,
+    ELIGIBLE,
+    INSUFFICIENT_BALANCE,
+    ACCOUNT_NOT_FOUND,
+    UNAVAILABLE,
+}
+
+data class InstallmentVerificationResult(
+    val status: InstallmentCheckStatus = InstallmentCheckStatus.IDLE,
+    val providerId: String = "",
+    val phone: String = "",
+    val availableLimit: Double? = null,
+    val orderTotal: Double = 0.0,
+    val currency: String = "",
+    val message: String = "",
+) {
+    val isApproved: Boolean
+        get() = status == InstallmentCheckStatus.ELIGIBLE
+
+    val shouldSuggestFallback: Boolean
+        get() = status == InstallmentCheckStatus.INSUFFICIENT_BALANCE ||
+            status == InstallmentCheckStatus.ACCOUNT_NOT_FOUND ||
+            status == InstallmentCheckStatus.UNAVAILABLE
 }
 
 fun formatCurrencyAmount(amount: Double, decimals: Int = 3, currency: String = "KWD"): String {
@@ -187,6 +289,8 @@ data class CountrySetting(
     val conciergeFeePercent: Double? = null,
     val supportPhone: String = "",
     val paymentMethods: List<String> = listOf("cash", "knet", "apple_pay", "card"),
+    val installmentProviders: List<String> = emptyList(),
+    val installmentsEnabled: Boolean? = null,
     val isActive: Boolean = true,
     val termsUrl: String = "",
     val refundUrl: String = "",

@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.CountryResolution
 import com.example.data.model.CountrySetting
 import com.example.data.model.LegalDocumentType
+import com.example.data.model.PaymentMethodOption
 import com.example.ui.theme.LocalMudeefColors
 import com.example.ui.util.CountryLocationHelper
 import java.util.Locale
@@ -353,10 +354,13 @@ fun CountrySettingsSheet(
                             }
                         }
 
-                        if (active.paymentMethods.isNotEmpty()) {
+                        val countryPaymentOptions = remember(active) {
+                            PaymentMethodOption.forCountry(active)
+                        }
+                        if (countryPaymentOptions.isNotEmpty()) {
                             HorizontalDivider(color = semanticColors.hairline)
                             Text(
-                                text = if (preferArabic) "طرق الدفع المتاحة" else "Payment Methods",
+                                text = if (preferArabic) "طرق الدفع والتقسيط المتاحة" else "Payment & Installment Methods",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -364,16 +368,31 @@ fun CountrySettingsSheet(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                active.paymentMethods.forEach { method ->
+                                countryPaymentOptions.forEach { option ->
                                     Surface(
                                         shape = RoundedCornerShape(50),
-                                        color = semanticColors.syncContainer,
-                                        border = BorderStroke(1.dp, semanticColors.syncActive.copy(alpha = 0.3f)),
+                                        color = if (option.isInstallment) {
+                                            semanticColors.priorityMediumContainer
+                                        } else {
+                                            semanticColors.syncContainer
+                                        },
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (option.isInstallment) {
+                                                semanticColors.priorityMedium.copy(alpha = 0.35f)
+                                            } else {
+                                                semanticColors.syncActive.copy(alpha = 0.3f)
+                                            },
+                                        ),
                                     ) {
                                         Text(
-                                            text = method.replace('_', ' ').uppercase(Locale.US),
+                                            text = option.label(preferArabic),
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = semanticColors.syncActive,
+                                            color = if (option.isInstallment) {
+                                                semanticColors.priorityMedium
+                                            } else {
+                                                semanticColors.syncActive
+                                            },
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                         )
                                     }

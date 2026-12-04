@@ -15,6 +15,9 @@ import com.example.data.model.ChatMessage
 import com.example.data.model.CountryResolution
 import com.example.data.model.CountrySetting
 import com.example.data.model.DeliveryAddress
+import com.example.data.model.InstallmentCheckStatus
+import com.example.data.model.InstallmentVerificationResult
+import com.example.data.model.PaymentMethodOption
 import com.example.data.model.SavedAddress
 import com.example.data.model.SyncOverview
 import com.example.data.model.UserSession
@@ -86,6 +89,7 @@ data class MudeefUiState(
     val isGeminiConfigured: Boolean = GeminiConfig.current().isConfigured,
     val cartDeliveryFee: Double = 0.0,
     val cartEtaMins: Int = 35,
+    val installmentVerification: InstallmentVerificationResult = InstallmentVerificationResult(),
 ) {
     val activeCountry: CountrySetting get() = countryResolution.activeCountry
     val cartCount: Int get() = cartItems.sumOf { it.qty }
@@ -122,12 +126,14 @@ class MudeefViewModel(
     private val manualCountryCode = MutableStateFlow<String?>(null)
     private val isCountrySheetOpen = MutableStateFlow(false)
     private val isDetectingCountry = MutableStateFlow(false)
+    private val installmentVerification = MutableStateFlow(InstallmentVerificationResult())
     private var lastHandledOAuthUri: String? = null
 
     private val toolExecutor = object : MudeefToolExecutor {
         override suspend fun addToCart(item: CatalogItem, qty: Int): CartAddResult =
             repository.addToCart(item, qty).also {
                 lastCompletedOrder.value = null
+                installmentVerification.value = InstallmentVerificationResult()
             }
 
         override suspend fun clearCart() {
@@ -185,6 +191,7 @@ class MudeefViewModel(
         val cartOpen: Boolean,
         val cartTab: CartSheetTab,
         val completedOrder: ArchivedOrder?,
+        val installmentVerification: InstallmentVerificationResult,
     )
 
     private data class DataBundle(
@@ -230,18 +237,19 @@ class MudeefViewModel(
     private val chatSessionParamsFlow = combine(
         isSending,
         combine(isArabic, isSpeechMuted) { arabic, muted -> arabic to muted },
-        guestArea,
+        combine(guestArea, installmentVerification) { area, inst -> area to inst },
         isCartSheetOpen,
         combine(cartSheetTab, lastCompletedOrder) { tab, completed -> tab to completed },
-    ) { sending, langAndMute, area, cartOpen, cartTabAndCompleted ->
+    ) { sending, langAndMute, areaAndInst, cartOpen, cartTabAndCompleted ->
         ChatSessionParams(
             sending = sending,
             arabic = langAndMute.first,
             speechMuted = langAndMute.second,
-            area = area,
+            area = areaAndInst.first,
             cartOpen = cartOpen,
             cartTab = cartTabAndCompleted.first,
             completedOrder = cartTabAndCompleted.second,
+            installmentVerification = areaAndInst.second,
         )
     }
 
@@ -386,6 +394,7 @@ class MudeefViewModel(
             isGeminiConfigured = GeminiConfig.current().isConfigured,
             cartDeliveryFee = resolvedDeliveryFee,
             cartEtaMins = resolvedEtaMins,
+            installmentVerification = session.installmentVerification,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -430,6 +439,7 @@ class MudeefViewModel(
     fun closeCartSheet() {
         isCartSheetOpen.value = false
         lastCompletedOrder.value = null
+        installmentVerification.value = InstallmentVerificationResult()
     }
 
     fun switchCartSheetTab(tab: CartSheetTab) {
@@ -488,12 +498,14 @@ class MudeefViewModel(
 
     fun selectCountry(countryCode: String) {
         manualCountryCode.value = countryCode.trim().uppercase()
+        installmentVerification.value = InstallmentVerificationResult()
     }
 
     fun detectCurrentCountry(context: Context, forceClearManualOverride: Boolean = false) {
         if (forceClearManualOverride) {
             manualCountryCode.value = null
         }
+        installmentVerification.value = InstallmentVerificationResult()
         viewModelScope.launch {
             isDetectingCountry.value = true
             try {
@@ -893,12 +905,14 @@ class MudeefViewModel(
 
     fun updateCartQuantity(itemId: String, delta: Int) {
         viewModelScope.launch {
+            installmentVerification.value = InstallmentVerificationResult()
             repository.updateCartQuantity(itemId, delta)
         }
     }
 
     fun removeCartItem(itemId: String) {
         viewModelScope.launch {
+            installmentVerification.value = InstallmentVerificationResult()
             repository.removeCartItem(itemId)
         }
     }
@@ -907,6 +921,7 @@ class MudeefViewModel(
         val arabic = isArabic.value
         viewModelScope.launch {
             lastCompletedOrder.value = null
+            installmentVerification.value = InstallmentVerificationResult()
             repository.clearCart()
             if (postChatNotice) {
                 repository.saveAssistantMessage(
@@ -931,6 +946,7 @@ class MudeefViewModel(
         val arabic = isArabic.value
         viewModelScope.launch {
             lastCompletedOrder.value = null
+            installmentVerification.value = InstallmentVerificationResult()
             val archived = repository.archiveCurrentCart()
             if (archived != null) {
                 cartSheetTab.value = CartSheetTab.ARCHIVE
@@ -949,6 +965,40 @@ class MudeefViewModel(
                     isAiPlaceholder = false,
                 )
             }
+        }
+    }
+
+    fun verifyInstallmentAccount(phone: String, providerId: String) {
+        val snapshot = uiState.value
+        val normalizedProvider = PaymentMethodOption.normalizeCode(providerId)
+        val orderTotal = snapshot.cartTotal
+        val currency = snapshot.cartCurrency
+
+        installmentVerification.value = InstallmentVerificationResult(
+            status = InstallmentCheckStatus.CHECKING,
+            providerId = normalizedProvider,
+            phone = phone.trim(),
+            orderTotal = orderTotal,
+            currency = currency,
+        )
+
+        viewModelScope.launch {
+            val result = repository.verifyInstallmentEligibility(
+                rawPhone = phone,
+                providerId = normalizedProvider,
+                countrySetting = snapshot.activeCountry,
+                orderTotal = orderTotal,
+                currency = currency,
+                userAccessToken = authRepository.currentUser.value?.accessToken,
+                preferArabic = snapshot.isArabic,
+            )
+            installmentVerification.value = result
+        }
+    }
+
+    fun resetInstallmentVerification() {
+        if (installmentVerification.value.status != InstallmentCheckStatus.IDLE) {
+            installmentVerification.value = InstallmentVerificationResult()
         }
     }
 
@@ -993,6 +1043,7 @@ class MudeefViewModel(
             )
             if (saved != null) {
                 lastCompletedOrder.value = saved
+                installmentVerification.value = InstallmentVerificationResult()
                 cartSheetTab.value = CartSheetTab.CART
                 val totalFormatted = formatCurrencyAmount(saved.totalAmount, decimals, saved.currency)
                 val trackingPart = saved.trackingNumber.takeIf { it.isNotBlank() }?.let {
@@ -1024,6 +1075,7 @@ class MudeefViewModel(
     fun restoreArchivedOrder(order: ArchivedOrder) {
         viewModelScope.launch {
             lastCompletedOrder.value = null
+            installmentVerification.value = InstallmentVerificationResult()
             repository.restoreArchivedOrder(order)
             cartSheetTab.value = CartSheetTab.CART
         }

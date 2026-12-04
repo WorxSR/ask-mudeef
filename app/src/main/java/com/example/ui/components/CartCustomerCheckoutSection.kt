@@ -15,14 +15,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Login
-import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.AddLocationAlt
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.CreditCard
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.LocationOn
-import androidx.compose.material.icons.outlined.Payments
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.Button
@@ -31,7 +28,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -492,100 +488,6 @@ fun DeliveryAddressCheckoutSection(
                             .testTag("save_new_address_button"),
                     ) {
                         Text(if (preferArabic) "حفظ العنوان في الحساب" else "Save Address to Account")
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun PaymentMethodSelectorCard(
-    preferArabic: Boolean,
-    methods: List<PaymentMethodOption>,
-    selectedMethodId: String,
-    onSelectMethod: (String) -> Unit,
-) {
-    val semanticColors = LocalMudeefColors.current
-    Surface(
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.background,
-        border = BorderStroke(1.dp, semanticColors.hairline),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Payments,
-                    contentDescription = null,
-                    tint = semanticColors.syncActive,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = if (preferArabic) "طريقة الدفع" else "Payment Method",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-
-            methods.forEach { method ->
-                val isSelected = method.id == selectedMethodId
-                val icon = when (method.id) {
-                    "cash" -> Icons.Outlined.Payments
-                    "apple_pay", "instapay", "benefit", "thawani" -> Icons.Outlined.AccountBalanceWallet
-                    else -> Icons.Outlined.CreditCard
-                }
-                Surface(
-                    onClick = { onSelectMethod(method.id) },
-                    shape = MaterialTheme.shapes.small,
-                    color = if (isSelected) {
-                        semanticColors.syncContainer.copy(alpha = 0.45f)
-                    } else {
-                        MaterialTheme.colorScheme.surface
-                    },
-                    border = BorderStroke(
-                        1.dp,
-                        if (isSelected) semanticColors.syncActive else semanticColors.hairline,
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp)
-                        .testTag("payment_method_${method.id}"),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        RadioButton(
-                            selected = isSelected,
-                            onClick = { onSelectMethod(method.id) },
-                        )
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = if (isSelected) semanticColors.syncActive else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = method.label(preferArabic),
-                                style = MaterialTheme.typography.labelLarge,
-                            )
-                            Text(
-                                text = method.description(preferArabic),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
                     }
                 }
             }

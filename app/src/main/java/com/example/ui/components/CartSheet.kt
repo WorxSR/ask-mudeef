@@ -60,6 +60,7 @@ import com.example.R
 import com.example.data.model.ArchivedOrder
 import com.example.data.model.CartItem
 import com.example.data.model.CountrySetting
+import com.example.data.model.InstallmentVerificationResult
 import com.example.data.model.PaymentMethodOption
 import com.example.data.model.SavedAddress
 import com.example.data.model.UserSession
@@ -80,6 +81,7 @@ fun CartSheet(
     etaMins: Int,
     currentUser: UserSession?,
     savedAddresses: List<SavedAddress>,
+    installmentVerification: InstallmentVerificationResult,
     onSelectTab: (CartSheetTab) -> Unit,
     onDismiss: () -> Unit,
     onDismissCompletedOrder: () -> Unit,
@@ -91,6 +93,8 @@ fun CartSheet(
     onUpdateContactInfo: (fullName: String, phone: String) -> Unit,
     onAddSavedAddress: (label: String, area: String, block: String, street: String, house: String, phone: String) -> Unit,
     onSelectSavedAddress: (String) -> Unit,
+    onVerifyInstallment: (phone: String, providerId: String) -> Unit,
+    onResetInstallmentVerification: () -> Unit,
     onSubmitOrder: (
         area: String,
         addressSummary: String,
@@ -128,6 +132,10 @@ fun CartSheet(
     var contactPhone by remember(currentUser?.userId, currentUser?.phone) {
         mutableStateOf(currentUser?.phone.orEmpty())
     }
+    var installmentPhoneEditedManually by remember(currentUser?.userId) { mutableStateOf(false) }
+    var installmentPhone by remember(currentUser?.userId, currentUser?.phone) {
+        mutableStateOf(currentUser?.phone.orEmpty())
+    }
     var guestEmail by remember(currentUser?.userId) {
         mutableStateOf(currentUser?.email.orEmpty())
     }
@@ -142,7 +150,12 @@ fun CartSheet(
     var newHouse by remember { mutableStateOf("") }
     var validationMessage by remember { mutableStateOf<String?>(null) }
 
-    val countryPaymentOptions = remember(activeCountry.countryCode, activeCountry.paymentMethods) {
+    val countryPaymentOptions = remember(
+        activeCountry.countryCode,
+        activeCountry.paymentMethods,
+        activeCountry.installmentProviders,
+        activeCountry.installmentsEnabled,
+    ) {
         PaymentMethodOption.forCountry(activeCountry)
     }
     var selectedPaymentMethod by remember(countryPaymentOptions) {
@@ -442,7 +455,13 @@ fun CartSheet(
                                     guestEmail = guestEmail,
                                     onToggleEditContact = { editingContact = !editingContact },
                                     onContactNameChange = { contactName = it; validationMessage = null },
-                                    onContactPhoneChange = { contactPhone = it; validationMessage = null },
+                                    onContactPhoneChange = { newPhone ->
+                                        contactPhone = newPhone
+                                        if (!installmentPhoneEditedManually || installmentPhone.isBlank()) {
+                                            installmentPhone = newPhone
+                                        }
+                                        validationMessage = null
+                                    },
                                     onGuestEmailChange = { guestEmail = it; validationMessage = null },
                                     onSaveRegisteredContact = {
                                         onUpdateContactInfo(contactName, contactPhone)
@@ -491,9 +510,37 @@ fun CartSheet(
 
                                 PaymentMethodSelectorCard(
                                     preferArabic = preferArabic,
+                                    activeCountry = activeCountry,
                                     methods = countryPaymentOptions,
                                     selectedMethodId = selectedPaymentMethod,
-                                    onSelectMethod = { selectedPaymentMethod = it },
+                                    orderTotal = total,
+                                    currency = currency,
+                                    installmentPhone = installmentPhone,
+                                    installmentVerification = installmentVerification,
+                                    onSelectMethod = { methodId ->
+                                        selectedPaymentMethod = methodId
+                                        validationMessage = null
+                                        if (PaymentMethodOption.normalizeCode(installmentVerification.providerId) !=
+                                            PaymentMethodOption.normalizeCode(methodId)
+                                        ) {
+                                            onResetInstallmentVerification()
+                                        }
+                                    },
+                                    onInstallmentPhoneChange = { phone ->
+                                        installmentPhoneEditedManually = true
+                                        installmentPhone = phone
+                                        validationMessage = null
+                                        onResetInstallmentVerification()
+                                    },
+                                    onVerifyInstallment = { phone, providerId ->
+                                        validationMessage = null
+                                        onVerifyInstallment(phone, providerId)
+                                    },
+                                    onSwitchFallbackPayment = { fallbackId ->
+                                        selectedPaymentMethod = fallbackId
+                                        validationMessage = null
+                                        onResetInstallmentVerification()
+                                    },
                                 )
 
                                 if (!validationMessage.isNullOrBlank()) {
@@ -507,7 +554,9 @@ fun CartSheet(
 
                                 Button(
                                     onClick = {
-                                        val effectivePhone = contactPhone.trim().ifBlank { currentUser?.phone.orEmpty() }
+                                        val effectivePhone = contactPhone.trim()
+                                            .ifBlank { installmentPhone.trim() }
+                                            .ifBlank { currentUser?.phone.orEmpty() }
                                         val effectiveName = contactName.trim().ifBlank { currentUser?.displayName.orEmpty() }
                                         val effectiveEmail = guestEmail.trim().ifBlank { currentUser?.email.orEmpty() }
 
@@ -528,8 +577,23 @@ fun CartSheet(
                                             }
                                             return@Button
                                         }
+                                        if (PaymentMethodOption.isInstallmentCode(selectedPaymentMethod)) {
+                                            val normalizedSelected = PaymentMethodOption.normalizeCode(selectedPaymentMethod)
+                                            val normalizedVerified = PaymentMethodOption.normalizeCode(installmentVerification.providerId)
+                                            val isVerifiedForMethod = installmentVerification.isApproved &&
+                                                normalizedVerified == normalizedSelected
+                                            if (!isVerifiedForMethod) {
+                                                val methodLabel = PaymentMethodOption.forCode(normalizedSelected).label(preferArabic)
+                                                validationMessage = if (preferArabic) {
+                                                    "يرجى التحقق من تغطية رصيد $methodLabel برقم الهاتف أولاً، أو اختيار الدفع كاش / إنستاباي / باي موب."
+                                                } else {
+                                                    "Please verify your $methodLabel phone limit first, or switch to Cash, InstaPay, Paymob, or Card."
+                                                }
+                                                return@Button
+                                            }
+                                        }
                                         if (currentUser != null &&
-                                            (contactPhone.trim() != currentUser.phone || contactName.trim() != currentUser.fullName)
+                                            (effectivePhone != currentUser.phone || effectiveName != currentUser.fullName)
                                         ) {
                                             onUpdateContactInfo(effectiveName, effectivePhone)
                                         }

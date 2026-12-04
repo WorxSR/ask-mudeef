@@ -11,9 +11,13 @@ import com.example.data.model.CatalogType
 import com.example.data.model.ChatCategoryCard
 import com.example.data.model.ChatMessage
 import com.example.data.model.CountrySetting
+import com.example.data.model.InstallmentCheckStatus
+import com.example.data.model.InstallmentVerificationResult
 import com.example.data.model.MudeefMoshi
+import com.example.data.model.PaymentMethodOption
 import com.example.data.model.RealtimeStatus
 import com.example.data.model.SyncOverview
+import com.example.data.model.formatCurrencyAmount
 import com.example.data.model.toDomain
 import com.example.data.model.toEntity
 import com.example.data.remote.SupabaseApiService
@@ -462,6 +466,424 @@ class MudeefRepository(
             throw e
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    suspend fun verifyInstallmentEligibility(
+        rawPhone: String,
+        providerId: String,
+        countrySetting: CountrySetting,
+        orderTotal: Double,
+        currency: String,
+        userAccessToken: String? = null,
+        preferArabic: Boolean = true,
+    ): InstallmentVerificationResult {
+        val normalizedProvider = PaymentMethodOption.normalizeCode(providerId)
+        val providerLabel = PaymentMethodOption.forCode(normalizedProvider).label(preferArabic)
+        val trimmedPhone = rawPhone.trim()
+        val decimals = countrySetting.currencyDecimals
+        val totalFormatted = formatCurrencyAmount(orderTotal, decimals, currency)
+        val candidates = normalizePhoneCandidates(trimmedPhone, countrySetting.dialCode)
+        val digitsCount = candidates.maxOfOrNull { c -> c.count { it.isDigit() } } ?: 0
+
+        if (digitsCount < 8) {
+            return InstallmentVerificationResult(
+                status = InstallmentCheckStatus.UNAVAILABLE,
+                providerId = normalizedProvider,
+                phone = trimmedPhone,
+                orderTotal = orderTotal,
+                currency = currency,
+                message = if (preferArabic) {
+                    "يرجى إدخال رقم هاتف صحيح مرتبط بحساب $providerLabel للتحقق من الرصيد."
+                } else {
+                    "Please enter a valid phone number linked to your $providerLabel account."
+                },
+            )
+        }
+
+        val creds = credentialsProvider()
+        if (!creds.isConfigured) {
+            return InstallmentVerificationResult(
+                status = InstallmentCheckStatus.UNAVAILABLE,
+                providerId = normalizedProvider,
+                phone = trimmedPhone,
+                orderTotal = orderTotal,
+                currency = currency,
+                message = if (preferArabic) {
+                    "خدمة التحقق الفوري من رصيد $providerLabel غير متاحة حالياً. يمكنك التحويل فوراً لإحدى طرق الدفع المباشر بالأسفل."
+                } else {
+                    "Live balance verification for $providerLabel is currently unavailable. Switch to a direct payment method below."
+                },
+            )
+        }
+
+        return try {
+            withContext(Dispatchers.IO) {
+                val api = apiServiceFactory(creds)
+                val bearerHeader = userAccessToken?.takeIf { it.isNotBlank() }?.let { "Bearer $it" }
+                val primaryPhone = candidates.firstOrNull { it.startsWith("+") }
+                    ?: candidates.firstOrNull()
+                    ?: trimmedPhone
+
+                // 1) Try dedicated Supabase RPC functions if provisioned
+                for (rpcName in listOf("check_installment_eligibility", "verify_installment_limit")) {
+                    val rpcRes = runCatching {
+                        api.callRpc(
+                            functionName = rpcName,
+                            payload = mapOf(
+                                "phone" to primaryPhone,
+                                "provider" to normalizedProvider,
+                                "country_code" to countrySetting.countryCode,
+                                "amount" to orderTotal,
+                            ),
+                            authorization = bearerHeader,
+                        )
+                    }.getOrNull()
+
+                    if (rpcRes != null && rpcRes.isSuccessful) {
+                        val rawBody = rpcRes.body()
+                        val map = (rawBody as? Map<*, *>)
+                            ?: (rawBody as? List<*>)?.firstOrNull() as? Map<*, *>
+                        if (map != null) {
+                            return@withContext evaluateEligibilityMap(
+                                map = map,
+                                providerId = normalizedProvider,
+                                providerLabel = providerLabel,
+                                phone = primaryPhone,
+                                orderTotal = orderTotal,
+                                currency = currency,
+                                decimals = decimals,
+                                totalFormatted = totalFormatted,
+                                preferArabic = preferArabic,
+                            )
+                        }
+                    }
+                }
+
+                // 2) Query customer installment/wallet/profile tables filtered by normalized phone candidates
+                val orFilter = "(${candidates.joinToString(",") { "phone.eq.$it" }})"
+                var anyTableRespondedSuccess = false
+                val candidateTables = listOf(
+                    "installment_accounts",
+                    "customer_wallets",
+                    "user_profiles",
+                    "profiles",
+                )
+
+                for (table in candidateTables) {
+                    val res = runCatching {
+                        api.queryTable(
+                            tableName = table,
+                            filters = mapOf("or" to orFilter),
+                            authorization = bearerHeader,
+                        )
+                    }.getOrNull()
+
+                    if (res != null && res.isSuccessful) {
+                        anyTableRespondedSuccess = true
+                        val rows = res.body().orEmpty()
+                        val matchingRow = rows.firstOrNull { row ->
+                            val rowProvider = extractString(row, "provider", "provider_id", "installment_provider")
+                            val providerMatches = rowProvider == null ||
+                                PaymentMethodOption.normalizeCode(rowProvider) == normalizedProvider
+                            val isEnabled = extractBoolean(row, "is_active", "enabled", "active") ?: true
+                            providerMatches && isEnabled
+                        }
+                        if (matchingRow != null) {
+                            val limit = extractNumeric(
+                                matchingRow,
+                                "${normalizedProvider}_limit",
+                                "${normalizedProvider}_balance",
+                                "installment_limit",
+                                "available_limit",
+                                "available_balance",
+                                "credit_limit",
+                                "wallet_balance",
+                                "balance",
+                                "limit",
+                            )
+                            if (limit != null) {
+                                return@withContext buildLimitOutcome(
+                                    availableLimit = limit,
+                                    explicitEligible = extractBoolean(matchingRow, "eligible", "is_eligible", "approved"),
+                                    serverMessage = null,
+                                    providerId = normalizedProvider,
+                                    providerLabel = providerLabel,
+                                    phone = primaryPhone,
+                                    orderTotal = orderTotal,
+                                    currency = currency,
+                                    decimals = decimals,
+                                    totalFormatted = totalFormatted,
+                                    preferArabic = preferArabic,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (anyTableRespondedSuccess) {
+                    InstallmentVerificationResult(
+                        status = InstallmentCheckStatus.ACCOUNT_NOT_FOUND,
+                        providerId = normalizedProvider,
+                        phone = primaryPhone,
+                        orderTotal = orderTotal,
+                        currency = currency,
+                        message = if (preferArabic) {
+                            "لم يتم العثور على رصيد تقسيط فعّال في $providerLabel للرقم ($primaryPhone) يغطي قيمة الطلب ($totalFormatted). يمكنك التحويل مباشرة إلى الدفع كاش أو إنستاباي أو باي موب."
+                        } else {
+                            "No active $providerLabel installment limit was found for ($primaryPhone) covering $totalFormatted. Switch directly to Cash, InstaPay, Paymob, or Card below."
+                        },
+                    )
+                } else {
+                    InstallmentVerificationResult(
+                        status = InstallmentCheckStatus.UNAVAILABLE,
+                        providerId = normalizedProvider,
+                        phone = primaryPhone,
+                        orderTotal = orderTotal,
+                        currency = currency,
+                        message = if (preferArabic) {
+                            "تعذر التحقق من رصيد $providerLabel في الوقت الحالي للرقم ($primaryPhone). يمكنك اختيار طريقة دفع بديلة بالأسفل لإتمام الطلب فوراً."
+                        } else {
+                            "Unable to verify $providerLabel balance right now for ($primaryPhone). Choose an alternative payment method below to complete your order."
+                        },
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            InstallmentVerificationResult(
+                status = InstallmentCheckStatus.UNAVAILABLE,
+                providerId = normalizedProvider,
+                phone = trimmedPhone,
+                orderTotal = orderTotal,
+                currency = currency,
+                message = if (preferArabic) {
+                    "حدث تعذر مؤقت أثناء فحص حساب $providerLabel. يمكنك التحويل لطريقة دفع مباشرة بالأسفل."
+                } else {
+                    "Temporary error checking $providerLabel account. Switch to a direct payment method below."
+                },
+            )
+        }
+    }
+
+    private fun evaluateEligibilityMap(
+        map: Map<*, *>,
+        providerId: String,
+        providerLabel: String,
+        phone: String,
+        orderTotal: Double,
+        currency: String,
+        decimals: Int,
+        totalFormatted: String,
+        preferArabic: Boolean,
+    ): InstallmentVerificationResult {
+        val found = extractBoolean(map, "found", "account_found", "exists")
+        val explicitEligible = extractBoolean(map, "eligible", "approved", "is_eligible", "covered")
+        val limit = extractNumeric(
+            map,
+            "available_limit",
+            "available_balance",
+            "credit_limit",
+            "${providerId}_limit",
+            "${providerId}_balance",
+            "limit",
+            "balance",
+        )
+        val serverMessage = extractString(map, "message_ar", "message", "reason")
+
+        if (found == false) {
+            return InstallmentVerificationResult(
+                status = InstallmentCheckStatus.ACCOUNT_NOT_FOUND,
+                providerId = providerId,
+                phone = phone,
+                orderTotal = orderTotal,
+                currency = currency,
+                message = serverMessage ?: if (preferArabic) {
+                    "لا يوجد حساب تقسيط مسجل في $providerLabel لهذا الرقم ($phone). يمكنك التحويل لطريقة دفع أخرى بالأسفل."
+                } else {
+                    "No $providerLabel account found for ($phone). Please switch to another payment method below."
+                },
+            )
+        }
+
+        if (limit != null) {
+            return buildLimitOutcome(
+                availableLimit = limit,
+                explicitEligible = explicitEligible,
+                serverMessage = serverMessage,
+                providerId = providerId,
+                providerLabel = providerLabel,
+                phone = phone,
+                orderTotal = orderTotal,
+                currency = currency,
+                decimals = decimals,
+                totalFormatted = totalFormatted,
+                preferArabic = preferArabic,
+            )
+        }
+
+        return if (explicitEligible == true) {
+            InstallmentVerificationResult(
+                status = InstallmentCheckStatus.ELIGIBLE,
+                providerId = providerId,
+                phone = phone,
+                orderTotal = orderTotal,
+                currency = currency,
+                message = serverMessage ?: if (preferArabic) {
+                    "تم التحقق من حساب $providerLabel للرقم ($phone) وهو مؤهل لتغطية الطلب ($totalFormatted)."
+                } else {
+                    "$providerLabel account ($phone) verified and eligible for $totalFormatted."
+                },
+            )
+        } else {
+            InstallmentVerificationResult(
+                status = InstallmentCheckStatus.INSUFFICIENT_BALANCE,
+                providerId = providerId,
+                phone = phone,
+                orderTotal = orderTotal,
+                currency = currency,
+                message = serverMessage ?: if (preferArabic) {
+                    "رصيد $providerLabel لهذا الرقم لا يغطي قيمة الطلب ($totalFormatted). يمكنك التحويل فوراً لإحدى طرق الدفع المباشر بالأسفل."
+                } else {
+                    "$providerLabel limit does not cover this purchase ($totalFormatted). Switch to a direct payment method below."
+                },
+            )
+        }
+    }
+
+    private fun buildLimitOutcome(
+        availableLimit: Double,
+        explicitEligible: Boolean?,
+        serverMessage: String?,
+        providerId: String,
+        providerLabel: String,
+        phone: String,
+        orderTotal: Double,
+        currency: String,
+        decimals: Int,
+        totalFormatted: String,
+        preferArabic: Boolean,
+    ): InstallmentVerificationResult {
+        val limitFormatted = formatCurrencyAmount(availableLimit, decimals, currency)
+        val covered = availableLimit + 1e-6 >= orderTotal && explicitEligible != false
+        return if (covered) {
+            InstallmentVerificationResult(
+                status = InstallmentCheckStatus.ELIGIBLE,
+                providerId = providerId,
+                phone = phone,
+                availableLimit = availableLimit,
+                orderTotal = orderTotal,
+                currency = currency,
+                message = serverMessage ?: if (preferArabic) {
+                    "الرصيد المتاح في $providerLabel ($limitFormatted) يغطي قيمة المشتريات ($totalFormatted) ✓"
+                } else {
+                    "Available $providerLabel limit ($limitFormatted) covers your order ($totalFormatted) ✓"
+                },
+            )
+        } else {
+            InstallmentVerificationResult(
+                status = InstallmentCheckStatus.INSUFFICIENT_BALANCE,
+                providerId = providerId,
+                phone = phone,
+                availableLimit = availableLimit,
+                orderTotal = orderTotal,
+                currency = currency,
+                message = serverMessage ?: if (preferArabic) {
+                    "الرصيد المتاح في $providerLabel ($limitFormatted) لا يغطي إجمالي الطلب ($totalFormatted). يمكنك التحويل للدفع كاش أو إنستاباي أو باي موب بالأسفل."
+                } else {
+                    "Available $providerLabel limit ($limitFormatted) does not cover the order total ($totalFormatted). Switch to Cash, InstaPay, Paymob, or Card below."
+                },
+            )
+        }
+    }
+
+    private fun extractString(map: Map<*, *>, vararg keys: String): String? {
+        for (key in keys) {
+            val v = map[key]?.toString()?.trim()
+            if (!v.isNullOrEmpty() && v != "null") return v
+        }
+        return null
+    }
+
+    private fun extractNumeric(map: Map<*, *>, vararg keys: String): Double? {
+        for (key in keys) {
+            val raw = map[key] ?: continue
+            when (raw) {
+                is Number -> return raw.toDouble()
+                is String -> raw.toDoubleOrNull()?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun extractBoolean(map: Map<*, *>, vararg keys: String): Boolean? {
+        for (key in keys) {
+            val raw = map[key] ?: continue
+            when (raw) {
+                is Boolean -> return raw
+                is String -> {
+                    if (raw.equals("true", ignoreCase = true)) return true
+                    if (raw.equals("false", ignoreCase = true)) return false
+                }
+                is Number -> return raw.toInt() != 0
+            }
+        }
+        return null
+    }
+
+    companion object {
+        fun normalizePhoneCandidates(rawPhone: String, dialCode: String): List<String> {
+            val ascii = buildString {
+                rawPhone.trim().forEach { ch ->
+                    when (ch) {
+                        in '\u0660'..'\u0669' -> append('0' + (ch - '\u0660'))
+                        in '\u06F0'..'\u06F9' -> append('0' + (ch - '\u06F0'))
+                        ' ', '-', '(', ')', '.' -> Unit
+                        else -> append(ch)
+                    }
+                }
+            }
+            if (ascii.isBlank()) return emptyList()
+
+            val digitsOnly = ascii.filter { it.isDigit() }
+            if (digitsOnly.isEmpty()) return emptyList()
+            val dialDigits = dialCode.filter { it.isDigit() }
+
+            return buildList {
+                add(ascii)
+                add(digitsOnly)
+                if (dialDigits.isNotEmpty()) {
+                    when {
+                        digitsOnly.startsWith("00$dialDigits") -> {
+                            val local = digitsOnly.removePrefix("00$dialDigits")
+                            add("+$dialDigits$local")
+                            add("$dialDigits$local")
+                            add("0$local")
+                        }
+                        digitsOnly.startsWith(dialDigits) -> {
+                            val local = digitsOnly.removePrefix(dialDigits).trimStart('0')
+                            add("+$dialDigits$local")
+                            add("$dialDigits$local")
+                            add("0$local")
+                            add(local)
+                        }
+                        digitsOnly.startsWith("0") -> {
+                            val localNoZero = digitsOnly.drop(1)
+                            add("+$dialDigits$localNoZero")
+                            add("$dialDigits$localNoZero")
+                            add("0$localNoZero")
+                        }
+                        else -> {
+                            add("+$dialDigits$digitsOnly")
+                            add("$dialDigits$digitsOnly")
+                            add("0$digitsOnly")
+                        }
+                    }
+                }
+            }.map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
         }
     }
 

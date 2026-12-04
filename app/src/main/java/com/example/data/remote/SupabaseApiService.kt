@@ -28,6 +28,22 @@ interface SupabaseApiService {
         @Query("limit") limit: Int = 100,
     ): Response<List<Map<String, Any?>>>
 
+    @POST("rest/v1/rpc/{fn}")
+    suspend fun callRpc(
+        @Path("fn") functionName: String,
+        @Body payload: Map<String, @JvmSuppressWildcards Any?>,
+        @retrofit2.http.Header("Authorization") authorization: String? = null,
+    ): Response<Any?>
+
+    @GET("rest/v1/{table}")
+    suspend fun queryTable(
+        @Path("table") tableName: String,
+        @Query("select") select: String = "*",
+        @Query("limit") limit: Int = 50,
+        @retrofit2.http.QueryMap filters: Map<String, String> = emptyMap(),
+        @retrofit2.http.Header("Authorization") authorization: String? = null,
+    ): Response<List<Map<String, Any?>>>
+
     @Headers("Prefer: return=representation")
     @POST("rest/v1/orders")
     suspend fun createOrder(
@@ -105,6 +121,7 @@ object SupabaseRecordMapper {
                 "QA" -> "QAR"
                 "OM" -> "OMR"
                 "EG" -> "EGP"
+                "JO" -> "JOD"
                 else -> "KWD"
             }
         }
@@ -257,6 +274,7 @@ object SupabaseRecordMapper {
                 "QA" -> "Qatar"
                 "OM" -> "Oman"
                 "EG" -> "Egypt"
+                "JO" -> "Jordan"
                 else -> rawCode
             }
         val nameAr = firstString(row, "country_name_ar", "name_ar")
@@ -268,6 +286,7 @@ object SupabaseRecordMapper {
                 "QA" -> "قطر"
                 "OM" -> "عُمان"
                 "EG" -> "مصر"
+                "JO" -> "الأردن"
                 else -> nameEn
             }
 
@@ -293,8 +312,49 @@ object SupabaseRecordMapper {
         val conciergeFeePercent = firstDouble(row, "concierge_fee_percent", "service_fee_percent")
         val supportPhone = firstString(row, "support_phone", "whatsapp", "customer_care_phone").orEmpty()
 
-        val paymentMethods = parseStringList(row["payment_methods"] ?: row["enabled_payment_methods"])
+        val rawPaymentMethods = parseStringList(row["payment_methods"] ?: row["enabled_payment_methods"])
+            .map { com.example.data.model.PaymentMethodOption.normalizeCode(it) }
+            .filter { it.isNotEmpty() }
             .ifEmpty { defaults.paymentMethods }
+
+        val rawInstallmentProviders = parseStringList(
+            row["installment_providers"]
+                ?: row["installment_methods"]
+                ?: row["installment_options"]
+                ?: row["bnpl_providers"],
+        )
+            .map { com.example.data.model.PaymentMethodOption.normalizeCode(it) }
+            .filter { it.isNotEmpty() }
+            .toMutableList()
+
+        if (firstBoolean(row, "valu_enabled", "allow_valu") == true && "valu" !in rawInstallmentProviders) {
+            rawInstallmentProviders.add("valu")
+        }
+        if (firstBoolean(row, "souhoola_enabled", "allow_souhoola") == true && "souhoola" !in rawInstallmentProviders) {
+            rawInstallmentProviders.add("souhoola")
+        }
+
+        val installmentsEnabledFlag = firstBoolean(
+            row,
+            "installments_enabled",
+            "supports_installments",
+            "allow_installments",
+            "bnpl_enabled",
+        )
+        val mergedPaymentMethods = buildList {
+            rawPaymentMethods.forEach { if (it !in this) add(it) }
+            if (installmentsEnabledFlag != false) {
+                rawInstallmentProviders.forEach { if (it !in this) add(it) }
+                if (firstBoolean(row, "paymob_enabled", "allow_paymob") == true && "paymob" !in this) {
+                    add("paymob")
+                }
+                if (firstBoolean(row, "instapay_enabled", "allow_instapay") == true && "instapay" !in this) {
+                    add("instapay")
+                }
+            }
+        }.filterNot { code ->
+            installmentsEnabledFlag == false && com.example.data.model.PaymentMethodOption.isInstallmentCode(code)
+        }
 
         val termsUrl = firstString(row, "terms_url", "terms_of_service_url", "tos_url", "terms_link").orEmpty()
         val refundUrl = firstString(row, "refund_url", "refund_policy_url", "returns_url", "refund_link").orEmpty()
@@ -337,6 +397,10 @@ object SupabaseRecordMapper {
             "concierge_fee_percent", "service_fee_percent",
             "support_phone", "whatsapp", "customer_care_phone",
             "payment_methods", "enabled_payment_methods",
+            "installment_providers", "installment_methods", "installment_options", "bnpl_providers",
+            "installments_enabled", "supports_installments", "allow_installments", "bnpl_enabled",
+            "valu_enabled", "allow_valu", "souhoola_enabled", "allow_souhoola",
+            "paymob_enabled", "allow_paymob", "instapay_enabled", "allow_instapay",
             "is_active", "active", "enabled", "status",
             "terms_url", "terms_of_service_url", "tos_url", "terms_link",
             "refund_url", "refund_policy_url", "returns_url", "refund_link",
@@ -381,7 +445,9 @@ object SupabaseRecordMapper {
             vatPercent = vatPercent,
             conciergeFeePercent = conciergeFeePercent,
             supportPhone = supportPhone,
-            paymentMethods = paymentMethods,
+            paymentMethods = mergedPaymentMethods,
+            installmentProviders = rawInstallmentProviders,
+            installmentsEnabled = installmentsEnabledFlag,
             isActive = isActive,
             termsUrl = termsUrl,
             refundUrl = refundUrl,

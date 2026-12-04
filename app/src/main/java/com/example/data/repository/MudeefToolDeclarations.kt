@@ -155,7 +155,7 @@ object MudeefPromptAndTools {
              - **Registered Member**: displays saved contact profile and saved delivery addresses, plus an option to register/add another delivery address.
              - **Guest**: displays guest verification status and allows either signing in (Email/Password or Google) to load saved addresses OR entering guest contact info and delivery address directly in the Cart.
           2. Once address is confirmed, call `set_delivery_address`, then call `calculate_final_checkout` and show the itemized bill: store branch + items + delivery fee + **TOTAL**.
-          3. Ask them to pick a payment method from `available_payment_methods` in `# CUSTOMER CONTEXT` (never offer KNET in Egypt or InstaPay in Gulf countries).
+          3. Ask them to pick a payment method from `available_payment_methods` in `# CUSTOMER CONTEXT` (respecting the active country: e.g. KNET in Kuwait, Mada in Saudi Arabia, InstaPay/Paymob/valU/Souhoola in Egypt, or local installments in Jordan when enabled). If an installment option (`valu`, `souhoola`, etc.) is chosen, remind the user that Mudeef verifies their phone account credit limit first in the Cart; if insufficient, switch to Cash, InstaPay, Paymob, or Card.
           4. Once chosen, call `complete_order_checkout` with `payment_method` and present the confirmation, tracking number, and link to Order Archive (الأرشيف / طلبات الشراء السابقة) so they can repeat or manage orders anytime.
 
         # GUARDRAILS
@@ -308,7 +308,7 @@ object MudeefPromptAndTools {
                     "session_key" to GeminiSchema("STRING"),
                     "payment_method" to GeminiSchema(
                         "STRING",
-                        enum = listOf("cash", "knet", "mada", "apple_pay", "card", "instapay", "benefit", "naps", "thawani"),
+                        enum = listOf("cash", "knet", "mada", "apple_pay", "card", "instapay", "paymob", "valu", "souhoola", "tabby", "tamara", "benefit", "naps", "thawani"),
                     ),
                 ),
                 required = listOf("session_key", "payment_method"),
