@@ -64,6 +64,9 @@ interface MudeefDao {
     @Query("SELECT * FROM archived_orders ORDER BY createdAt DESC")
     fun observeArchivedOrders(): Flow<List<ArchivedOrderEntity>>
 
+    @Query("SELECT * FROM archived_orders ORDER BY createdAt DESC")
+    suspend fun getArchivedOrdersOnce(): List<ArchivedOrderEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertArchivedOrder(order: ArchivedOrderEntity)
 

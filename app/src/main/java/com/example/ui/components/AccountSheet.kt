@@ -24,11 +24,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.AddBusiness
 import androidx.compose.material.icons.outlined.AddLocationAlt
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -69,7 +72,9 @@ import com.example.data.model.TenantComplaintReturn
 import com.example.data.model.TenantOnboardingPayload
 import com.example.data.model.TenantOrderRow
 import com.example.data.model.TenantProductDraft
+import com.example.data.model.TenantRecord
 import com.example.data.model.UserSession
+import com.example.data.model.formatCurrencyAmount
 import com.example.ui.ProviderDashboardUiState
 import com.example.ui.TenantOnboardingUiState
 import com.example.ui.theme.LocalMudeefColors
@@ -116,23 +121,42 @@ fun AccountSheet(
     onSubmitDowngrade: (PlanTierId, BillingCycle) -> Unit = { _, _ -> },
     onClearSubscriptionNotice: () -> Unit = {},
     onRefreshBilling: () -> Unit = {},
+    customerWalletBalance: Double = user.walletBalance,
+    archivedOrdersCount: Int = 0,
+    onOpenOrderArchive: () -> Unit = {},
+    onSelectLinkedTenant: (TenantRecord) -> Unit = {},
+    onSaveProfileContact: ((fullName: String, phone: String, walletPhone: String) -> Unit)? = null,
 ) {
     val semanticColors = LocalMudeefColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var editName by remember(user.fullName) { mutableStateOf(user.fullName) }
     var editPhone by remember(user.phone) { mutableStateOf(user.phone) }
+    var editWalletPhone by remember(user.walletPhone) { mutableStateOf(user.walletPhone) }
     var contactSavedNotice by remember { mutableStateOf(false) }
     var activeLegalDoc by remember { mutableStateOf<LegalDocumentType?>(null) }
     var showJoinEstablishment by remember { mutableStateOf(false) }
     var establishmentLaunchMode by remember { mutableStateOf(EstablishmentLaunchMode.AUTO) }
     var isTabletWorkspace by remember(isTabletOverride) { mutableStateOf(isTabletOverride ?: false) }
 
+    var showAddressesSection by remember(savedAddresses.size) { mutableStateOf(savedAddresses.isNotEmpty()) }
     var showNewAddressForm by remember { mutableStateOf(false) }
     var newLabel by remember { mutableStateOf("") }
     var newArea by remember { mutableStateOf("") }
     var newBlock by remember { mutableStateOf("") }
     var newStreet by remember { mutableStateOf("") }
     var newHouse by remember { mutableStateOf("") }
+
+    val linkedStores = remember(tenantState.linkedTenants, tenantState.existingTenant) {
+        (tenantState.linkedTenants.ifEmpty { listOfNotNull(tenantState.existingTenant) })
+            .distinctBy { it.id.ifBlank { it.posStoreId.ifBlank { it.businessName.lowercase() } } }
+    }
+    val effectiveIsProvider = user.isServiceProvider || linkedStores.isNotEmpty()
+    val effectiveWalletBalance = maxOf(user.walletBalance, customerWalletBalance)
+    val storeWalletBalance = maxOf(
+        dashboardState.billingState.walletBalance,
+        linkedStores.maxOfOrNull { it.walletBalance } ?: 0.0,
+    )
+    val supportsMobileWallet = activeCountry.supportsMobileWallet()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -193,12 +217,12 @@ fun AccountSheet(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(50),
-                        color = if (user.isServiceProvider) {
+                        color = if (effectiveIsProvider) {
                             semanticColors.syncContainer
                         } else {
                             MaterialTheme.colorScheme.surfaceVariant
                         },
-                        border = if (user.isServiceProvider) {
+                        border = if (effectiveIsProvider) {
                             BorderStroke(1.dp, semanticColors.syncActive.copy(alpha = 0.45f))
                         } else {
                             null
@@ -212,7 +236,7 @@ fun AccountSheet(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                         ) {
-                            if (user.isServiceProvider) {
+                            if (effectiveIsProvider) {
                                 Icon(
                                     imageVector = Icons.Outlined.Storefront,
                                     contentDescription = null,
@@ -221,10 +245,14 @@ fun AccountSheet(
                                 )
                             }
                             Text(
-                                text = user.roleLabel(preferArabic),
+                                text = if (effectiveIsProvider) {
+                                    if (preferArabic) "مزود خدمة" else "Service Provider"
+                                } else {
+                                    user.roleLabel(preferArabic)
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (user.isServiceProvider) {
+                                color = if (effectiveIsProvider) {
                                     semanticColors.syncActive
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
@@ -248,12 +276,15 @@ fun AccountSheet(
 
             HorizontalDivider(color = semanticColors.hairline)
 
-            if (user.isServiceProvider) {
+            if (effectiveIsProvider || (user.provider == "google" && tenantState.isLoadingTenant)) {
                 ProviderStoreProfileSection(
                     preferArabic = preferArabic,
                     activeCountry = activeCountry,
-                    tenantState = tenantState,
-                    onOpenStoreDashboard = {
+                    linkedStores = linkedStores,
+                    selectedStoreId = tenantState.existingTenant?.let { it.id.ifBlank { it.posStoreId } }.orEmpty(),
+                    isLoadingTenant = tenantState.isLoadingTenant,
+                    onOpenStoreDashboard = { store ->
+                        onSelectLinkedTenant(store)
                         establishmentLaunchMode = EstablishmentLaunchMode.DASHBOARD
                         showJoinEstablishment = true
                     },
@@ -264,6 +295,29 @@ fun AccountSheet(
                 )
                 HorizontalDivider(color = semanticColors.hairline)
             }
+
+            AccountWalletAndQuickLinksSection(
+                preferArabic = preferArabic,
+                activeCountry = activeCountry,
+                accountWalletBalance = effectiveWalletBalance,
+                storeWalletBalance = storeWalletBalance,
+                walletPhone = user.walletPhone,
+                supportsMobileWallet = supportsMobileWallet,
+                archivedOrdersCount = archivedOrdersCount,
+                savedAddressesCount = savedAddresses.size,
+                defaultAddressSummary = (savedAddresses.firstOrNull { it.isDefault } ?: savedAddresses.firstOrNull())?.summary().orEmpty(),
+                isAddressesExpanded = showAddressesSection,
+                onOpenOrderArchive = onOpenOrderArchive,
+                onToggleAddresses = {
+                    val next = !showAddressesSection
+                    showAddressesSection = next
+                    if (next && savedAddresses.isEmpty()) {
+                        showNewAddressForm = true
+                    }
+                },
+            )
+
+            HorizontalDivider(color = semanticColors.hairline)
 
             Text(
                 text = if (preferArabic) "بيانات الاتصال المسجلة" else "Saved Contact Info",
@@ -310,6 +364,36 @@ fun AccountSheet(
                 }
             }
 
+            if (supportsMobileWallet) {
+                OutlinedTextField(
+                    value = editWalletPhone,
+                    onValueChange = { editWalletPhone = it; contactSavedNotice = false },
+                    label = { Text(activeCountry.mobileWalletLabel(preferArabic)) },
+                    placeholder = { Text(activeCountry.mobileWalletPlaceholder(preferArabic)) },
+                    supportingText = {
+                        Text(
+                            text = if (preferArabic) {
+                                "يظهر هذا الحقل لأن ${activeCountry.displayName(true)} تدعم المحافظ الإلكترونية المرتبطة برقم الهاتف."
+                            } else {
+                                "Shown for mobile phone wallets & bank-linked transfers in ${activeCountry.displayName(false)}."
+                            },
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.PhoneAndroid,
+                            contentDescription = null,
+                            tint = semanticColors.syncActive,
+                        )
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("account_wallet_phone_input"),
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -326,37 +410,47 @@ fun AccountSheet(
                 }
                 OutlinedButton(
                     onClick = {
-                        onUpdateContact(editName, editPhone)
+                        val callback = onSaveProfileContact
+                        if (callback != null) {
+                            callback(editName, editPhone, editWalletPhone)
+                        } else {
+                            onUpdateContact(editName, editPhone)
+                        }
                         contactSavedNotice = true
                     },
                     shape = RoundedCornerShape(50),
-                    modifier = Modifier.height(42.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("account_save_contact_button"),
                 ) {
                     Text(if (preferArabic) "حفظ البيانات" else "Save Contact")
                 }
             }
 
-            HorizontalDivider(color = semanticColors.hairline)
+            if (showAddressesSection) {
+                HorizontalDivider(color = semanticColors.hairline)
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = if (preferArabic) "العناوين المسجلة (${savedAddresses.size})" else "Saved Addresses (${savedAddresses.size})",
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                OutlinedButton(
-                    onClick = { showNewAddressForm = !showNewAddressForm },
-                    shape = RoundedCornerShape(50),
-                    modifier = Modifier.height(40.dp),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Outlined.AddLocationAlt, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (preferArabic) "إضافة عنوان آخر" else "Add Address")
+                    Text(
+                        text = if (preferArabic) "العناوين المسجلة (${savedAddresses.size})" else "Saved Addresses (${savedAddresses.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    OutlinedButton(
+                        onClick = { showNewAddressForm = !showNewAddressForm },
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("account_add_address_button"),
+                    ) {
+                        Icon(Icons.Outlined.AddLocationAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (preferArabic) "إضافة عنوان آخر" else "Add Address")
+                    }
                 }
-            }
 
             if (showNewAddressForm) {
                 Surface(
@@ -453,70 +547,71 @@ fun AccountSheet(
             }
 
             if (savedAddresses.isEmpty()) {
-                Text(
-                    text = if (preferArabic) "لا توجد عناوين محفوظة بعد." else "No saved addresses yet.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    savedAddresses.forEach { addr ->
-                        Surface(
-                            onClick = { onSelectAddress(addr.id) },
-                            shape = MaterialTheme.shapes.small,
-                            color = if (addr.isDefault) semanticColors.syncContainer.copy(alpha = 0.4f) else MaterialTheme.colorScheme.background,
-                            border = BorderStroke(
-                                1.dp,
-                                if (addr.isDefault) semanticColors.syncActive else semanticColors.hairline,
-                            ),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                    Text(
+                        text = if (preferArabic) "لا توجد عناوين محفوظة بعد." else "No saved addresses yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        savedAddresses.forEach { addr ->
+                            Surface(
+                                onClick = { onSelectAddress(addr.id) },
+                                shape = MaterialTheme.shapes.small,
+                                color = if (addr.isDefault) semanticColors.syncContainer.copy(alpha = 0.4f) else MaterialTheme.colorScheme.background,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (addr.isDefault) semanticColors.syncActive else semanticColors.hairline,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Row(
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    Icon(
-                                        imageVector = if (addr.isDefault) Icons.Outlined.CheckCircle else Icons.Outlined.LocationOn,
-                                        contentDescription = null,
-                                        tint = if (addr.isDefault) semanticColors.syncActive else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Column {
-                                        Text(
-                                            text = addr.label.ifBlank { addr.area },
-                                            style = MaterialTheme.typography.titleSmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (addr.isDefault) Icons.Outlined.CheckCircle else Icons.Outlined.LocationOn,
+                                            contentDescription = null,
+                                            tint = if (addr.isDefault) semanticColors.syncActive else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp),
                                         )
-                                        Text(
-                                            text = addr.summary(),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
+                                        Column {
+                                            Text(
+                                                text = addr.label.ifBlank { addr.area },
+                                                style = MaterialTheme.typography.titleSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = addr.summary(),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { onDeleteAddress(addr.id) },
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.DeleteOutline,
+                                            contentDescription = if (preferArabic) "حذف العنوان" else "Delete address",
+                                            tint = semanticColors.priorityHigh,
                                         )
                                     }
-                                }
-                                IconButton(
-                                    onClick = { onDeleteAddress(addr.id) },
-                                    modifier = Modifier.size(48.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.DeleteOutline,
-                                        contentDescription = if (preferArabic) "حذف العنوان" else "Delete address",
-                                        tint = semanticColors.priorityHigh,
-                                    )
                                 }
                             }
                         }
@@ -573,20 +668,25 @@ fun AccountSheet(
                 )
                 val linkedTenant = tenantState.existingTenant
                 val establishmentLinkLabel = when {
+                    linkedStores.size > 1 -> if (preferArabic) {
+                        "لوحات تحكم المنشآت (${linkedStores.size}) ✓"
+                    } else {
+                        "Merchant Consoles (${linkedStores.size}) ✓"
+                    }
                     linkedTenant != null -> if (preferArabic) {
                         "لوحة تحكم المنشأة (${linkedTenant.businessName}) ✓"
                     } else {
                         "Merchant Console (${linkedTenant.businessName}) ✓"
                     }
-                    user.isServiceProvider -> if (preferArabic) "إنشاء منشأة" else "Create Establishment"
+                    effectiveIsProvider -> if (preferArabic) "إنشاء منشأة" else "Create Establishment"
                     else -> null
                 }
                 JoinEstablishmentTextLink(
                     preferArabic = preferArabic,
                     onClick = {
                         establishmentLaunchMode = when {
-                            user.isServiceProvider && linkedTenant != null -> EstablishmentLaunchMode.DASHBOARD
-                            user.isServiceProvider && linkedTenant == null -> EstablishmentLaunchMode.ONBOARDING
+                            effectiveIsProvider && linkedTenant != null -> EstablishmentLaunchMode.DASHBOARD
+                            effectiveIsProvider && linkedTenant == null -> EstablishmentLaunchMode.ONBOARDING
                             else -> EstablishmentLaunchMode.AUTO
                         }
                         showJoinEstablishment = true
@@ -647,15 +747,230 @@ fun AccountSheet(
 }
 
 @Composable
+private fun AccountWalletAndQuickLinksSection(
+    preferArabic: Boolean,
+    activeCountry: CountrySetting,
+    accountWalletBalance: Double,
+    storeWalletBalance: Double,
+    walletPhone: String,
+    supportsMobileWallet: Boolean,
+    archivedOrdersCount: Int,
+    savedAddressesCount: Int,
+    defaultAddressSummary: String,
+    isAddressesExpanded: Boolean,
+    onOpenOrderArchive: () -> Unit,
+    onToggleAddresses: () -> Unit,
+) {
+    val semanticColors = LocalMudeefColors.current
+    val decimals = activeCountry.currencyDecimals
+    val currency = activeCountry.currencyCode
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        // Wallet Card
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = semanticColors.syncContainer.copy(alpha = 0.35f),
+            border = BorderStroke(1.dp, semanticColors.syncActive.copy(alpha = 0.35f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("account_wallet_card"),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = semanticColors.syncActive.copy(alpha = 0.14f),
+                    modifier = Modifier.size(42.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Outlined.AccountBalanceWallet,
+                            contentDescription = if (preferArabic) "المحفظة" else "Wallet",
+                            tint = semanticColors.syncActive,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = if (preferArabic) "رصيد المحفظة" else "Wallet Balance",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = formatCurrencyAmount(accountWalletBalance, decimals, currency),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = semanticColors.syncActive,
+                        modifier = Modifier.testTag("account_wallet_balance"),
+                    )
+                    if (storeWalletBalance > 0.0) {
+                        Text(
+                            text = if (preferArabic) {
+                                "محفظة المنشأة: ${formatCurrencyAmount(storeWalletBalance, decimals, currency)}"
+                            } else {
+                                "Store Wallet: ${formatCurrencyAmount(storeWalletBalance, decimals, currency)}"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("account_store_wallet_balance"),
+                        )
+                    }
+                    if (supportsMobileWallet && walletPhone.isNotBlank()) {
+                        Text(
+                            text = if (preferArabic) {
+                                "هاتف المحفظة / البنك: $walletPhone"
+                            } else {
+                                "Wallet / Bank Phone: $walletPhone"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Previous Purchases / Order Archive Link
+        Surface(
+            onClick = onOpenOrderArchive,
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.background,
+            border = BorderStroke(1.dp, semanticColors.hairline),
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 52.dp)
+                .testTag("account_open_archive_link"),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.History,
+                    contentDescription = null,
+                    tint = semanticColors.syncActive,
+                    modifier = Modifier.size(22.dp),
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = if (preferArabic) {
+                            "المشتروات السابقة والأرشيف ($archivedOrdersCount)"
+                        } else {
+                            "Previous Purchases & Archive ($archivedOrdersCount)"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = if (preferArabic) {
+                            "عرض الطلبات السابقة وإمكانية تكرار أي طلب"
+                        } else {
+                            "View past orders and repeat any order to cart"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = if (preferArabic) "فتح الأرشيف" else "Open archive",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        // Manage Addresses Link
+        Surface(
+            onClick = onToggleAddresses,
+            shape = RoundedCornerShape(14.dp),
+            color = if (isAddressesExpanded) {
+                semanticColors.syncContainer.copy(alpha = 0.25f)
+            } else {
+                MaterialTheme.colorScheme.background
+            },
+            border = BorderStroke(
+                1.dp,
+                if (isAddressesExpanded) semanticColors.syncActive.copy(alpha = 0.45f) else semanticColors.hairline,
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 52.dp)
+                .testTag("account_manage_addresses_link"),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.LocationOn,
+                    contentDescription = null,
+                    tint = semanticColors.syncActive,
+                    modifier = Modifier.size(22.dp),
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = if (preferArabic) {
+                            "إدارة العناوين ($savedAddressesCount)"
+                        } else {
+                            "Manage Addresses ($savedAddressesCount)"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = defaultAddressSummary.ifBlank {
+                            if (preferArabic) {
+                                "إضافة أو اختيار عنوان التوصيل الافتراضي"
+                            } else {
+                                "Add or choose your default delivery address"
+                            }
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = if (preferArabic) "إدارة العناوين" else "Manage addresses",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ProviderStoreProfileSection(
     preferArabic: Boolean,
     activeCountry: CountrySetting,
-    tenantState: TenantOnboardingUiState,
-    onOpenStoreDashboard: () -> Unit,
+    linkedStores: List<TenantRecord>,
+    selectedStoreId: String,
+    isLoadingTenant: Boolean,
+    onOpenStoreDashboard: (TenantRecord) -> Unit,
     onCreateEstablishment: () -> Unit,
 ) {
     val semanticColors = LocalMudeefColors.current
-    val linkedStore = tenantState.existingTenant
 
     Column(
         modifier = Modifier
@@ -664,13 +979,20 @@ private fun ProviderStoreProfileSection(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            text = if (preferArabic) "منشأتي والمتجر المرتبط" else "My Linked Store",
+            text = when {
+                linkedStores.size > 1 -> if (preferArabic) {
+                    "منشآتي والمتاجر المرتبطة (${linkedStores.size})"
+                } else {
+                    "My Linked Establishments (${linkedStores.size})"
+                }
+                else -> if (preferArabic) "منشأتي والمتجر المرتبط" else "My Linked Store"
+            },
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Bold,
         )
 
         when {
-            tenantState.isLoadingTenant && linkedStore == null -> {
+            isLoadingTenant && linkedStores.isEmpty() -> {
                 Surface(
                     shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.background,
@@ -693,9 +1015,9 @@ private fun ProviderStoreProfileSection(
                         )
                         Text(
                             text = if (preferArabic) {
-                                "جاري التحقق من المتجر المرتبط بحسابك..."
+                                "جاري التحقق من المنشآت المرتبطة بحسابك..."
                             } else {
-                                "Checking your linked store..."
+                                "Checking your linked establishments..."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -704,120 +1026,137 @@ private fun ProviderStoreProfileSection(
                 }
             }
 
-            linkedStore != null -> {
-                val storeTitle = linkedStore.businessName.ifBlank {
-                    if (preferArabic) "المتجر المرتبط" else "Linked Store"
-                }
-                val isActive = linkedStore.isActive && !linkedStore.status.equals("pending_payment", ignoreCase = true)
-                val subtitle = buildString {
-                    append(activeCountry.flagEmoji)
-                    append(" ")
-                    append(linkedStore.businessType.label(preferArabic))
-                    if (linkedStore.storeArea.isNotBlank()) {
-                        append(" · ")
-                        append(linkedStore.storeArea)
+            linkedStores.isNotEmpty() -> {
+                linkedStores.forEachIndexed { index, linkedStore ->
+                    val storeTitle = linkedStore.businessName.ifBlank {
+                        if (preferArabic) "المتجر المرتبط" else "Linked Store"
                     }
-                }
+                    val isActive = linkedStore.isActive && !linkedStore.status.equals("pending_payment", ignoreCase = true)
+                    val storeKey = linkedStore.id.ifBlank { linkedStore.posStoreId }
+                    val isSelected = selectedStoreId.isNotBlank() && selectedStoreId == storeKey
+                    val subtitle = buildString {
+                        append(activeCountry.flagEmoji)
+                        append(" ")
+                        append(linkedStore.businessType.label(preferArabic))
+                        if (linkedStore.storeArea.isNotBlank()) {
+                            append(" · ")
+                            append(linkedStore.storeArea)
+                        }
+                    }
 
-                Surface(
-                    onClick = onOpenStoreDashboard,
-                    shape = RoundedCornerShape(16.dp),
-                    color = semanticColors.syncContainer.copy(alpha = 0.45f),
-                    border = BorderStroke(1.5.dp, semanticColors.syncActive.copy(alpha = 0.55f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 64.dp)
-                        .testTag("provider_linked_store_card"),
-                ) {
-                    Row(
+                    Surface(
+                        onClick = { onOpenStoreDashboard(linkedStore) },
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isSelected || linkedStores.size == 1) {
+                            semanticColors.syncContainer.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.background
+                        },
+                        border = BorderStroke(
+                            if (isSelected || linkedStores.size == 1) 1.5.dp else 1.dp,
+                            if (isSelected || linkedStores.size == 1) {
+                                semanticColors.syncActive.copy(alpha = 0.55f)
+                            } else {
+                                semanticColors.hairline
+                            },
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            .defaultMinSize(minHeight = 64.dp)
+                            .testTag(if (index == 0) "provider_linked_store_card" else "provider_linked_store_card_$index"),
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = semanticColors.syncActive.copy(alpha = 0.14f),
-                            modifier = Modifier.size(44.dp),
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Storefront,
-                                    contentDescription = storeTitle,
-                                    tint = semanticColors.syncActive,
-                                    modifier = Modifier.size(24.dp),
-                                )
-                            }
-                        }
-
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = semanticColors.syncActive.copy(alpha = 0.14f),
+                                modifier = Modifier.size(44.dp),
                             ) {
-                                Text(
-                                    text = storeTitle,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .weight(1f, fill = false)
-                                        .testTag("provider_linked_store_name"),
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = if (isActive) {
-                                        semanticColors.syncContainer
-                                    } else {
-                                        semanticColors.priorityMediumContainer
-                                    },
-                                ) {
-                                    Text(
-                                        text = if (isActive) {
-                                            if (preferArabic) "نشط" else "Active"
-                                        } else {
-                                            linkedStore.status
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (isActive) {
-                                            semanticColors.syncActive
-                                        } else {
-                                            semanticColors.priorityMedium
-                                        },
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Storefront,
+                                        contentDescription = storeTitle,
+                                        tint = semanticColors.syncActive,
+                                        modifier = Modifier.size(24.dp),
                                     )
                                 }
                             }
-                            Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = if (preferArabic) {
-                                    "اضغط لفتح لوحة التحكم الخاصة بالمتجر"
-                                } else {
-                                    "Tap to open the Store Control Panel"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = semanticColors.syncActive,
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = storeTitle,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f, fill = false)
+                                            .testTag(
+                                                if (index == 0) "provider_linked_store_name" else "provider_linked_store_name_$index",
+                                            ),
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = if (isActive) {
+                                            semanticColors.syncContainer
+                                        } else {
+                                            semanticColors.priorityMediumContainer
+                                        },
+                                    ) {
+                                        Text(
+                                            text = if (isActive) {
+                                                if (preferArabic) "نشط" else "Active"
+                                            } else {
+                                                linkedStore.status
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isActive) {
+                                                semanticColors.syncActive
+                                            } else {
+                                                semanticColors.priorityMedium
+                                            },
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = if (preferArabic) {
+                                        "اضغط لفتح لوحة التحكم الخاصة بالمتجر"
+                                    } else {
+                                        "Tap to open the Store Control Panel"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = semanticColors.syncActive,
+                                )
+                            }
+
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = if (preferArabic) "فتح لوحة التحكم" else "Open Store Dashboard",
+                                tint = semanticColors.syncActive,
                             )
                         }
-
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                            contentDescription = if (preferArabic) "فتح لوحة التحكم" else "Open Store Dashboard",
-                            tint = semanticColors.syncActive,
-                        )
                     }
                 }
             }

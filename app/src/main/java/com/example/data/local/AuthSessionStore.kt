@@ -1,6 +1,7 @@
 package com.example.data.local
 
 import android.content.Context
+import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -27,6 +28,8 @@ class AuthSessionStore(private val context: Context) {
         val PKCE_VERIFIER = stringPreferencesKey("auth_pkce_verifier")
         val ROLE = stringPreferencesKey("auth_role")
         val PROFILE_ID = stringPreferencesKey("auth_profile_id")
+        val WALLET_BALANCE = doublePreferencesKey("auth_wallet_balance")
+        val WALLET_PHONE = stringPreferencesKey("auth_wallet_phone")
     }
 
     private fun addressesKey(userId: String) = stringPreferencesKey("saved_addresses_$userId")
@@ -48,6 +51,8 @@ class AuthSessionStore(private val context: Context) {
             expiresAtEpochSec = prefs[Keys.EXPIRES_AT] ?: 0L,
             role = prefs[Keys.ROLE].orEmpty(),
             profileId = prefs[Keys.PROFILE_ID].orEmpty(),
+            walletBalance = prefs[Keys.WALLET_BALANCE] ?: 0.0,
+            walletPhone = prefs[Keys.WALLET_PHONE].orEmpty(),
         )
     }
 
@@ -64,6 +69,8 @@ class AuthSessionStore(private val context: Context) {
             prefs[Keys.EXPIRES_AT] = session.expiresAtEpochSec
             prefs[Keys.ROLE] = session.role
             prefs[Keys.PROFILE_ID] = session.profileId
+            prefs[Keys.WALLET_BALANCE] = session.walletBalance
+            prefs[Keys.WALLET_PHONE] = session.walletPhone
         }
     }
 
@@ -80,6 +87,8 @@ class AuthSessionStore(private val context: Context) {
             prefs.remove(Keys.EXPIRES_AT)
             prefs.remove(Keys.ROLE)
             prefs.remove(Keys.PROFILE_ID)
+            prefs.remove(Keys.WALLET_BALANCE)
+            prefs.remove(Keys.WALLET_PHONE)
         }
     }
 

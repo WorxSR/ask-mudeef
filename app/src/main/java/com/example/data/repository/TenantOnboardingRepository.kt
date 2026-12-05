@@ -43,18 +43,19 @@ class TenantOnboardingRepository(
                 val api = apiServiceFactory(creds)
                 val bearerHeader = userAccessToken?.takeIf { it.isNotBlank() }?.let { "Bearer $it" }
 
-                val storeRow = queryLinkedStoreRow(
+                val storeRow = queryLinkedStoreRowsPrimary(
                     api = api,
                     ownerProfileId = cleanProfileId,
                     authUserId = cleanUserId,
                     bearerHeader = bearerHeader,
-                )
-                val tenantRow = queryExistingTenantRow(
+                ).firstOrNull()
+                val tenantRow = queryExistingTenantRows(
                     api = api,
                     ownerProfileId = cleanProfileId,
                     authUserId = cleanUserId,
+                    userEmail = "",
                     bearerHeader = bearerHeader,
-                )
+                ).firstOrNull()
 
                 when {
                     storeRow != null -> mapStoreRowToTenantRecord(
@@ -74,24 +75,103 @@ class TenantOnboardingRepository(
         }
     }
 
-    private suspend fun queryLinkedStoreRow(
+    suspend fun fetchLinkedTenants(
+        userId: String,
+        userAccessToken: String?,
+        ownerProfileId: String = userId,
+        userEmail: String = "",
+        preferArabic: Boolean = true,
+    ): List<TenantRecord> {
+        val cleanProfileId = ownerProfileId.ifBlank { userId }.trim()
+        val cleanUserId = userId.trim()
+        val cleanEmail = userEmail.trim()
+        if (cleanProfileId.isBlank() && cleanUserId.isBlank() && cleanEmail.isBlank()) return emptyList()
+        val creds = credentialsProvider()
+        if (!creds.isConfigured) return emptyList()
+
+        return try {
+            withContext(Dispatchers.IO) {
+                val api = apiServiceFactory(creds)
+                val bearerHeader = userAccessToken?.takeIf { it.isNotBlank() }?.let { "Bearer $it" }
+
+                val storeRows = queryAllLinkedStoreRows(
+                    api = api,
+                    ownerProfileId = cleanProfileId,
+                    authUserId = cleanUserId,
+                    userEmail = cleanEmail,
+                    bearerHeader = bearerHeader,
+                )
+                val tenantRows = queryExistingTenantRows(
+                    api = api,
+                    ownerProfileId = cleanProfileId,
+                    authUserId = cleanUserId,
+                    userEmail = cleanEmail,
+                    bearerHeader = bearerHeader,
+                )
+                val mappedTenants = tenantRows.map { mapTenantRow(it) }
+                val matchedTenantIds = mutableSetOf<String>()
+
+                val storeBackedRecords = storeRows.map { storeRow ->
+                    val storeId = str(storeRow, "id", "uuid")
+                    val storeOwner = str(storeRow, "owner_id", "user_id")
+                    val overlay = mappedTenants.firstOrNull { t ->
+                        (storeId.isNotBlank() && (t.id == storeId || t.posStoreId == storeId))
+                    } ?: if (storeRows.size == 1 && mappedTenants.size == 1) {
+                        mappedTenants.firstOrNull { t ->
+                            t.userId == storeOwner || t.userId == cleanProfileId || t.userId == cleanUserId
+                        }
+                    } else {
+                        null
+                    }
+                    if (overlay != null) {
+                        matchedTenantIds += overlay.id.ifBlank { overlay.posStoreId.ifBlank { overlay.businessName } }
+                    }
+                    mapStoreRowToTenantRecord(
+                        storeRow = storeRow,
+                        tenantOverlay = overlay,
+                        fallbackOwnerId = cleanProfileId.ifBlank { cleanUserId },
+                        preferArabic = preferArabic,
+                    )
+                }
+
+                val remainingTenants = mappedTenants.filterNot { t ->
+                    val key = t.id.ifBlank { t.posStoreId.ifBlank { t.businessName } }
+                    key in matchedTenantIds || storeBackedRecords.any { s ->
+                        (t.id.isNotBlank() && (s.id == t.id || s.posStoreId == t.id)) ||
+                            (t.businessName.isNotBlank() && s.businessName.equals(t.businessName, ignoreCase = true))
+                    }
+                }
+
+                (storeBackedRecords + remainingTenants)
+                    .distinctBy { record ->
+                        record.id.ifBlank { record.posStoreId.ifBlank { record.businessName.lowercase() } }
+                    }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private suspend fun queryLinkedStoreRowsPrimary(
         api: SupabaseApiService,
         ownerProfileId: String,
         authUserId: String,
         bearerHeader: String?,
-    ): Map<String, Any?>? {
+    ): List<Map<String, Any?>> {
         if (ownerProfileId.isNotBlank()) {
             val byOwnerProfile = runCatching {
                 api.queryTable(
                     tableName = "stores",
                     filters = mapOf("owner_id" to "eq.$ownerProfileId"),
-                    limit = 1,
+                    limit = 50,
                     authorization = bearerHeader,
                 )
             }.getOrNull()
             if (byOwnerProfile != null && byOwnerProfile.isSuccessful) {
-                val row = byOwnerProfile.body().orEmpty().firstOrNull()
-                if (row != null) return row
+                val rows = byOwnerProfile.body().orEmpty()
+                if (rows.isNotEmpty()) return rows
             }
         }
         if (authUserId.isNotBlank() && authUserId != ownerProfileId) {
@@ -99,54 +179,124 @@ class TenantOnboardingRepository(
                 api.queryTable(
                     tableName = "stores",
                     filters = mapOf("owner_id" to "eq.$authUserId"),
-                    limit = 1,
+                    limit = 50,
                     authorization = bearerHeader,
                 )
             }.getOrNull()
             if (byAuthOwner != null && byAuthOwner.isSuccessful) {
-                val row = byAuthOwner.body().orEmpty().firstOrNull()
-                if (row != null) return row
+                val rows = byAuthOwner.body().orEmpty()
+                if (rows.isNotEmpty()) return rows
             }
         }
-        return null
+        return emptyList()
     }
 
-    private suspend fun queryExistingTenantRow(
+    private suspend fun queryAllLinkedStoreRows(
         api: SupabaseApiService,
         ownerProfileId: String,
         authUserId: String,
+        userEmail: String,
         bearerHeader: String?,
-    ): Map<String, Any?>? {
+    ): List<Map<String, Any?>> {
+        val collected = linkedMapOf<String, Map<String, Any?>>()
+        fun addRows(rows: List<Map<String, Any?>>) {
+            rows.forEachIndexed { idx, row ->
+                val key = str(row, "id", "uuid").ifBlank {
+                    str(row, "name_en", "name_ar", "name").ifBlank { "row_${collected.size}_$idx" }
+                }
+                if (!collected.containsKey(key)) {
+                    collected[key] = row
+                }
+            }
+        }
+
         val candidateIds = listOf(ownerProfileId, authUserId).filter { it.isNotBlank() }.distinct()
-        for (id in candidateIds) {
-            val byUserId = runCatching {
-                api.queryTable(
-                    tableName = "tenants",
-                    filters = mapOf("user_id" to "eq.$id"),
-                    limit = 1,
-                    authorization = bearerHeader,
-                )
-            }.getOrNull()
-            if (byUserId != null && byUserId.isSuccessful) {
-                val row = byUserId.body().orEmpty().firstOrNull()
-                if (row != null) return row
+        for (idCol in listOf("owner_id", "user_id")) {
+            for (idVal in candidateIds) {
+                val res = runCatching {
+                    api.queryTable(
+                        tableName = "stores",
+                        filters = mapOf(idCol to "eq.$idVal"),
+                        limit = 50,
+                        authorization = bearerHeader,
+                    )
+                }.getOrNull()
+                if (res != null && res.isSuccessful) {
+                    addRows(res.body().orEmpty())
+                }
             }
         }
-        for (id in candidateIds) {
-            val byOwnerId = runCatching {
-                api.queryTable(
-                    tableName = "tenants",
-                    filters = mapOf("owner_id" to "eq.$id"),
-                    limit = 1,
-                    authorization = bearerHeader,
-                )
-            }.getOrNull()
-            if (byOwnerId != null && byOwnerId.isSuccessful) {
-                val row = byOwnerId.body().orEmpty().firstOrNull()
-                if (row != null) return row
+
+        if (userEmail.isNotBlank()) {
+            for (emailCol in listOf("email", "notification_email", "owner_email", "manager_email")) {
+                val res = runCatching {
+                    api.queryTable(
+                        tableName = "stores",
+                        filters = mapOf(emailCol to "ilike.$userEmail"),
+                        limit = 50,
+                        authorization = bearerHeader,
+                    )
+                }.getOrNull()
+                if (res != null && res.isSuccessful) {
+                    addRows(res.body().orEmpty())
+                }
             }
         }
-        return null
+
+        return collected.values.toList()
+    }
+
+    private suspend fun queryExistingTenantRows(
+        api: SupabaseApiService,
+        ownerProfileId: String,
+        authUserId: String,
+        userEmail: String,
+        bearerHeader: String?,
+    ): List<Map<String, Any?>> {
+        val collected = linkedMapOf<String, Map<String, Any?>>()
+        fun addRows(rows: List<Map<String, Any?>>) {
+            rows.forEachIndexed { idx, row ->
+                val key = str(row, "id", "uuid").ifBlank {
+                    str(row, "business_name").ifBlank { "tenant_${collected.size}_$idx" }
+                }
+                if (!collected.containsKey(key)) {
+                    collected[key] = row
+                }
+            }
+        }
+
+        val candidateIds = listOf(ownerProfileId, authUserId).filter { it.isNotBlank() }.distinct()
+        for (idCol in listOf("user_id", "owner_id")) {
+            for (id in candidateIds) {
+                val res = runCatching {
+                    api.queryTable(
+                        tableName = "tenants",
+                        filters = mapOf(idCol to "eq.$id"),
+                        limit = 50,
+                        authorization = bearerHeader,
+                    )
+                }.getOrNull()
+                if (res != null && res.isSuccessful) {
+                    addRows(res.body().orEmpty())
+                }
+            }
+        }
+        if (userEmail.isNotBlank()) {
+            for (emailCol in listOf("notification_email", "email")) {
+                val res = runCatching {
+                    api.queryTable(
+                        tableName = "tenants",
+                        filters = mapOf(emailCol to "ilike.$userEmail"),
+                        limit = 50,
+                        authorization = bearerHeader,
+                    )
+                }.getOrNull()
+                if (res != null && res.isSuccessful) {
+                    addRows(res.body().orEmpty())
+                }
+            }
+        }
+        return collected.values.toList()
     }
 
     suspend fun testPosConnection(

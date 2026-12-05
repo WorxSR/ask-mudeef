@@ -270,7 +270,7 @@ fun MudeefApp(viewModel: MudeefViewModel) {
             onClearCart = { viewModel.clearCart(postChatNotice = false) },
             onArchiveCart = viewModel::archiveCurrentCart,
             onRequireAuthForCheckout = viewModel::openAuthForCheckout,
-            onUpdateContactInfo = viewModel::updateContactInfo,
+            onUpdateContactInfo = { name, phone -> viewModel.updateContactInfo(name, phone) },
             onAddSavedAddress = viewModel::addSavedAddress,
             onSelectSavedAddress = viewModel::selectSavedAddress,
             onVerifyInstallment = viewModel::verifyInstallmentAccount,
@@ -289,7 +289,7 @@ fun MudeefApp(viewModel: MudeefViewModel) {
                 savedAddresses = state.savedAddresses,
                 preferArabic = state.isArabic,
                 onDismiss = viewModel::closeAccountSheet,
-                onUpdateContact = viewModel::updateContactInfo,
+                onUpdateContact = { name, phone -> viewModel.updateContactInfo(name, phone) },
                 onAddAddress = viewModel::addSavedAddress,
                 onSelectAddress = viewModel::selectSavedAddress,
                 onDeleteAddress = viewModel::deleteSavedAddress,
@@ -325,6 +325,13 @@ fun MudeefApp(viewModel: MudeefViewModel) {
                 onSubmitDowngrade = viewModel::submitSubscriptionDowngrade,
                 onClearSubscriptionNotice = viewModel::clearSubscriptionNotice,
                 onRefreshBilling = { viewModel.refreshProviderBilling() },
+                customerWalletBalance = state.customerWalletBalance,
+                archivedOrdersCount = state.archivedOrders.size,
+                onOpenOrderArchive = viewModel::openOrderArchiveFromAccount,
+                onSelectLinkedTenant = viewModel::selectLinkedTenant,
+                onSaveProfileContact = { name, phone, walletPhone ->
+                    viewModel.updateContactInfo(name, phone, walletPhone)
+                },
             )
         }
     }

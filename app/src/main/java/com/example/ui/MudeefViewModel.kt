@@ -76,6 +76,7 @@ enum class CartSheetTab {
 
 data class TenantOnboardingUiState(
     val existingTenant: TenantRecord? = null,
+    val linkedTenants: List<TenantRecord> = emptyList(),
     val isLoadingTenant: Boolean = false,
     val isSavingTenant: Boolean = false,
     val isConfirmingSubscriptionPayment: Boolean = false,
@@ -143,6 +144,7 @@ data class MudeefUiState(
     val installmentVerification: InstallmentVerificationResult = InstallmentVerificationResult(),
     val tenantOnboarding: TenantOnboardingUiState = TenantOnboardingUiState(),
     val providerDashboard: ProviderDashboardUiState = ProviderDashboardUiState(),
+    val customerWalletBalance: Double = 0.0,
 ) {
     val activeCountry: CountrySetting get() = countryResolution.activeCountry
     val cartCount: Int get() = cartItems.sumOf { it.qty }
@@ -185,6 +187,7 @@ class MudeefViewModel(
     private val installmentVerification = MutableStateFlow(InstallmentVerificationResult())
     private val tenantOnboardingState = MutableStateFlow(TenantOnboardingUiState())
     private val providerDashboardState = MutableStateFlow(ProviderDashboardUiState())
+    private val customerWalletBalance = MutableStateFlow(0.0)
     private var lastHandledOAuthUri: String? = null
 
     private val toolExecutor = object : MudeefToolExecutor {
@@ -237,10 +240,12 @@ class MudeefViewModel(
             authRepository.currentUser.collect { user ->
                 if (user == null) {
                     lastLoadedKey = null
+                    customerWalletBalance.value = 0.0
                     tenantOnboardingState.value = TenantOnboardingUiState()
                     providerDashboardState.value = ProviderDashboardUiState()
                 } else {
-                    val key = "${user.userId}:${user.effectiveProfileId}:${user.role}"
+                    customerWalletBalance.value = user.walletBalance
+                    val key = "${user.userId}:${user.effectiveProfileId}:${user.role}:${user.email}"
                     if (key != lastLoadedKey) {
                         lastLoadedKey = key
                         loadExistingTenant()
@@ -299,6 +304,7 @@ class MudeefViewModel(
         val notice: String?,
         val tenantState: TenantOnboardingUiState,
         val dashboardState: ProviderDashboardUiState,
+        val walletBalance: Double,
     )
 
     private val exploreParamsFlow = combine(
@@ -385,12 +391,16 @@ class MudeefViewModel(
             authRepository.currentUser,
             tenantOnboardingState,
             providerDashboardState,
-        ) { user, tenant, dashboard -> Triple(user, tenant, dashboard) },
+            customerWalletBalance,
+        ) { user, tenant, dashboard, walletBal ->
+            Pair(Triple(user, tenant, dashboard), walletBal)
+        },
         authRepository.savedAddresses,
         authRepository.isLoading,
         authRepository.authError,
         authRepository.authNotice,
-    ) { userTenantDash, addresses, loading, error, notice ->
+    ) { userTenantDashWallet, addresses, loading, error, notice ->
+        val (userTenantDash, walletBal) = userTenantDashWallet
         AuthBundle(
             userTenantDash.first,
             addresses,
@@ -399,6 +409,7 @@ class MudeefViewModel(
             notice,
             userTenantDash.second,
             userTenantDash.third,
+            walletBal,
         )
     }
 
@@ -485,6 +496,7 @@ class MudeefViewModel(
             installmentVerification = session.installmentVerification,
             tenantOnboarding = auth.tenantState,
             providerDashboard = auth.dashboardState,
+            customerWalletBalance = maxOf(auth.user?.walletBalance ?: 0.0, auth.walletBalance),
         )
     }.stateIn(
         scope = viewModelScope,
@@ -726,6 +738,33 @@ class MudeefViewModel(
         loadExistingTenant()
     }
 
+    private fun mergeTenantIntoList(existingList: List<TenantRecord>, updated: TenantRecord): List<TenantRecord> {
+        val updatedKey = updated.id.ifBlank { updated.posStoreId.ifBlank { updated.businessName.lowercase() } }
+        var replaced = false
+        val next = existingList.map { item ->
+            val itemKey = item.id.ifBlank { item.posStoreId.ifBlank { item.businessName.lowercase() } }
+            if (itemKey == updatedKey && updatedKey.isNotBlank()) {
+                replaced = true
+                updated
+            } else {
+                item
+            }
+        }
+        return if (replaced) next else listOf(updated) + next
+    }
+
+    fun selectLinkedTenant(tenant: TenantRecord) {
+        tenantOnboardingState.value = tenantOnboardingState.value.copy(existingTenant = tenant)
+        loadProviderDashboard(tenant)
+    }
+
+    fun openOrderArchiveFromAccount() {
+        isAccountSheetOpen.value = false
+        lastCompletedOrder.value = null
+        cartSheetTab.value = CartSheetTab.ARCHIVE
+        isCartSheetOpen.value = true
+    }
+
     fun loadExistingTenant() {
         val user = authRepository.currentUser.value ?: run {
             tenantOnboardingState.value = TenantOnboardingUiState()
@@ -738,20 +777,51 @@ class MudeefViewModel(
                 isLoadingTenant = true,
                 saveError = null,
             )
-            val existing = tenantRepository.fetchExistingTenant(
+            val linkedList = tenantRepository.fetchLinkedTenants(
                 userId = user.userId,
                 userAccessToken = user.accessToken,
                 ownerProfileId = user.effectiveProfileId,
+                userEmail = user.email,
                 preferArabic = arabic,
             )
+            val currentSelectedId = tenantOnboardingState.value.existingTenant?.let {
+                it.id.ifBlank { it.posStoreId }
+            }.orEmpty()
+            val selectedTenant = linkedList.firstOrNull {
+                currentSelectedId.isNotBlank() && (it.id == currentSelectedId || it.posStoreId == currentSelectedId)
+            } ?: linkedList.firstOrNull()
+
             tenantOnboardingState.value = tenantOnboardingState.value.copy(
-                existingTenant = existing,
+                existingTenant = selectedTenant,
+                linkedTenants = linkedList,
                 isLoadingTenant = false,
             )
-            if (existing != null) {
-                loadProviderDashboard(existing)
+            if (selectedTenant != null) {
+                loadProviderDashboard(selectedTenant)
             } else {
                 providerDashboardState.value = ProviderDashboardUiState()
+            }
+        }
+        viewModelScope.launch {
+            repository.syncUserOrderHistory(
+                userId = user.userId,
+                profileId = user.effectiveProfileId,
+                userEmail = user.email,
+                userAccessToken = user.accessToken,
+                preferArabic = arabic,
+            )
+            if (user.walletBalance > 0.0) {
+                customerWalletBalance.value = user.walletBalance
+            } else {
+                val remoteBal = repository.fetchCustomerWalletBalance(
+                    userId = user.userId,
+                    profileId = user.effectiveProfileId,
+                    phone = user.phone,
+                    userAccessToken = user.accessToken,
+                )
+                if (remoteBal != null) {
+                    customerWalletBalance.value = remoteBal
+                }
             }
         }
     }
@@ -779,7 +849,10 @@ class MudeefViewModel(
                 isActive = if (billing.activeSub != null) true else tenant.isActive,
             )
             if (syncedTenant != tenantOnboardingState.value.existingTenant) {
-                tenantOnboardingState.value = tenantOnboardingState.value.copy(existingTenant = syncedTenant)
+                tenantOnboardingState.value = tenantOnboardingState.value.copy(
+                    existingTenant = syncedTenant,
+                    linkedTenants = mergeTenantIntoList(tenantOnboardingState.value.linkedTenants, syncedTenant),
+                )
             }
             providerDashboardState.value = providerDashboardState.value.copy(
                 isLoading = false,
@@ -1065,6 +1138,7 @@ class MudeefViewModel(
                 if (isEditingAlreadyActive) {
                     tenantOnboardingState.value = tenantOnboardingState.value.copy(
                         existingTenant = saved,
+                        linkedTenants = mergeTenantIntoList(tenantOnboardingState.value.linkedTenants, saved),
                         isSavingTenant = false,
                         pendingSubscriptionCheckout = null,
                         saveError = null,
@@ -1093,8 +1167,10 @@ class MudeefViewModel(
                     )
                     val createdSub = subRes.getOrNull()
                     if (isFreeImmediate) {
+                        val activatedSaved = saved.copy(isActive = true, status = "active", paymentVerified = true)
                         tenantOnboardingState.value = tenantOnboardingState.value.copy(
-                            existingTenant = saved.copy(isActive = true, status = "active", paymentVerified = true),
+                            existingTenant = activatedSaved,
+                            linkedTenants = mergeTenantIntoList(tenantOnboardingState.value.linkedTenants, activatedSaved),
                             isSavingTenant = false,
                             pendingSubscriptionCheckout = null,
                             saveError = null,
@@ -1104,16 +1180,18 @@ class MudeefViewModel(
                                 "Establishment (${saved.businessName}) activated — dashboard ready ✓"
                             },
                         )
-                        loadProviderDashboard(saved)
+                        loadProviderDashboard(activatedSaved)
                     } else {
+                        val pendingSaved = saved.copy(isActive = false, status = "pending_payment", paymentVerified = false)
                         tenantOnboardingState.value = tenantOnboardingState.value.copy(
-                            existingTenant = saved.copy(isActive = false, status = "pending_payment", paymentVerified = false),
+                            existingTenant = pendingSaved,
+                            linkedTenants = mergeTenantIntoList(tenantOnboardingState.value.linkedTenants, pendingSaved),
                             isSavingTenant = false,
                             pendingSubscriptionCheckout = createdSub,
                             saveError = null,
                             saveSuccess = null,
                         )
-                        loadProviderDashboard(saved)
+                        loadProviderDashboard(pendingSaved)
                     }
                 }
             }.onFailure { err ->
@@ -1177,6 +1255,11 @@ class MudeefViewModel(
                 )
                 tenantOnboardingState.value = tenantOnboardingState.value.copy(
                     existingTenant = updatedTenant,
+                    linkedTenants = if (updatedTenant != null) {
+                        mergeTenantIntoList(tenantOnboardingState.value.linkedTenants, updatedTenant)
+                    } else {
+                        tenantOnboardingState.value.linkedTenants
+                    },
                     isConfirmingSubscriptionPayment = false,
                     pendingSubscriptionCheckout = null,
                     saveSuccess = if (openDashboardOnComplete) {
@@ -1227,7 +1310,10 @@ class MudeefViewModel(
                 preferArabic = arabic,
             )
             res.onSuccess { saved ->
-                tenantOnboardingState.value = tenantOnboardingState.value.copy(existingTenant = saved)
+                tenantOnboardingState.value = tenantOnboardingState.value.copy(
+                    existingTenant = saved,
+                    linkedTenants = mergeTenantIntoList(tenantOnboardingState.value.linkedTenants, saved),
+                )
                 providerDashboardState.value = providerDashboardState.value.copy(
                     isSavingTenantSetup = false,
                     actionMessage = if (arabic) {
@@ -1322,7 +1408,10 @@ class MudeefViewModel(
                         walletBalance = maxOf(0.0, billing.walletBalance - walletApplied),
                         paymentVerified = true,
                     )
-                    tenantOnboardingState.value = tenantOnboardingState.value.copy(existingTenant = updatedTenant)
+                    tenantOnboardingState.value = tenantOnboardingState.value.copy(
+                        existingTenant = updatedTenant,
+                        linkedTenants = mergeTenantIntoList(tenantOnboardingState.value.linkedTenants, updatedTenant),
+                    )
                     providerDashboardState.value = providerDashboardState.value.copy(
                         isSubmittingSubscription = false,
                         subscriptionNotice = true to if (arabic) {
@@ -1386,7 +1475,10 @@ class MudeefViewModel(
                 } else {
                     tenant
                 }
-                tenantOnboardingState.value = tenantOnboardingState.value.copy(existingTenant = updatedTenant)
+                tenantOnboardingState.value = tenantOnboardingState.value.copy(
+                    existingTenant = updatedTenant,
+                    linkedTenants = mergeTenantIntoList(tenantOnboardingState.value.linkedTenants, updatedTenant),
+                )
                 val formattedCredit = formatCurrencyAmount(
                     outcome.quote.walletCreditAfterSettlement,
                     outcome.quote.decimals,
@@ -1443,9 +1535,13 @@ class MudeefViewModel(
         isAuthScreenOpen.value = true
     }
 
-    fun updateContactInfo(fullName: String, phone: String) {
+    fun updateContactInfo(
+        fullName: String,
+        phone: String,
+        walletPhone: String? = null,
+    ) {
         viewModelScope.launch {
-            authRepository.updateContactInfo(fullName, phone)
+            authRepository.updateContactInfo(fullName, phone, walletPhone)
         }
     }
 

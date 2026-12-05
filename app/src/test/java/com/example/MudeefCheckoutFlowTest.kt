@@ -361,6 +361,7 @@ class MudeefCheckoutFlowTest {
         override suspend fun deleteCartItem(itemId: String) = Unit
         override suspend fun clearCart() = Unit
         override fun observeArchivedOrders(): Flow<List<ArchivedOrderEntity>> = flowOf(emptyList())
+        override suspend fun getArchivedOrdersOnce(): List<ArchivedOrderEntity> = emptyList()
         override suspend fun insertArchivedOrder(order: ArchivedOrderEntity) = Unit
         override suspend fun deleteArchivedOrder(orderId: String) = Unit
         override suspend fun clearAllArchivedOrders() = Unit

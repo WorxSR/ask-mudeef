@@ -226,6 +226,26 @@ object SupabaseAuthParser {
             }
             ?: ""
 
+        val metaWalletBalance = listOf("wallet_balance", "balance", "wallet", "credit_balance")
+            .firstNotNullOfOrNull { key ->
+                val raw = userMeta[key] ?: userMap[key]
+                when (raw) {
+                    is Number -> raw.toDouble()
+                    is String -> raw.trim().toDoubleOrNull()
+                    else -> null
+                }
+            } ?: 0.0
+        val metaWalletPhone = listOf(
+            "wallet_phone",
+            "mobile_wallet_phone",
+            "bank_wallet_phone",
+            "instapay_phone",
+            "ewallet_phone",
+            "wallet_mobile",
+        ).firstNotNullOfOrNull { key ->
+            (userMeta[key] as? String)?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+        }.orEmpty()
+
         val metadataAddresses = parseSavedAddresses(userMeta["saved_addresses"], userId)
         val fallbackProfileAddress = (userMeta["address"] as? String)
             ?.trim()
@@ -263,6 +283,8 @@ object SupabaseAuthParser {
             expiresAtEpochSec = expiresAt,
             role = metaRole.trim(),
             profileId = userId,
+            walletBalance = metaWalletBalance,
+            walletPhone = metaWalletPhone,
         )
         return ParsedAuthResult(session = session, addresses = parsedAddresses, needsEmailConfirmation = false)
     }

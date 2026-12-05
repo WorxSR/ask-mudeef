@@ -448,6 +448,296 @@ class MudeefRepository(
         dao.clearAllArchivedOrders()
     }
 
+    suspend fun fetchCustomerWalletBalance(
+        userId: String,
+        profileId: String,
+        phone: String,
+        userAccessToken: String?,
+    ): Double? {
+        val creds = credentialsProvider()
+        if (!creds.isConfigured) return null
+        return runCatching {
+            withContext(Dispatchers.IO) {
+                val api = apiServiceFactory(creds)
+                val bearerHeader = userAccessToken?.takeIf { it.isNotBlank() }?.let { "Bearer $it" }
+                val candidateIds = listOf(profileId, userId).map { it.trim() }.filter { it.isNotBlank() }.distinct()
+                for (table in listOf("customer_wallets", "wallets", "user_wallets")) {
+                    for (idCol in listOf("user_id", "owner_id", "profile_id")) {
+                        for (id in candidateIds) {
+                            val res = runCatching {
+                                api.queryTable(
+                                    tableName = table,
+                                    filters = mapOf(idCol to "eq.$id"),
+                                    limit = 1,
+                                    authorization = bearerHeader,
+                                )
+                            }.getOrNull()
+                            if (res != null && res.isSuccessful) {
+                                val row = res.body().orEmpty().firstOrNull()
+                                val bal = row?.let {
+                                    extractNumeric(it, "wallet_balance", "balance", "available_balance", "credit_balance")
+                                }
+                                if (bal != null) return@withContext bal
+                            }
+                        }
+                    }
+                }
+                if (phone.isNotBlank()) {
+                    val cleanPhone = phone.trim()
+                    val res = runCatching {
+                        api.queryTable(
+                            tableName = "customer_wallets",
+                            filters = mapOf("phone" to "eq.$cleanPhone"),
+                            limit = 1,
+                            authorization = bearerHeader,
+                        )
+                    }.getOrNull()
+                    if (res != null && res.isSuccessful) {
+                        val row = res.body().orEmpty().firstOrNull()
+                        val bal = row?.let {
+                            extractNumeric(it, "wallet_balance", "balance", "available_balance")
+                        }
+                        if (bal != null) return@withContext bal
+                    }
+                }
+                null
+            }
+        }.getOrNull()
+    }
+
+    suspend fun syncUserOrderHistory(
+        userId: String,
+        profileId: String,
+        userEmail: String,
+        userAccessToken: String?,
+        preferArabic: Boolean,
+    ) {
+        val creds = credentialsProvider()
+        if (!creds.isConfigured) return
+        val cleanIds = listOf(userId.trim(), profileId.trim()).filter { it.isNotBlank() }.distinct()
+        val cleanEmail = userEmail.trim()
+        if (cleanIds.isEmpty() && cleanEmail.isBlank()) return
+
+        runCatching {
+            withContext(Dispatchers.IO) {
+                val api = apiServiceFactory(creds)
+                val bearerHeader = userAccessToken?.takeIf { it.isNotBlank() }?.let { "Bearer $it" }
+                val collectedRows = linkedMapOf<String, Map<String, Any?>>()
+
+                for (idCol in listOf("user_id", "customer_id", "profile_id")) {
+                    for (id in cleanIds) {
+                        val res = runCatching {
+                            api.queryTable(
+                                tableName = "orders",
+                                filters = mapOf(idCol to "eq.$id"),
+                                limit = 40,
+                                authorization = bearerHeader,
+                            )
+                        }.getOrNull()
+                        if (res != null && res.isSuccessful) {
+                            res.body().orEmpty().forEachIndexed { idx, row ->
+                                val key = extractString(row, "id", "uuid", "tracking_number")
+                                    ?: "ord_${collectedRows.size}_$idx"
+                                collectedRows.putIfAbsent(key, row)
+                            }
+                        }
+                    }
+                }
+                if (cleanEmail.isNotBlank()) {
+                    val res = runCatching {
+                        api.queryTable(
+                            tableName = "orders",
+                            filters = mapOf("customer_email" to "ilike.$cleanEmail"),
+                            limit = 40,
+                            authorization = bearerHeader,
+                        )
+                    }.getOrNull()
+                    if (res != null && res.isSuccessful) {
+                        res.body().orEmpty().forEachIndexed { idx, row ->
+                            val key = extractString(row, "id", "uuid", "tracking_number")
+                                ?: "ord_email_${collectedRows.size}_$idx"
+                            collectedRows.putIfAbsent(key, row)
+                        }
+                    }
+                }
+
+                if (collectedRows.isEmpty()) return@withContext
+
+                val existingLocal = dao.getArchivedOrdersOnce()
+                val existingTracking = existingLocal
+                    .mapNotNull { it.trackingNumber.trim().takeIf { t -> t.isNotBlank() } }
+                    .toSet()
+                val catalogStores = dao.getCatalogOnce()
+                    .filter { it.type == CatalogType.STORE.code || it.type == CatalogType.RESTAURANT.code }
+                    .associateBy { it.storeId.ifBlank { it.id.removePrefix("store:") } }
+
+                collectedRows.values.forEach { row ->
+                    val rawId = extractString(row, "id", "uuid") ?: return@forEach
+                    val tracking = extractString(row, "tracking_number", "order_number", "reference")
+                        ?: rawId.take(8).uppercase(Locale.US)
+                    if (tracking in existingTracking) return@forEach
+
+                    val storeId = extractString(row, "store_id").orEmpty()
+                    val storeItem = catalogStores[storeId]
+                    val storeName = extractString(row, "store_name", "restaurant_name")
+                        ?: storeItem?.let {
+                            if (preferArabic) it.nameAr.ifBlank { it.name } else it.name.ifBlank { it.nameAr }
+                        }
+                        ?: "Mudeef"
+                    val currency = extractString(row, "currency_code", "currency") ?: "KWD"
+                    val total = extractNumeric(row, "total_amount", "total", "amount") ?: 0.0
+                    val deliveryFee = extractNumeric(row, "delivery_fee") ?: 0.0
+                    val subtotal = extractNumeric(row, "subtotal") ?: maxOf(0.0, total - deliveryFee)
+                    val parsedItems = parseRemoteOrderItems(
+                        row = row,
+                        orderId = rawId,
+                        storeId = storeId,
+                        storeName = storeName,
+                        currency = currency,
+                        fallbackSubtotal = subtotal,
+                        api = api,
+                        bearerHeader = bearerHeader,
+                        preferArabic = preferArabic,
+                    )
+                    val createdAtMs = parseIsoTimestampMs(extractString(row, "created_at", "updated_at"))
+                        ?: System.currentTimeMillis()
+                    val statusRaw = extractString(row, "status") ?: "submitted_supabase"
+                    val normalizedStatus = if (statusRaw == "archived" || statusRaw == "draft_archived") {
+                        statusRaw
+                    } else {
+                        "submitted_supabase"
+                    }
+
+                    dao.insertArchivedOrder(
+                        ArchivedOrderEntity(
+                            id = "remote_order_$rawId",
+                            storeId = storeId,
+                            storeName = storeName,
+                            itemsJson = MudeefMoshi.encodeCartItems(parsedItems),
+                            totalAmount = total,
+                            currency = currency,
+                            customerArea = extractString(row, "delivery_area", "area").orEmpty(),
+                            customerAddress = extractString(row, "delivery_address", "address").orEmpty(),
+                            status = normalizedStatus,
+                            trackingNumber = tracking,
+                            subtotal = subtotal,
+                            deliveryFee = deliveryFee,
+                            paymentMethod = extractString(row, "payment_method") ?: "cash",
+                            customerName = extractString(row, "customer_name").orEmpty(),
+                            customerPhone = extractString(row, "customer_phone").orEmpty(),
+                            createdAt = createdAtMs,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun parseRemoteOrderItems(
+        row: Map<String, Any?>,
+        orderId: String,
+        storeId: String,
+        storeName: String,
+        currency: String,
+        fallbackSubtotal: Double,
+        api: SupabaseApiService,
+        bearerHeader: String?,
+        preferArabic: Boolean,
+    ): List<CartItem> {
+        val embeddedRaw = row["items"] ?: row["order_items"] ?: row["line_items"] ?: row["cart_items"]
+        val embeddedList = when (embeddedRaw) {
+            is List<*> -> embeddedRaw.mapNotNull { it as? Map<*, *> }
+            is String -> runCatching {
+                val parsed = MudeefMoshi.instance.adapter(Any::class.java).fromJson(embeddedRaw) as? List<*>
+                parsed?.mapNotNull { it as? Map<*, *> }.orEmpty()
+            }.getOrDefault(emptyList())
+            else -> emptyList()
+        }
+        val mappedEmbedded = embeddedList.mapIndexedNotNull { idx, item ->
+            mapRemoteOrderLineItem(item, idx, storeId, storeName, currency)
+        }
+        if (mappedEmbedded.isNotEmpty()) return mappedEmbedded
+
+        val orderItemsRes = runCatching {
+            api.queryTable(
+                tableName = "order_items",
+                filters = mapOf("order_id" to "eq.$orderId"),
+                limit = 30,
+                authorization = bearerHeader,
+            )
+        }.getOrNull()
+        if (orderItemsRes != null && orderItemsRes.isSuccessful) {
+            val mappedRemote = orderItemsRes.body().orEmpty().mapIndexedNotNull { idx, item ->
+                mapRemoteOrderLineItem(item, idx, storeId, storeName, currency)
+            }
+            if (mappedRemote.isNotEmpty()) return mappedRemote
+        }
+
+        val summaryText = extractString(row, "items_summary", "notes")
+            ?: if (preferArabic) "طلب سابق من $storeName" else "Previous order from $storeName"
+        return listOf(
+            CartItem(
+                itemId = "reorder_${orderId}",
+                storeId = storeId,
+                storeName = storeName,
+                name = summaryText,
+                nameAr = summaryText,
+                price = fallbackSubtotal,
+                currency = currency,
+                qty = 1,
+            ),
+        )
+    }
+
+    private fun mapRemoteOrderLineItem(
+        item: Map<*, *>,
+        index: Int,
+        storeId: String,
+        storeName: String,
+        currency: String,
+    ): CartItem? {
+        val nameEn = extractString(item, "name_en", "name", "title", "item_name").orEmpty()
+        val nameAr = extractString(item, "name_ar", "title_ar").orEmpty()
+        if (nameEn.isBlank() && nameAr.isBlank()) return null
+        val qty = (extractNumeric(item, "qty", "quantity")?.toInt() ?: 1).coerceAtLeast(1)
+        val price = extractNumeric(item, "unit_price", "price", "cost", "amount") ?: 0.0
+        val id = extractString(item, "item_id", "product_id", "id") ?: "remote_item_${index}_${nameEn.hashCode()}"
+        return CartItem(
+            itemId = id,
+            storeId = extractString(item, "store_id") ?: storeId,
+            storeName = extractString(item, "store_name") ?: storeName,
+            name = nameEn.ifBlank { nameAr },
+            nameAr = nameAr,
+            externalSku = extractString(item, "external_sku", "sku").orEmpty(),
+            price = price,
+            discountedPrice = extractNumeric(item, "discounted_price"),
+            currency = extractString(item, "currency", "currency_code") ?: currency,
+            imageUrl = extractString(item, "image_url", "image"),
+            qty = qty,
+        )
+    }
+
+    private fun parseIsoTimestampMs(raw: String?): Long? {
+        val clean = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val patterns = listOf(
+            "yyyy-MM-dd'T'HH:mm:ss.SSSSSSXXX",
+            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+            "yyyy-MM-dd'T'HH:mm:ssXXX",
+            "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            "yyyy-MM-dd HH:mm:ss",
+        )
+        for (pattern in patterns) {
+            val parsed = runCatching {
+                val fmt = java.text.SimpleDateFormat(pattern, Locale.US).apply {
+                    timeZone = java.util.TimeZone.getTimeZone("UTC")
+                }
+                fmt.parse(clean)?.time
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        return null
+    }
+
     suspend fun syncCountrySettings(): Result<List<CountrySetting>> {
         val creds = credentialsProvider()
         if (!creds.isConfigured) {

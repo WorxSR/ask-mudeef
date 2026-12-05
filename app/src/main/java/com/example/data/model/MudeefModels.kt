@@ -399,6 +399,68 @@ data class CountrySetting(
         return raw.trim().takeIf { it.isNotBlank() }
     }
 
+    fun supportsMobileWallet(): Boolean {
+        listOf(
+            "mobile_wallet_enabled",
+            "supports_mobile_wallet",
+            "wallet_phone_enabled",
+            "allow_mobile_wallet",
+            "ewallet_enabled",
+            "phone_wallet_enabled",
+        ).forEach { key ->
+            val raw = extraSettings[key]?.trim()?.lowercase()
+            if (raw == "true" || raw == "1" || raw == "yes") return true
+            if (raw == "false" || raw == "0" || raw == "no") return false
+        }
+
+        val upperCode = countryCode.trim().uppercase()
+        if (upperCode == "EG") return true
+
+        val phoneWalletCodes = setOf(
+            "instapay",
+            "paymob",
+            "vodafone_cash",
+            "orange_cash",
+            "etisalat_cash",
+            "we_pay",
+            "mobile_wallet",
+            "phone_wallet",
+            "ewallet",
+            "wallet",
+            "stc_pay",
+            "urpay",
+            "thawani",
+            "benefit",
+            "benefitpay",
+            "cliq",
+            "zain_cash",
+        )
+        val normalizedMethods = paymentMethods.map { PaymentMethodOption.normalizeCode(it) }
+        val normalizedGateway = paymentGateway.trim().lowercase().replace('-', '_').replace(' ', '_')
+        return normalizedMethods.any { it in phoneWalletCodes } || normalizedGateway in phoneWalletCodes
+    }
+
+    fun mobileWalletLabel(preferArabic: Boolean): String = if (countryCode.trim().uppercase() == "EG") {
+        if (preferArabic) {
+            "رقم المحفظة / الهاتف المرتبط بالبنك (إنستاباي / فودافون كاش)"
+        } else {
+            "Bank / Mobile Wallet Phone (InstaPay / e-Wallet)"
+        }
+    } else {
+        if (preferArabic) {
+            "رقم هاتف المحفظة المرتبط بالحساب البنكي"
+        } else {
+            "Bank-Linked Mobile Wallet Phone"
+        }
+    }
+
+    fun mobileWalletPlaceholder(preferArabic: Boolean): String = if (countryCode.trim().uppercase() == "EG") {
+        if (preferArabic) "مثال: 01012345678" else "e.g. 01012345678"
+    } else {
+        val sampleDial = dialCode.ifBlank { "+965" }
+        if (preferArabic) "مثال: $sampleDial..." else "e.g. $sampleDial..."
+    }
+
     fun toCurrencyMeta(): CountryCurrencyMeta = CountryCurrencyMeta(
         countryCode = countryCode,
         currencyCode = currencyCode.ifBlank { "KWD" },
@@ -562,6 +624,8 @@ data class UserSession(
     val expiresAtEpochSec: Long = 0L,
     val role: String = "",
     val profileId: String = "",
+    val walletBalance: Double = 0.0,
+    val walletPhone: String = "",
 ) {
     val displayName: String
         get() = fullName.ifBlank { email.substringBefore("@").ifBlank { "User" } }

@@ -508,11 +508,13 @@ class AuthRepository(
     suspend fun updateContactInfo(
         fullName: String,
         phone: String,
+        walletPhone: String? = null,
     ) {
         val current = _currentUser.value ?: return
         val updated = current.copy(
             fullName = fullName.trim().ifBlank { current.fullName },
             phone = phone.trim(),
+            walletPhone = walletPhone?.trim() ?: current.walletPhone,
         )
         _currentUser.value = updated
         store.saveSession(updated)
@@ -618,12 +620,36 @@ class AuthRepository(
                         ?.trim()
                         ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
                 }.orEmpty()
+            val profWalletBalance = listOf("wallet_balance", "balance", "wallet", "credit_balance")
+                .firstNotNullOfOrNull { key ->
+                    val raw = profileData[key]
+                    when (raw) {
+                        is Number -> raw.toDouble()
+                        is String -> raw.trim().toDoubleOrNull()
+                        else -> null
+                    }
+                }
+            val profWalletPhone = listOf(
+                "wallet_phone",
+                "mobile_wallet_phone",
+                "bank_wallet_phone",
+                "instapay_phone",
+                "ewallet_phone",
+                "wallet_mobile",
+            ).firstNotNullOfOrNull { key ->
+                (profileData[key] as? String)
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            }.orEmpty()
+
             session.copy(
                 fullName = session.fullName.ifBlank { profName },
                 phone = session.phone.ifBlank { profPhone },
                 avatarUrl = session.avatarUrl ?: profAvatar.takeIf { it.isNotBlank() },
                 role = profRole.ifBlank { session.role },
                 profileId = profId.ifBlank { session.profileId.ifBlank { session.userId } },
+                walletBalance = profWalletBalance ?: session.walletBalance,
+                walletPhone = profWalletPhone.ifBlank { session.walletPhone },
             )
         } else {
             session.copy(
@@ -682,27 +708,32 @@ class AuthRepository(
                     if (row != null) return@withContext row
                 }
 
-                val byUserIdRes = runCatching {
-                    api.queryUserProfiles(
-                        authorization = authHeader,
-                        filters = mapOf("user_id" to "eq.${session.userId}"),
-                    )
-                }.getOrNull()
-                if (byUserIdRes != null && byUserIdRes.isSuccessful) {
-                    val row = byUserIdRes.body()?.firstOrNull()
-                    if (row != null) return@withContext row
-                }
-
-                if (session.email.isNotBlank()) {
-                    val byEmailRes = runCatching {
+                for (idCol in listOf("user_id", "auth_id")) {
+                    val byUidRes = runCatching {
                         api.queryUserProfiles(
                             authorization = authHeader,
-                            filters = mapOf("email" to "eq.${session.email.trim()}"),
+                            filters = mapOf(idCol to "eq.${session.userId}"),
                         )
                     }.getOrNull()
-                    if (byEmailRes != null && byEmailRes.isSuccessful) {
-                        val row = byEmailRes.body()?.firstOrNull()
+                    if (byUidRes != null && byUidRes.isSuccessful) {
+                        val row = byUidRes.body()?.firstOrNull()
                         if (row != null) return@withContext row
+                    }
+                }
+
+                val cleanEmail = session.email.trim()
+                if (cleanEmail.isNotBlank()) {
+                    for (op in listOf("eq.", "ilike.")) {
+                        val byEmailRes = runCatching {
+                            api.queryUserProfiles(
+                                authorization = authHeader,
+                                filters = mapOf("email" to "$op$cleanEmail"),
+                            )
+                        }.getOrNull()
+                        if (byEmailRes != null && byEmailRes.isSuccessful) {
+                            val row = byEmailRes.body()?.firstOrNull()
+                            if (row != null) return@withContext row
+                        }
                     }
                 }
 
@@ -729,6 +760,7 @@ class AuthRepository(
                         "data" to buildMap<String, Any?> {
                             put("full_name", session.fullName)
                             put("phone", session.phone)
+                            put("wallet_phone", session.walletPhone)
                             if (defaultAddressSummary.isNotBlank()) {
                                 put("address", defaultAddressSummary)
                             }
@@ -737,21 +769,33 @@ class AuthRepository(
                     ),
                 )
                 if (session.effectiveProfileId.isNotBlank()) {
-                    api.upsertUserProfile(
+                    val baseProfilePayload = buildMap<String, Any?> {
+                        put("id", session.effectiveProfileId)
+                        put("full_name", session.fullName)
+                        put("email", session.email)
+                        put("phone", session.phone)
+                        if (defaultAddressSummary.isNotBlank()) {
+                            put("address", defaultAddressSummary)
+                        }
+                        session.avatarUrl?.takeIf { it.isNotBlank() }?.let {
+                            put("avatar_url", it)
+                        }
+                    }
+                    val withWalletPayload = if (session.walletPhone.isNotBlank()) {
+                        baseProfilePayload + ("wallet_phone" to session.walletPhone)
+                    } else {
+                        baseProfilePayload
+                    }
+                    val upsertRes = api.upsertUserProfile(
                         authorization = "Bearer ${session.accessToken}",
-                        payload = buildMap<String, Any?> {
-                            put("id", session.effectiveProfileId)
-                            put("full_name", session.fullName)
-                            put("email", session.email)
-                            put("phone", session.phone)
-                            if (defaultAddressSummary.isNotBlank()) {
-                                put("address", defaultAddressSummary)
-                            }
-                            session.avatarUrl?.takeIf { it.isNotBlank() }?.let {
-                                put("avatar_url", it)
-                            }
-                        },
+                        payload = withWalletPayload,
                     )
+                    if (!upsertRes.isSuccessful && upsertRes.code() == 400 && withWalletPayload.size > baseProfilePayload.size) {
+                        api.upsertUserProfile(
+                            authorization = "Bearer ${session.accessToken}",
+                            payload = baseProfilePayload,
+                        )
+                    }
                 }
             }
         }
