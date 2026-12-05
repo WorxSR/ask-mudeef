@@ -118,13 +118,11 @@ data class ProviderDashboardUiState(
 )
 
 internal enum class GoogleCredentialFallbackAction {
-    IGNORE_CANCELLATION,
     SHOW_ERROR,
     LAUNCH_BROWSER,
 }
 
 internal fun resolveGoogleCredentialFailure(err: Throwable?): GoogleCredentialFallbackAction = when (err) {
-    is GoogleCredentialCancelledException -> GoogleCredentialFallbackAction.IGNORE_CANCELLATION
     is GoogleCredentialUnavailableException -> if (err.noAccountsOnDevice) {
         GoogleCredentialFallbackAction.LAUNCH_BROWSER
     } else {
@@ -706,19 +704,24 @@ class MudeefViewModel(
                     return@launch
                 }
 
-                when (resolveGoogleCredentialFailure(credResult.exceptionOrNull())) {
-                    GoogleCredentialFallbackAction.IGNORE_CANCELLATION -> {
-                        // User dismissed or cancelled native picker — never bounce to browser again.
-                        return@launch
-                    }
+                val failure = credResult.exceptionOrNull()
+                when (resolveGoogleCredentialFailure(failure)) {
                     GoogleCredentialFallbackAction.SHOW_ERROR -> {
-                        authRepository.reportError(
-                            if (arabic) {
-                                "تعذر إتمام الدخول المباشر بحساب جوجل على هذا الجهاز. حاول مرة أخرى أو استخدم خيار المتصفح أدناه."
-                            } else {
-                                "Unable to complete direct Google Sign-In. Please retry or use the Browser sign-in option below."
-                            },
-                        )
+                        val rawDetail = (failure as? GoogleCredentialCancelledException)?.detail
+                            ?.takeIf { it.isNotBlank() }
+                            ?: failure?.message?.takeIf { it.isNotBlank() && it != "Cancelled" }
+                        val msg = if (arabic) {
+                            buildString {
+                                append("لم يكتمل الدخول المباشر بحساب جوجل بعد اختيار الحساب. تأكد من ربط SHA-1 للتطبيق في Google Cloud أو أكمل الدخول عبر المتصفح.")
+                                if (!rawDetail.isNullOrBlank()) append("\n($rawDetail)")
+                            }
+                        } else {
+                            buildString {
+                                append("Direct Google Sign-In did not complete after selecting an account. Verify Android SHA-1 in Google Cloud or continue via Browser below.")
+                                if (!rawDetail.isNullOrBlank()) append("\n($rawDetail)")
+                            }
+                        }
+                        authRepository.reportError(msg)
                         return@launch
                     }
                     GoogleCredentialFallbackAction.LAUNCH_BROWSER -> {

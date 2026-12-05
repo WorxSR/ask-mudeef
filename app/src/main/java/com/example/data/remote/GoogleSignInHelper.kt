@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
-import android.content.MutableContextWrapper
 import android.net.Uri
 import android.os.Bundle
 import android.util.Base64
@@ -33,7 +32,11 @@ data class GoogleIdCredentialResult(
     val displayName: String?,
 )
 
-class GoogleCredentialCancelledException(val elapsedMs: Long) : Exception("Cancelled")
+class GoogleCredentialCancelledException(
+    val elapsedMs: Long,
+    val detail: String = "",
+) : Exception(detail.ifBlank { "Cancelled" })
+
 class GoogleCredentialUnavailableException(
     message: String,
     val noAccountsOnDevice: Boolean = false,
@@ -107,8 +110,7 @@ object GoogleSignInHelper {
                     noAccountsOnDevice = true,
                 ),
             )
-        val mutableContext = MutableContextWrapper(hostActivity)
-        val credentialManager = CredentialManager.create(mutableContext)
+        val credentialManager = CredentialManager.create(hostActivity)
         val rawNonce = generateRawNonce()
         val hashedNonce = sha256Hex(rawNonce)
 
@@ -143,7 +145,7 @@ object GoogleSignInHelper {
             try {
                 val response = kotlinx.coroutines.withTimeoutOrNull(90_000L) {
                     credentialManager.getCredential(
-                        context = mutableContext,
+                        context = hostActivity,
                         request = request,
                     )
                 } ?: return Result.failure(
@@ -153,13 +155,21 @@ object GoogleSignInHelper {
                     ),
                 )
                 return extractGoogleCredentialResult(response, rawNonce)
-            } catch (_: GetCredentialCancellationException) {
+            } catch (e: GetCredentialCancellationException) {
+                val detail = e.errorMessage?.toString()?.trim().orEmpty()
                 return Result.failure(
-                    GoogleCredentialCancelledException(System.currentTimeMillis() - startedAt),
+                    GoogleCredentialCancelledException(
+                        elapsedMs = System.currentTimeMillis() - startedAt,
+                        detail = detail,
+                    ),
                 )
-            } catch (_: GetCredentialInterruptedException) {
+            } catch (e: GetCredentialInterruptedException) {
+                val detail = e.errorMessage?.toString()?.trim().orEmpty()
                 return Result.failure(
-                    GoogleCredentialCancelledException(System.currentTimeMillis() - startedAt),
+                    GoogleCredentialCancelledException(
+                        elapsedMs = System.currentTimeMillis() - startedAt,
+                        detail = detail,
+                    ),
                 )
             } catch (e: NoCredentialException) {
                 lastError = e

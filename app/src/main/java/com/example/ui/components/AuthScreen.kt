@@ -273,6 +273,24 @@ fun AuthScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = semanticColors.priorityHigh,
                         )
+                        if (errorMessage.contains("جوجل") || errorMessage.contains("Google", ignoreCase = true)) {
+                            OutlinedButton(
+                                onClick = onGoogleBrowserSignIn,
+                                enabled = !isLoading,
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, semanticColors.priorityHigh.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("auth_error_browser_fallback_button"),
+                            ) {
+                                Text(
+                                    text = if (preferArabic) "إكمال الدخول بحساب جوجل عبر المتصفح" else "Continue with Google in Browser",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = semanticColors.priorityHigh,
+                                )
+                            }
+                        }
                     }
                 }
             }

@@ -355,6 +355,11 @@ class AuthRepository(
                         )
                         true
                     } else {
+                        _authError.value = if (preferArabic) {
+                            "تعذر قراءة بيانات جلسة جوجل من الخادم. حاول مرة أخرى أو استخدم المتصفح."
+                        } else {
+                            "Could not parse Google session from server. Please retry or use Browser sign-in."
+                        }
                         false
                     }
                 } else {

@@ -32,6 +32,7 @@ import com.example.data.util.CatalogImportParser
 import com.example.ui.GoogleCredentialFallbackAction
 import com.example.ui.ProviderDashboardUiState
 import com.example.ui.resolveGoogleCredentialFailure
+import com.example.ui.components.AuthScreen
 import com.example.ui.components.CatalogImportReviewDialog
 import com.example.ui.components.ProviderOverviewSection
 import com.example.ui.components.ProviderProductsOffersSection
@@ -646,7 +647,7 @@ class MudeefCatalogImportAndStockTest {
     @Test
     fun `google credential fallback policy only launches browser when device has no native credentials`() {
         assertEquals(
-            GoogleCredentialFallbackAction.IGNORE_CANCELLATION,
+            GoogleCredentialFallbackAction.SHOW_ERROR,
             resolveGoogleCredentialFailure(GoogleCredentialCancelledException(1200L)),
         )
         assertEquals(
@@ -665,6 +666,35 @@ class MudeefCatalogImportAndStockTest {
                 GoogleCredentialUnavailableException("No Google account on device", noAccountsOnDevice = true),
             ),
         )
+    }
+
+    @Test
+    fun `auth screen shows inline browser fallback button when google error is displayed`() {
+        var browserTriggered = false
+        composeRule.setContent {
+            MudeefTheme {
+                AuthScreen(
+                    preferArabic = true,
+                    isLoading = false,
+                    pendingCheckout = false,
+                    errorMessage = "تعذّر إكمال تسجيل الدخول المباشر بحساب جوجل بعد اختيار الحساب.",
+                    noticeMessage = null,
+                    onBack = {},
+                    onSignInEmail = { _, _ -> },
+                    onSignUpEmail = { _, _, _, _ -> },
+                    onGoogleSignIn = {},
+                    onGoogleBrowserSignIn = { browserTriggered = true },
+                    onClearMessages = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("auth_error_banner").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("auth_error_browser_fallback_button")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        assertTrue(browserTriggered)
     }
 
     @Test
