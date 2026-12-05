@@ -1,6 +1,10 @@
 package com.example.data.repository
 
 import com.example.data.model.BusinessType
+import com.example.data.model.CatalogImportParseResult
+import com.example.data.model.CatalogImportSource
+import com.example.data.model.CatalogItem
+import com.example.data.model.DuplicateResolution
 import com.example.data.model.PlanTierId
 import com.example.data.model.PosConnectionTestResult
 import com.example.data.model.PosProviderCatalog
@@ -11,12 +15,14 @@ import com.example.data.remote.SupabaseApiService
 import com.example.data.remote.SupabaseConfig
 import com.example.data.remote.SupabaseCredentials
 import com.example.data.remote.SupabaseServiceFactory
+import com.example.data.util.CatalogImportParser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.net.URI
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 
 class TenantOnboardingRepository(
@@ -24,6 +30,9 @@ class TenantOnboardingRepository(
     private val apiServiceFactory: (SupabaseCredentials) -> SupabaseApiService = { SupabaseServiceFactory.create(it) },
     private val posHttpProbe: suspend (provider: String, url: String, branchId: String, apiKey: String?) -> Pair<Int, String> = { provider, url, branchId, apiKey ->
         defaultPosHttpProbe(provider, url, branchId, apiKey)
+    },
+    private val posBodyFetcher: suspend (provider: String, url: String, branchId: String, apiKey: String?) -> Triple<Int, String, String> = { provider, url, branchId, apiKey ->
+        defaultPosBodyFetch(provider, url, branchId, apiKey)
     },
 ) {
     suspend fun fetchExistingTenant(
@@ -362,6 +371,160 @@ class TenantOnboardingRepository(
         }
     }
 
+    suspend fun fetchLivePosCatalog(
+        provider: String,
+        baseUrl: String,
+        branchId: String,
+        apiKey: String?,
+        existingItems: List<CatalogItem> = emptyList(),
+        duplicateResolution: DuplicateResolution = DuplicateResolution.SKIP,
+        preferArabic: Boolean = true,
+    ): CatalogImportParseResult {
+        val cleanUrl = baseUrl.trim()
+        val validUrl = runCatching {
+            val uri = URI(cleanUrl)
+            (uri.scheme.equals("https", ignoreCase = true) || uri.scheme.equals("http", ignoreCase = true)) &&
+                !uri.host.isNullOrBlank()
+        }.getOrDefault(false)
+
+        if (!validUrl) {
+            val err = if (preferArabic) {
+                "رابط مكتبة المنتجات / نقطة البيع غير صالح. يجب أن يبدأ بـ https:// أو http://."
+            } else {
+                "Invalid POS / Library endpoint URL. Must start with https:// or http://."
+            }
+            return CatalogImportParseResult(
+                source = CatalogImportSource.POS_URL,
+                sourceLabel = cleanUrl,
+                httpError = err,
+                errors = listOf(err),
+            )
+        }
+
+        return try {
+            withContext(Dispatchers.IO) {
+                val (code, detail, body) = posBodyFetcher(provider, cleanUrl, branchId.trim(), apiKey?.trim())
+                if (code !in 200..299) {
+                    val hint = detail.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
+                    val err = if (preferArabic) {
+                        "فشل جلب المنتجات من $provider (HTTP $code)$hint"
+                    } else {
+                        "POS endpoint returned HTTP $code$hint"
+                    }
+                    return@withContext CatalogImportParseResult(
+                        source = CatalogImportSource.POS_URL,
+                        sourceLabel = cleanUrl,
+                        httpCode = code,
+                        httpError = err,
+                        errors = listOf(err),
+                    )
+                }
+
+                if (body.isBlank()) {
+                    val err = if (preferArabic) {
+                        "تم الاتصال (HTTP $code) لكن الاستجابة فارغة ولا تحتوي على منتجات."
+                    } else {
+                        "Connected (HTTP $code) but response body is empty with no products."
+                    }
+                    return@withContext CatalogImportParseResult(
+                        source = CatalogImportSource.POS_URL,
+                        sourceLabel = cleanUrl,
+                        httpCode = code,
+                        httpError = err,
+                        errors = listOf(err),
+                    )
+                }
+
+                CatalogImportParser.parseAutoText(
+                    rawText = body,
+                    source = CatalogImportSource.POS_URL,
+                    sourceLabel = cleanUrl,
+                    existingItems = existingItems,
+                    duplicateResolution = duplicateResolution,
+                    preferArabic = preferArabic,
+                ).copy(httpCode = code)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val err = e.message?.takeIf { it.isNotBlank() } ?: if (preferArabic) {
+                "تعذر الاتصال برابط المكتبة لسحب المنتجات."
+            } else {
+                "Unable to fetch live catalog from the endpoint."
+            }
+            CatalogImportParseResult(
+                source = CatalogImportSource.POS_URL,
+                sourceLabel = cleanUrl,
+                httpError = err,
+                errors = listOf(err),
+            )
+        }
+    }
+
+    suspend fun inspectPosLibraryCatalog(
+        provider: String,
+        baseUrl: String,
+        branchId: String,
+        apiKey: String?,
+        existingItems: List<CatalogItem> = emptyList(),
+        duplicateResolution: DuplicateResolution = DuplicateResolution.SKIP,
+        preferArabic: Boolean = true,
+    ): Pair<PosConnectionTestResult, CatalogImportParseResult> {
+        val parsed = fetchLivePosCatalog(
+            provider = provider,
+            baseUrl = baseUrl,
+            branchId = branchId,
+            apiKey = apiKey,
+            existingItems = existingItems,
+            duplicateResolution = duplicateResolution,
+            preferArabic = preferArabic,
+        )
+        val total = parsed.candidates.size
+        val available = parsed.candidates.count { it.draft.isAvailable }
+        val dupCount = parsed.candidates.count { it.isDuplicate || it.duplicateWithinBatch }
+        val sampleNames = parsed.candidates.take(3).joinToString(" · ") {
+            if (preferArabic) it.draft.nameAr.ifBlank { it.draft.nameEn } else it.draft.nameEn.ifBlank { it.draft.nameAr }
+        }
+
+        val testResult = when {
+            parsed.httpError != null -> PosConnectionTestResult(
+                ok = false,
+                message = parsed.httpError,
+                httpCode = parsed.httpCode,
+            )
+            total == 0 -> {
+                val parseErr = parsed.errors.firstOrNull().orEmpty()
+                PosConnectionTestResult(
+                    ok = false,
+                    message = if (preferArabic) {
+                        "الرابط متصل (HTTP ${parsed.httpCode ?: 200}) لكن لم يتم العثور على منتجات صالحة للمراجعة. ${parseErr}".trim()
+                    } else {
+                        "Endpoint reachable (HTTP ${parsed.httpCode ?: 200}), but no valid products were parsed. ${parseErr}".trim()
+                    },
+                    httpCode = parsed.httpCode,
+                    itemCount = 0,
+                    availableCount = 0,
+                )
+            }
+            else -> {
+                val msg = if (preferArabic) {
+                    "تم فحص الرابط بنجاح ✓ · $total منتج ($available متاح، $dupCount مكرر)"
+                } else {
+                    "Verified live library ✓ · $total products ($available available, $dupCount duplicates)"
+                }
+                PosConnectionTestResult(
+                    ok = true,
+                    message = msg,
+                    httpCode = parsed.httpCode,
+                    itemCount = total,
+                    availableCount = available,
+                    previewSummary = sampleNames,
+                )
+            }
+        }
+        return testResult to parsed
+    }
+
     suspend fun submitTenantOnboarding(
         payload: TenantOnboardingPayload,
         user: UserSession?,
@@ -686,20 +849,21 @@ class TenantOnboardingRepository(
         private val probeClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .connectTimeout(6, TimeUnit.SECONDS)
-                .readTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(12, TimeUnit.SECONDS)
                 .build()
         }
 
-        private fun defaultPosHttpProbe(
+        private fun buildPosRequest(
             provider: String,
             url: String,
             branchId: String,
             apiKey: String?,
-        ): Pair<Int, String> {
+            acceptHeader: String,
+        ): Request {
             val reqBuilder = Request.Builder()
                 .url(url)
-                .header("Accept", "application/json")
-                .header("User-Agent", "MudeefPosHealthCheck/1.0")
+                .header("Accept", acceptHeader)
+                .header("User-Agent", "MudeefPosCatalogSync/1.0")
                 .get()
 
             if (!apiKey.isNullOrBlank()) {
@@ -714,9 +878,37 @@ class TenantOnboardingRepository(
             if (branchId.isNotBlank()) {
                 reqBuilder.header("X-Branch-Id", branchId)
             }
+            return reqBuilder.build()
+        }
 
-            probeClient.newCall(reqBuilder.build()).execute().use { resp ->
+        private fun defaultPosHttpProbe(
+            provider: String,
+            url: String,
+            branchId: String,
+            apiKey: String?,
+        ): Pair<Int, String> {
+            val req = buildPosRequest(provider, url, branchId, apiKey, "application/json")
+            probeClient.newCall(req).execute().use { resp ->
                 return resp.code to resp.message
+            }
+        }
+
+        private fun defaultPosBodyFetch(
+            provider: String,
+            url: String,
+            branchId: String,
+            apiKey: String?,
+        ): Triple<Int, String, String> {
+            val req = buildPosRequest(provider, url, branchId, apiKey, "application/json, text/csv, text/plain, */*")
+            probeClient.newCall(req).execute().use { resp ->
+                val rawBytes = resp.body?.source()?.use { src ->
+                    src.request(2L * 1024L * 1024L)
+                    val buffer = src.buffer
+                    val readLen = minOf(buffer.size, 2L * 1024L * 1024L)
+                    buffer.readByteArray(readLen)
+                } ?: ByteArray(0)
+                val bodyText = String(rawBytes, StandardCharsets.UTF_8)
+                return Triple(resp.code, resp.message, bodyText)
             }
         }
     }

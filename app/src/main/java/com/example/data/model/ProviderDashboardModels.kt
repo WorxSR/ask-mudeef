@@ -158,6 +158,50 @@ data class TenantProductDraft(
     val discountedPrice: Double? = null,
     val description: String = "",
     val isService: Boolean = false,
+    val externalSku: String = "",
+    val stockQty: Int? = null,
+    val isAvailable: Boolean = true,
+)
+
+enum class CatalogImportSource {
+    POS_URL,
+    PASTE_TEXT,
+    FILE_UPLOAD,
+}
+
+enum class DuplicateResolution {
+    SKIP,
+    UPDATE_EXISTING,
+}
+
+data class CatalogImportCandidate(
+    val id: String,
+    val draft: TenantProductDraft,
+    val matchedExistingItem: CatalogItem? = null,
+    val duplicateWithinBatch: Boolean = false,
+    val selected: Boolean = true,
+    val sourceRowNumber: Int = 1,
+) {
+    val isDuplicate: Boolean get() = matchedExistingItem != null
+}
+
+data class CatalogImportParseResult(
+    val source: CatalogImportSource,
+    val sourceLabel: String,
+    val candidates: List<CatalogImportCandidate> = emptyList(),
+    val errors: List<String> = emptyList(),
+    val totalRowsRead: Int = 0,
+    val detectedFormat: String = "",
+    val httpCode: Int? = null,
+    val httpError: String? = null,
+)
+
+data class BatchCatalogPublishSummary(
+    val addedCount: Int = 0,
+    val updatedCount: Int = 0,
+    val skippedDuplicateCount: Int = 0,
+    val disabledOutOfStockCount: Int = 0,
+    val publishedItems: List<CatalogItem> = emptyList(),
 )
 
 data class TenantOrderRow(

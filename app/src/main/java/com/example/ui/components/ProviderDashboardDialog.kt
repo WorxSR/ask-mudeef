@@ -57,9 +57,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.BillingCycle
+import com.example.data.model.CatalogImportCandidate
+import com.example.data.model.CatalogImportSource
 import com.example.data.model.CatalogItem
 import com.example.data.model.CatalogType
 import com.example.data.model.CountrySetting
+import com.example.data.model.DuplicateResolution
 import com.example.data.model.FinancialDocumentDraft
 import com.example.data.model.FinancialDocumentRow
 import com.example.data.model.PlanTierId
@@ -109,6 +112,8 @@ fun ProviderDashboardDialog(
     onSubmitDowngrade: (PlanTierId, BillingCycle) -> Unit = { _, _ -> },
     onClearSubscriptionNotice: () -> Unit = {},
     onRefreshBilling: () -> Unit = {},
+    onInspectPosCatalog: (provider: String, endpointUrl: String, branchId: String, apiKey: String) -> Unit = { _, _, _, _ -> },
+    onPublishImportedCatalog: (List<CatalogImportCandidate>, DuplicateResolution) -> Unit = { _, _ -> },
 ) {
     BackHandler(enabled = true) { onDismiss() }
 
@@ -120,6 +125,7 @@ fun ProviderDashboardDialog(
 
     var selectedTab by remember { mutableStateOf(ProviderDashboardTab.OVERVIEW) }
     var showSetupEditor by remember { mutableStateOf(false) }
+    var importDialogInitialSource by remember { mutableStateOf<CatalogImportSource?>(null) }
     var handheldEnabled by remember(ownerId) {
         mutableStateOf(TenantDashboardPreferences.isHandheldEnabled(context, ownerId))
     }
@@ -413,6 +419,10 @@ fun ProviderDashboardDialog(
                                 },
                                 onSyncCatalog = onSyncCatalog,
                                 onEditSetup = { showSetupEditor = true },
+                                onInspectLivePosCatalog = {
+                                    importDialogInitialSource = CatalogImportSource.POS_URL
+                                    onInspectPosCatalog(tenant.posProvider, tenant.posEndpointUrl, tenant.posStoreId, "")
+                                },
                             )
 
                             ProviderDashboardTab.PRODUCTS_OFFERS -> ProviderProductsOffersSection(
@@ -423,6 +433,9 @@ fun ProviderDashboardDialog(
                                 isSavingItem = dashboardState.isSavingItem,
                                 onAddProductOrOffer = onAddProductOrOffer,
                                 onToggleAvailability = onToggleProductAvailability,
+                                onOpenBulkImport = {
+                                    importDialogInitialSource = CatalogImportSource.PASTE_TEXT
+                                },
                             )
 
                             ProviderDashboardTab.SALES_ORDERS -> ProviderSalesOrdersSection(
@@ -490,6 +503,31 @@ fun ProviderDashboardDialog(
             onTestPosConnection = onTestPosConnection,
             onSaveSetup = onSaveTenantSetup,
             onDismiss = { showSetupEditor = false },
+            isInspectingPosCatalog = tenantState.isInspectingPosCatalog,
+            onInspectPosCatalog = onInspectPosCatalog,
+            onOpenLivePosReview = {
+                importDialogInitialSource = CatalogImportSource.POS_URL
+            },
+        )
+    }
+
+    importDialogInitialSource?.let { initialSource ->
+        CatalogImportReviewDialog(
+            tenant = tenant,
+            activeCountry = activeCountry,
+            preferArabic = preferArabic,
+            existingItems = merchantItems,
+            initialSource = initialSource,
+            livePosPreview = dashboardState.livePosCatalogPreview ?: tenantState.posCatalogPreview,
+            isInspectingPosUrl = dashboardState.isInspectingPosCatalog || tenantState.isInspectingPosCatalog,
+            isPublishingBatch = dashboardState.isPublishingCatalogBatch,
+            onInspectPosUrl = onInspectPosCatalog,
+            onConfirmPublish = { selectedCandidates, resolution ->
+                onPublishImportedCatalog(selectedCandidates, resolution)
+                importDialogInitialSource = null
+                selectedTab = ProviderDashboardTab.PRODUCTS_OFFERS
+            },
+            onDismiss = { importDialogInitialSource = null },
         )
     }
 

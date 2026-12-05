@@ -1254,7 +1254,7 @@ class PlaceholderSmartChatRepository(
         val anyTypeFilter = wantsRestaurant || wantsStore || wantsMeal || wantsService
 
         val scored = catalog.mapNotNull { item ->
-            if (wantsAvailable && !item.isAvailable) return@mapNotNull null
+            if (!item.isAvailable) return@mapNotNull null
 
             val typeMatches = !anyTypeFilter ||
                 (wantsRestaurant && item.type == CatalogType.RESTAURANT) ||

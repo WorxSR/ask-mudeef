@@ -126,6 +126,8 @@ fun AccountSheet(
     onOpenOrderArchive: () -> Unit = {},
     onSelectLinkedTenant: (TenantRecord) -> Unit = {},
     onSaveProfileContact: ((fullName: String, phone: String, walletPhone: String) -> Unit)? = null,
+    onInspectPosCatalog: (provider: String, endpointUrl: String, branchId: String, apiKey: String) -> Unit = { _, _, _, _ -> },
+    onPublishImportedCatalog: (List<com.example.data.model.CatalogImportCandidate>, com.example.data.model.DuplicateResolution) -> Unit = { _, _ -> },
 ) {
     val semanticColors = LocalMudeefColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -743,6 +745,8 @@ fun AccountSheet(
         onSubmitDowngrade = onSubmitDowngrade,
         onClearSubscriptionNotice = onClearSubscriptionNotice,
         onRefreshBilling = onRefreshBilling,
+        onInspectPosCatalog = onInspectPosCatalog,
+        onPublishImportedCatalog = onPublishImportedCatalog,
     )
 }
 

@@ -70,6 +70,9 @@ internal fun ProviderSetupEditorDialog(
     onTestPosConnection: (provider: String, endpointUrl: String, branchId: String, apiKey: String) -> Unit,
     onSaveSetup: (TenantOnboardingPayload) -> Unit,
     onDismiss: () -> Unit,
+    isInspectingPosCatalog: Boolean = false,
+    onInspectPosCatalog: ((provider: String, endpointUrl: String, branchId: String, apiKey: String) -> Unit)? = null,
+    onOpenLivePosReview: (() -> Unit)? = null,
 ) {
     val semanticColors = LocalMudeefColors.current
     val countriesList = remember(availableCountries, activeCountry) {
@@ -251,6 +254,16 @@ internal fun ProviderSetupEditorDialog(
                                 onAllowProductsChange = { allowReadProducts = it },
                                 onAllowCategoriesChange = { allowReadCategories = it },
                                 onAllowOffersChange = { allowReadOffers = it },
+                                isInspectingPosCatalog = isInspectingPosCatalog,
+                                onInspectPosCatalogClick = onInspectPosCatalog?.let { inspectFn ->
+                                    { inspectFn(posProvider, posEndpointUrl, posStoreId, posApiKey) }
+                                },
+                                onOpenLivePosReviewClick = onOpenLivePosReview?.let { openFn ->
+                                    {
+                                        onDismiss()
+                                        openFn()
+                                    }
+                                },
                             )
 
                             ProviderAgentSection(

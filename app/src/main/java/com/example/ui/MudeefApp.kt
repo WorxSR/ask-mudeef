@@ -332,6 +332,10 @@ fun MudeefApp(viewModel: MudeefViewModel) {
                 onSaveProfileContact = { name, phone, walletPhone ->
                     viewModel.updateContactInfo(name, phone, walletPhone)
                 },
+                onInspectPosCatalog = { provider, endpointUrl, branchId, apiKey ->
+                    viewModel.inspectPosLibraryCatalog(provider, endpointUrl, branchId, apiKey)
+                },
+                onPublishImportedCatalog = viewModel::publishImportedCatalogItems,
             )
         }
     }

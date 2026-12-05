@@ -441,4 +441,8 @@ data class TenantOnboardingPayload(
 data class PosConnectionTestResult(
     val ok: Boolean,
     val message: String,
+    val httpCode: Int? = null,
+    val itemCount: Int? = null,
+    val availableCount: Int? = null,
+    val previewSummary: String = "",
 )

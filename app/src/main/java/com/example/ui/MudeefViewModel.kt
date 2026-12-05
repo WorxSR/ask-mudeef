@@ -10,6 +10,8 @@ import com.example.data.model.ArchivedOrder
 import com.example.data.model.BillingCycle
 import com.example.data.model.CartItem
 import com.example.data.model.CatalogFilter
+import com.example.data.model.CatalogImportCandidate
+import com.example.data.model.CatalogImportParseResult
 import com.example.data.model.CatalogItem
 import com.example.data.model.CatalogType
 import com.example.data.model.ChatCategoryCard
@@ -17,6 +19,7 @@ import com.example.data.model.ChatMessage
 import com.example.data.model.CountryResolution
 import com.example.data.model.CountrySetting
 import com.example.data.model.DeliveryAddress
+import com.example.data.model.DuplicateResolution
 import com.example.data.model.FinancialDocType
 import com.example.data.model.FinancialDocumentDraft
 import com.example.data.model.FinancialDocumentRow
@@ -81,7 +84,9 @@ data class TenantOnboardingUiState(
     val isSavingTenant: Boolean = false,
     val isConfirmingSubscriptionPayment: Boolean = false,
     val isTestingPos: Boolean = false,
+    val isInspectingPosCatalog: Boolean = false,
     val posTestResult: PosConnectionTestResult? = null,
+    val posCatalogPreview: CatalogImportParseResult? = null,
     val pendingSubscriptionCheckout: TenantSubscriptionRow? = null,
     val saveError: String? = null,
     val saveSuccess: String? = null,
@@ -90,6 +95,8 @@ data class TenantOnboardingUiState(
 data class ProviderDashboardUiState(
     val isLoading: Boolean = false,
     val isSyncingCatalog: Boolean = false,
+    val isInspectingPosCatalog: Boolean = false,
+    val isPublishingCatalogBatch: Boolean = false,
     val isSavingItem: Boolean = false,
     val isSavingDoc: Boolean = false,
     val isSavingTenantSetup: Boolean = false,
@@ -100,6 +107,7 @@ data class ProviderDashboardUiState(
     val complaints: List<TenantComplaintReturn> = emptyList(),
     val complaintsIsDemo: Boolean = false,
     val localProducts: List<CatalogItem> = emptyList(),
+    val livePosCatalogPreview: CatalogImportParseResult? = null,
     val lastCreatedDoc: FinancialDocumentRow? = null,
     val billingState: ProviderBillingState = ProviderBillingState(),
     val subscriptionNotice: Pair<Boolean, String>? = null,
@@ -428,7 +436,7 @@ class MudeefViewModel(
                 CatalogFilter.MEALS -> item.type == CatalogType.MEAL
                 CatalogFilter.SERVICES -> item.type == CatalogType.SERVICE || item.type == CatalogType.STORE
             }
-            val matchesAvail = !params.availableOnly || item.isAvailable
+            val matchesAvail = item.isAvailable && (!params.availableOnly || item.isAvailable)
             val matchesQuery = if (q.isEmpty()) {
                 true
             } else {
@@ -974,22 +982,57 @@ class MudeefViewModel(
         }
     }
 
+    private fun currentMerchantCatalogItems(tenant: TenantRecord?): List<CatalogItem> {
+        val merged = (providerDashboardState.value.localProducts + uiState.value.catalog).distinctBy { it.id }
+        if (tenant == null) return merged.filter { it.type != CatalogType.RESTAURANT && it.type != CatalogType.STORE }
+        val storeScope = tenant.posStoreId.ifBlank { tenant.id }
+        return merged.filter { item ->
+            item.type != CatalogType.RESTAURANT &&
+                item.type != CatalogType.STORE &&
+                (
+                    (storeScope.isNotBlank() && item.storeId == storeScope) ||
+                        (tenant.businessName.isNotBlank() && item.parentName.contains(tenant.businessName, ignoreCase = true))
+                    )
+        }
+    }
+
     fun addMerchantProductOrOffer(draft: TenantProductDraft) {
         val tenant = tenantOnboardingState.value.existingTenant ?: return
         val user = authRepository.currentUser.value
         val arabic = isArabic.value
+        val existingItems = currentMerchantCatalogItems(tenant)
         viewModelScope.launch {
             providerDashboardState.value = providerDashboardState.value.copy(isSavingItem = true)
-            val res = dashboardRepository.upsertMerchantItem(tenant, draft, user)
-            res.onSuccess { createdItem ->
-                repository.upsertExternalCatalogItems(listOf(createdItem))
+            val res = dashboardRepository.upsertMerchantItem(
+                tenant = tenant,
+                draft = draft,
+                user = user,
+                existingItems = existingItems,
+                preferArabic = arabic,
+            )
+            res.onSuccess { savedItem ->
+                val wasExisting = existingItems.any { it.id == savedItem.id }
+                repository.upsertExternalCatalogItems(listOf(savedItem))
+                val nextLocal = (listOf(savedItem) + providerDashboardState.value.localProducts.filterNot { it.id == savedItem.id })
                 providerDashboardState.value = providerDashboardState.value.copy(
                     isSavingItem = false,
-                    localProducts = listOf(createdItem) + providerDashboardState.value.localProducts,
-                    actionMessage = if (arabic) {
-                        "تمت إضافة (${createdItem.displayName(true)}) إلى المنتجات والعروض ✓"
-                    } else {
-                        "Added (${createdItem.displayName(false)}) to products & offers ✓"
+                    localProducts = nextLocal,
+                    actionMessage = when {
+                        !savedItem.isAvailable -> if (arabic) {
+                            "تم حفظ (${savedItem.displayName(true)}) بحالة موقوف/نفد المخزون (مخفي عن العملاء) ✓"
+                        } else {
+                            "Saved (${savedItem.displayName(false)}) as Paused / Out of stock ✓"
+                        }
+                        wasExisting -> if (arabic) {
+                            "تم تحديث الصنف الموجود (${savedItem.displayName(true)}) بدون تكرار ✓"
+                        } else {
+                            "Updated existing item (${savedItem.displayName(false)}) without duplication ✓"
+                        }
+                        else -> if (arabic) {
+                            "تمت إضافة (${savedItem.displayName(true)}) إلى المنتجات والعروض ✓"
+                        } else {
+                            "Added (${savedItem.displayName(false)}) to products & offers ✓"
+                        }
                     },
                 )
             }.onFailure {
@@ -998,15 +1041,76 @@ class MudeefViewModel(
         }
     }
 
+    fun publishImportedCatalogItems(
+        candidates: List<CatalogImportCandidate>,
+        duplicateResolution: DuplicateResolution,
+    ) {
+        val tenant = tenantOnboardingState.value.existingTenant ?: return
+        val user = authRepository.currentUser.value
+        val arabic = isArabic.value
+        val existingItems = currentMerchantCatalogItems(tenant)
+        viewModelScope.launch {
+            providerDashboardState.value = providerDashboardState.value.copy(isPublishingCatalogBatch = true)
+            val summary = dashboardRepository.upsertMerchantItemsBatch(
+                tenant = tenant,
+                candidates = candidates,
+                duplicateResolution = duplicateResolution,
+                user = user,
+                existingItems = existingItems,
+                preferArabic = arabic,
+            )
+            if (summary.publishedItems.isNotEmpty()) {
+                repository.upsertExternalCatalogItems(summary.publishedItems)
+            }
+            val publishedIds = summary.publishedItems.map { it.id }.toSet()
+            val nextLocal = summary.publishedItems + providerDashboardState.value.localProducts.filterNot { it.id in publishedIds }
+            val disabledNote = if (summary.disabledOutOfStockCount > 0) {
+                if (arabic) " · إيقاف ${summary.disabledOutOfStockCount} لنفاد المخزون" else " · ${summary.disabledOutOfStockCount} paused (0 stock)"
+            } else {
+                ""
+            }
+            providerDashboardState.value = providerDashboardState.value.copy(
+                isPublishingCatalogBatch = false,
+                localProducts = nextLocal,
+                livePosCatalogPreview = null,
+                actionMessage = if (arabic) {
+                    "تم استيراد الكتالوج ✓ · جديد: ${summary.addedCount} · محدّث: ${summary.updatedCount} · متخطى (مكرر): ${summary.skippedDuplicateCount}$disabledNote"
+                } else {
+                    "Catalog imported ✓ · Added: ${summary.addedCount} · Updated: ${summary.updatedCount} · Skipped: ${summary.skippedDuplicateCount}$disabledNote"
+                },
+            )
+        }
+    }
+
     fun toggleMerchantProductAvailability(item: CatalogItem, isAvailable: Boolean) {
         val user = authRepository.currentUser.value
+        val arabic = isArabic.value
         viewModelScope.launch {
-            dashboardRepository.toggleMerchantItemAvailability(item, isAvailable, user)
-            val updated = item.copy(isAvailable = isAvailable)
+            val remoteOk = dashboardRepository.toggleMerchantItemAvailability(item, isAvailable, user)
+            val updated = item.copy(
+                isAvailable = isAvailable,
+                stockLabel = if (!isAvailable && item.stockLabel.isBlank()) {
+                    if (arabic) "موقوف" else "Paused"
+                } else {
+                    item.stockLabel
+                },
+                updatedAt = System.currentTimeMillis(),
+            )
             repository.upsertExternalCatalogItems(listOf(updated))
+            val nextLocal = listOf(updated) + providerDashboardState.value.localProducts.filterNot { it.id == item.id }
             providerDashboardState.value = providerDashboardState.value.copy(
-                localProducts = providerDashboardState.value.localProducts.map {
-                    if (it.id == item.id) updated else it
+                localProducts = nextLocal,
+                actionMessage = if (isAvailable) {
+                    if (arabic) "تم تفعيل «${item.displayName(true)}» وإتاحته للعملاء ✓" else "Enabled \"${item.displayName(false)}\" for customers ✓"
+                } else {
+                    val syncSuffix = if (!remoteOk && user != null) {
+                        if (arabic) " (محلياً)" else " (local)"
+                    } else ""
+                    if (arabic) {
+                        "تم إيقاف «${item.displayName(true)}» وإخفاؤه عن العملاء ✓$syncSuffix"
+                    } else {
+                        "Paused \"${item.displayName(false)}\" and hidden from customers ✓$syncSuffix"
+                    }
                 },
             )
         }
@@ -1100,9 +1204,60 @@ class MudeefViewModel(
         }
     }
 
+    fun inspectPosLibraryCatalog(
+        provider: String,
+        endpointUrl: String,
+        branchId: String,
+        apiKey: String,
+        duplicateResolution: DuplicateResolution = DuplicateResolution.SKIP,
+    ) {
+        val arabic = isArabic.value
+        val existingItems = currentMerchantCatalogItems(tenantOnboardingState.value.existingTenant)
+        tenantOnboardingState.value = tenantOnboardingState.value.copy(
+            isTestingPos = true,
+            isInspectingPosCatalog = true,
+            posTestResult = null,
+            posCatalogPreview = null,
+        )
+        providerDashboardState.value = providerDashboardState.value.copy(
+            isInspectingPosCatalog = true,
+            livePosCatalogPreview = null,
+        )
+        viewModelScope.launch {
+            val (testRes, parsedPreview) = tenantRepository.inspectPosLibraryCatalog(
+                provider = provider,
+                baseUrl = endpointUrl,
+                branchId = branchId,
+                apiKey = apiKey.takeIf { it.isNotBlank() },
+                existingItems = existingItems,
+                duplicateResolution = duplicateResolution,
+                preferArabic = arabic,
+            )
+            tenantOnboardingState.value = tenantOnboardingState.value.copy(
+                isTestingPos = false,
+                isInspectingPosCatalog = false,
+                posTestResult = testRes,
+                posCatalogPreview = parsedPreview,
+            )
+            providerDashboardState.value = providerDashboardState.value.copy(
+                isInspectingPosCatalog = false,
+                livePosCatalogPreview = parsedPreview,
+            )
+        }
+    }
+
     fun clearPosTestResult() {
-        if (tenantOnboardingState.value.posTestResult != null) {
-            tenantOnboardingState.value = tenantOnboardingState.value.copy(posTestResult = null)
+        if (tenantOnboardingState.value.posTestResult != null ||
+            tenantOnboardingState.value.posCatalogPreview != null ||
+            providerDashboardState.value.livePosCatalogPreview != null
+        ) {
+            tenantOnboardingState.value = tenantOnboardingState.value.copy(
+                posTestResult = null,
+                posCatalogPreview = null,
+            )
+            providerDashboardState.value = providerDashboardState.value.copy(
+                livePosCatalogPreview = null,
+            )
         }
     }
 

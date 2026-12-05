@@ -21,9 +21,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Power
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -318,6 +320,7 @@ internal fun ProviderEntitySection(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ProviderPosSection(
     preferArabic: Boolean,
@@ -340,6 +343,9 @@ internal fun ProviderPosSection(
     onAllowProductsChange: (Boolean) -> Unit,
     onAllowCategoriesChange: (Boolean) -> Unit,
     onAllowOffersChange: (Boolean) -> Unit,
+    isInspectingPosCatalog: Boolean = false,
+    onInspectPosCatalogClick: (() -> Unit)? = null,
+    onOpenLivePosReviewClick: (() -> Unit)? = null,
 ) {
     val semanticColors = LocalMudeefColors.current
     var posMenuExpanded by remember { mutableStateOf(false) }
@@ -529,23 +535,94 @@ internal fun ProviderPosSection(
                     }
                 }
 
-                if (posTestResult != null) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.testTag("provider_pos_test_result"),
+                if (onInspectPosCatalogClick != null) {
+                    OutlinedButton(
+                        onClick = onInspectPosCatalogClick,
+                        enabled = !isInspectingPosCatalog && !isTestingPos && posEndpointUrl.isNotBlank(),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("provider_pos_inspect_button"),
                     ) {
-                        Icon(
-                            imageVector = if (posTestResult.ok) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline,
-                            contentDescription = null,
-                            tint = if (posTestResult.ok) semanticColors.syncActive else semanticColors.priorityHigh,
-                            modifier = Modifier.size(16.dp),
-                        )
+                        if (isInspectingPosCatalog) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = posTestResult.message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (posTestResult.ok) semanticColors.syncActive else semanticColors.priorityHigh,
+                            if (isInspectingPosCatalog) {
+                                if (preferArabic) "جاري فحص وسحب المنتجات الحية..." else "Inspecting live library..."
+                            } else {
+                                if (preferArabic) "فحص ومعاينة منتجات الرابط (العدد والبيان الحي)" else "Verify & Preview Live Library Products"
+                            },
                         )
+                    }
+                }
+
+                if (posTestResult != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (posTestResult.ok) {
+                            semanticColors.syncContainer.copy(alpha = 0.45f)
+                        } else {
+                            semanticColors.priorityHighContainer.copy(alpha = 0.6f)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("provider_pos_test_result"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (posTestResult.ok) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = if (posTestResult.ok) semanticColors.syncActive else semanticColors.priorityHigh,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = posTestResult.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (posTestResult.ok) semanticColors.syncActive else semanticColors.priorityHigh,
+                                )
+                            }
+                            if (posTestResult.previewSummary.isNotBlank()) {
+                                Text(
+                                    text = if (preferArabic) {
+                                        "عينة حية من الرابط: ${posTestResult.previewSummary}"
+                                    } else {
+                                        "Live sample: ${posTestResult.previewSummary}"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (posTestResult.ok && (posTestResult.itemCount ?: 0) > 0 && onOpenLivePosReviewClick != null) {
+                                Button(
+                                    onClick = onOpenLivePosReviewClick,
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 44.dp)
+                                        .testTag("setup_open_live_review_button"),
+                                ) {
+                                    Text(
+                                        if (preferArabic) {
+                                            "مراجعة ونشر (${posTestResult.itemCount}) منتج"
+                                        } else {
+                                            "Review & Publish (${posTestResult.itemCount})"
+                                        },
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 

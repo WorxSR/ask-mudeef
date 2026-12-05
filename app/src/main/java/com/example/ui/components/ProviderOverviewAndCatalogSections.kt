@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.LocalOffer
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.outlined.PointOfSale
 import androidx.compose.material.icons.outlined.Power
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -65,6 +67,7 @@ import com.example.data.model.PosProviderCatalog
 import com.example.data.model.TenantProductDraft
 import com.example.data.model.TenantRecord
 import com.example.data.model.formatCurrencyAmount
+import com.example.data.util.CatalogImportParser
 import com.example.ui.ProviderDashboardUiState
 import com.example.ui.theme.LocalMudeefColors
 
@@ -82,6 +85,7 @@ internal fun ProviderOverviewSection(
     onTestPosConnection: () -> Unit,
     onSyncCatalog: () -> Unit,
     onEditSetup: () -> Unit,
+    onInspectLivePosCatalog: (() -> Unit)? = null,
 ) {
     val semanticColors = LocalMudeefColors.current
     val posMeta = remember(tenant.posProvider) { PosProviderCatalog.getMeta(tenant.posProvider) }
@@ -301,21 +305,47 @@ internal fun ProviderOverviewSection(
                 }
 
                 if (posTestResult != null) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (posTestResult.ok) {
+                            semanticColors.syncContainer.copy(alpha = 0.45f)
+                        } else {
+                            semanticColors.priorityHighContainer.copy(alpha = 0.6f)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Icon(
-                            imageVector = if (posTestResult.ok) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline,
-                            contentDescription = null,
-                            tint = if (posTestResult.ok) semanticColors.syncActive else semanticColors.priorityHigh,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = posTestResult.message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (posTestResult.ok) semanticColors.syncActive else semanticColors.priorityHigh,
-                        )
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (posTestResult.ok) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = if (posTestResult.ok) semanticColors.syncActive else semanticColors.priorityHigh,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = posTestResult.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (posTestResult.ok) semanticColors.syncActive else semanticColors.priorityHigh,
+                                )
+                            }
+                            if (posTestResult.previewSummary.isNotBlank()) {
+                                Text(
+                                    text = if (preferArabic) {
+                                        "عينة حية من المكتبة: ${posTestResult.previewSummary}"
+                                    } else {
+                                        "Live library sample: ${posTestResult.previewSummary}"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -350,6 +380,25 @@ internal fun ProviderOverviewSection(
                         )
                     }
 
+                    if (onInspectLivePosCatalog != null) {
+                        OutlinedButton(
+                            onClick = onInspectLivePosCatalog,
+                            enabled = !dashboardState.isInspectingPosCatalog,
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("dashboard_inspect_pos_catalog_button"),
+                        ) {
+                            if (dashboardState.isInspectingPosCatalog) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (preferArabic) "فحص ومعاينة رابط المكتبة" else "Inspect & Review POS Library")
+                        }
+                    }
+
                     OutlinedButton(
                         onClick = onTestPosConnection,
                         enabled = !isTestingPos,
@@ -381,6 +430,14 @@ internal fun ProviderOverviewSection(
     }
 }
 
+private enum class MerchantCatalogFilter {
+    ALL,
+    AVAILABLE,
+    PAUSED,
+    OFFERS,
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ProviderProductsOffersSection(
     tenant: TenantRecord,
@@ -390,21 +447,31 @@ internal fun ProviderProductsOffersSection(
     isSavingItem: Boolean,
     onAddProductOrOffer: (TenantProductDraft) -> Unit,
     onToggleAvailability: (CatalogItem, Boolean) -> Unit,
+    onOpenBulkImport: (() -> Unit)? = null,
 ) {
     val semanticColors = LocalMudeefColors.current
     var search by remember { mutableStateOf("") }
-    var offersOnly by remember { mutableStateOf(false) }
+    var statusFilter by remember { mutableStateOf(MerchantCatalogFilter.ALL) }
     var showAddDialog by remember { mutableStateOf(false) }
 
-    val filtered = remember(merchantItems, search, offersOnly) {
+    val availableCount = remember(merchantItems) { merchantItems.count { it.isAvailable } }
+    val pausedCount = remember(merchantItems) { merchantItems.count { !it.isAvailable } }
+
+    val filtered = remember(merchantItems, search, statusFilter) {
         val q = search.trim().lowercase()
         merchantItems.filter { item ->
-            val matchesOffer = !offersOnly || item.hasDiscount
+            val matchesFilter = when (statusFilter) {
+                MerchantCatalogFilter.ALL -> true
+                MerchantCatalogFilter.AVAILABLE -> item.isAvailable
+                MerchantCatalogFilter.PAUSED -> !item.isAvailable
+                MerchantCatalogFilter.OFFERS -> item.hasDiscount
+            }
             val matchesSearch = q.isEmpty() ||
                 item.name.lowercase().contains(q) ||
                 item.nameAr.lowercase().contains(q) ||
-                item.category.lowercase().contains(q)
-            matchesOffer && matchesSearch
+                item.category.lowercase().contains(q) ||
+                item.externalSku.lowercase().contains(q)
+            matchesFilter && matchesSearch
         }
     }
 
@@ -422,7 +489,7 @@ internal fun ProviderProductsOffersSection(
                     OutlinedTextField(
                         value = search,
                         onValueChange = { search = it },
-                        placeholder = { Text(if (preferArabic) "بحث في منتجات وعروض المنشأة..." else "Search products & offers...") },
+                        placeholder = { Text(if (preferArabic) "بحث بالاسم أو SKU في المنتجات..." else "Search by name or SKU...") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -430,25 +497,25 @@ internal fun ProviderProductsOffersSection(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        OutlinedButton(
-                            onClick = { offersOnly = !offersOnly },
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp),
-                        ) {
-                            Icon(Icons.Outlined.LocalOffer, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (offersOnly) (if (preferArabic) "العروض ✓" else "Offers ✓") else (if (preferArabic) "العروض" else "Offers"),
-                                maxLines = 1,
-                            )
+                        if (onOpenBulkImport != null) {
+                            OutlinedButton(
+                                onClick = onOpenBulkImport,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("dashboard_bulk_import_button"),
+                            ) {
+                                Icon(Icons.Outlined.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(if (preferArabic) "استيراد ملف/لصق" else "Bulk Import", maxLines = 1)
+                            }
                         }
                         Button(
                             onClick = { showAddDialog = true },
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
-                                .weight(1.3f)
+                                .weight(1f)
                                 .defaultMinSize(minHeight = 48.dp)
                                 .testTag("dashboard_add_product_button"),
                         ) {
@@ -467,18 +534,22 @@ internal fun ProviderProductsOffersSection(
                     OutlinedTextField(
                         value = search,
                         onValueChange = { search = it },
-                        placeholder = { Text(if (preferArabic) "بحث في منتجات وعروض المنشأة..." else "Search products & offers...") },
+                        placeholder = { Text(if (preferArabic) "بحث بالاسم أو SKU في منتجات وعروض المنشأة..." else "Search by name or SKU...") },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                     )
-                    OutlinedButton(
-                        onClick = { offersOnly = !offersOnly },
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.defaultMinSize(minHeight = 52.dp),
-                    ) {
-                        Icon(Icons.Outlined.LocalOffer, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (offersOnly) (if (preferArabic) "العروض فقط ✓" else "Offers Only ✓") else (if (preferArabic) "العروض" else "Offers"))
+                    if (onOpenBulkImport != null) {
+                        OutlinedButton(
+                            onClick = onOpenBulkImport,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 52.dp)
+                                .testTag("dashboard_bulk_import_button"),
+                        ) {
+                            Icon(Icons.Outlined.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (preferArabic) "استيراد (ملف / لصق / رابط)" else "Import (File / Paste / URL)")
+                        }
                     }
                     Button(
                         onClick = { showAddDialog = true },
@@ -490,6 +561,38 @@ internal fun ProviderProductsOffersSection(
                         Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(if (preferArabic) "منتج / عرض جديد" else "Add Product / Offer")
+                    }
+                }
+            }
+
+            // Status filter pills so merchant can inspect Active, Paused/Out-of-stock, or Offers
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val filterChips = listOf(
+                    Triple(MerchantCatalogFilter.ALL, if (preferArabic) "الكل (${merchantItems.size})" else "All (${merchantItems.size})", "provider_filter_all"),
+                    Triple(MerchantCatalogFilter.AVAILABLE, if (preferArabic) "متاح للعملاء ($availableCount)" else "Active ($availableCount)", "provider_filter_available"),
+                    Triple(MerchantCatalogFilter.PAUSED, if (preferArabic) "موقوف / نفد ($pausedCount)" else "Paused / Out ($pausedCount)", "provider_filter_paused"),
+                    Triple(MerchantCatalogFilter.OFFERS, if (preferArabic) "العروض الخاصة" else "Offers Only", "provider_filter_offers"),
+                )
+                filterChips.forEach { (chipFilter, chipLabel, chipTag) ->
+                    val selected = statusFilter == chipFilter
+                    Surface(
+                        onClick = { statusFilter = chipFilter },
+                        shape = RoundedCornerShape(50),
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else semanticColors.hairline),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 40.dp)
+                            .testTag(chipTag),
+                    ) {
+                        Text(
+                            text = chipLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
                     }
                 }
             }
@@ -514,9 +617,9 @@ internal fun ProviderProductsOffersSection(
                         )
                         Text(
                             text = if (preferArabic) {
-                                "لا توجد منتجات أو عروض مضافة لـ ${tenant.businessName} بعد. اضغط \"منتج / عرض جديد\" للإضافة."
+                                "لا توجد منتجات مطابقة في ${tenant.businessName}. استخدم «منتج جديد» أو «استيراد ملف/لصق» للإضافة."
                             } else {
-                                "No products or offers found for ${tenant.businessName} yet. Tap \"Add Product / Offer\" to publish."
+                                "No matching items in ${tenant.businessName}. Use \"Add Item\" or \"Bulk Import\" to publish."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -529,14 +632,17 @@ internal fun ProviderProductsOffersSection(
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, semanticColors.hairline),
+                            border = BorderStroke(
+                                1.dp,
+                                if (item.isAvailable) semanticColors.hairline else semanticColors.priorityHigh.copy(alpha = 0.45f),
+                            ),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             val titleBlock: @Composable (Modifier) -> Unit = { colMod ->
                                 Column(modifier = colMod) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
                                         Text(
                                             text = item.displayName(preferArabic),
@@ -557,9 +663,28 @@ internal fun ProviderProductsOffersSection(
                                                 )
                                             }
                                         }
+                                        if (!item.isAvailable) {
+                                            Surface(
+                                                shape = RoundedCornerShape(50),
+                                                color = semanticColors.priorityHighContainer,
+                                            ) {
+                                                Text(
+                                                    text = if (preferArabic) "مخفي عن العملاء" else "Hidden",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = semanticColors.priorityHigh,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
                                     }
+                                    val subLine = buildList {
+                                        add(item.category.ifBlank { item.type.code })
+                                        if (item.externalSku.isNotBlank()) add("SKU: ${item.externalSku}")
+                                        if (item.stockLabel.isNotBlank()) add(item.stockLabel)
+                                        if (item.description.isNotBlank()) add(item.description)
+                                    }.joinToString(" · ")
                                     Text(
-                                        text = "${item.category.ifBlank { item.type.code }} · ${item.description}".trimEnd(' ', '·'),
+                                        text = subLine,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -595,15 +720,17 @@ internal fun ProviderProductsOffersSection(
                                         text = if (item.isAvailable) {
                                             if (preferArabic) "متاح" else "Active"
                                         } else {
-                                            if (preferArabic) "مخفي" else "Paused"
+                                            if (preferArabic) "موقوف" else "Paused"
                                         },
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (item.isAvailable) semanticColors.syncActive else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (item.isAvailable) semanticColors.syncActive else semanticColors.priorityHigh,
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Switch(
                                         checked = item.isAvailable,
                                         onCheckedChange = { onToggleAvailability(item, it) },
+                                        modifier = Modifier.testTag("merchant_item_avail_switch_${item.id}"),
                                     )
                                 }
                             }
@@ -649,6 +776,7 @@ internal fun ProviderProductsOffersSection(
         CreateProductOfferDialog(
             currencyCode = activeCountry.currencyCode,
             preferArabic = preferArabic,
+            existingItems = merchantItems,
             isSaving = isSavingItem,
             onDismiss = { showAddDialog = false },
             onSubmit = { draft ->
@@ -663,6 +791,7 @@ internal fun ProviderProductsOffersSection(
 private fun CreateProductOfferDialog(
     currencyCode: String,
     preferArabic: Boolean,
+    existingItems: List<CatalogItem>,
     isSaving: Boolean,
     onDismiss: () -> Unit,
     onSubmit: (TenantProductDraft) -> Unit,
@@ -671,10 +800,28 @@ private fun CreateProductOfferDialog(
     var nameAr by remember { mutableStateOf("") }
     var nameEn by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("") }
+    var skuText by remember { mutableStateOf("") }
+    var stockQtyText by remember { mutableStateOf("") }
     var priceText by remember { mutableStateOf("") }
     var offerPriceText by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var isService by remember { mutableStateOf(false) }
+    var isAvailable by remember { mutableStateOf(true) }
+
+    val parsedStock = stockQtyText.trim().toIntOrNull()
+    val duplicateMatch = remember(nameAr, nameEn, skuText, existingItems) {
+        if (nameAr.isBlank() && nameEn.isBlank() && skuText.isBlank()) null
+        else CatalogImportParser.findExistingMatch(
+            TenantProductDraft(
+                nameAr = nameAr,
+                nameEn = nameEn,
+                category = category,
+                price = 1.0,
+                externalSku = skuText,
+            ),
+            existingItems,
+        )
+    }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -682,7 +829,7 @@ private fun CreateProductOfferDialog(
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, semanticColors.hairline),
             modifier = Modifier
-                .widthIn(max = 480.dp)
+                .widthIn(max = 500.dp)
                 .fillMaxWidth()
                 .testTag("create_product_offer_dialog"),
         ) {
@@ -708,6 +855,27 @@ private fun CreateProductOfferDialog(
                 }
                 HorizontalDivider(color = semanticColors.hairline)
 
+                if (duplicateMatch != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = semanticColors.priorityMediumContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("create_item_duplicate_warning"),
+                    ) {
+                        Text(
+                            text = if (preferArabic) {
+                                "تنبيه عدم التكرار: يوجد صنف مطابق («${duplicateMatch.displayName(true)}»). سيتم تحديثه بدلاً من إنشاء نسخة مكررة."
+                            } else {
+                                "Deduplication notice: Matches existing item \"${duplicateMatch.displayName(false)}\". Publishing will update it in place."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = semanticColors.priorityMedium,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
+
                 OutlinedTextField(
                     value = nameAr,
                     onValueChange = { nameAr = it },
@@ -722,13 +890,22 @@ private fun CreateProductOfferDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
-                    value = category,
-                    onValueChange = { category = it },
-                    label = { Text(if (preferArabic) "التصنيف (مثال: مشويات / عروض)" else "Category") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = category,
+                        onValueChange = { category = it },
+                        label = { Text(if (preferArabic) "التصنيف" else "Category") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = skuText,
+                        onValueChange = { skuText = it },
+                        label = { Text(if (preferArabic) "SKU / الباركود" else "SKU / Barcode") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = priceText,
@@ -748,12 +925,42 @@ private fun CreateProductOfferDialog(
                     )
                 }
                 OutlinedTextField(
+                    value = stockQtyText,
+                    onValueChange = { next ->
+                        stockQtyText = next
+                        val q = next.trim().toIntOrNull()
+                        if (q != null) {
+                            isAvailable = q > 0
+                        }
+                    },
+                    label = { Text(if (preferArabic) "الكمية بالمخزون (0 لإيقافه تلقائياً)" else "Stock Qty (0 auto-pauses)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
                     value = description,
                     onValueChange = { description = it },
                     label = { Text(if (preferArabic) "وصف مختصر" else "Description") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (preferArabic) "متاح للطلب والظهور للعملاء" else "Available to customers",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Switch(
+                        checked = isAvailable && (parsedStock == null || parsedStock > 0),
+                        onCheckedChange = { isAvailable = it },
+                        modifier = Modifier.testTag("create_item_available_switch"),
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -785,6 +992,9 @@ private fun CreateProductOfferDialog(
                                     discountedPrice = offerPriceText.trim().toDoubleOrNull(),
                                     description = description.trim(),
                                     isService = isService,
+                                    externalSku = skuText.trim(),
+                                    stockQty = parsedStock,
+                                    isAvailable = isAvailable && (parsedStock == null || parsedStock > 0),
                                 ),
                             )
                         },
@@ -792,7 +1002,12 @@ private fun CreateProductOfferDialog(
                         shape = RoundedCornerShape(50),
                         modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                     ) {
-                        Text(if (preferArabic) "نشر المنتج / العرض" else "Publish Item")
+                        Text(
+                            when {
+                                duplicateMatch != null -> if (preferArabic) "تحديث الموجود ✓" else "Update Existing ✓"
+                                else -> if (preferArabic) "نشر المنتج / العرض" else "Publish Item"
+                            },
+                        )
                     }
                 }
             }

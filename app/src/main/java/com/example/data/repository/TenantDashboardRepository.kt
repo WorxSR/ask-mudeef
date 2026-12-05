@@ -1,9 +1,12 @@
 package com.example.data.repository
 
+import com.example.data.model.BatchCatalogPublishSummary
+import com.example.data.model.CatalogImportCandidate
 import com.example.data.model.CatalogItem
 import com.example.data.model.CatalogType
 import com.example.data.model.ComplaintTicketStatus
 import com.example.data.model.ComplaintTicketType
+import com.example.data.model.DuplicateResolution
 import com.example.data.model.FinancialDocType
 import com.example.data.model.FinancialDocumentDraft
 import com.example.data.model.FinancialDocumentRow
@@ -18,6 +21,7 @@ import com.example.data.remote.SupabaseApiService
 import com.example.data.remote.SupabaseConfig
 import com.example.data.remote.SupabaseCredentials
 import com.example.data.remote.SupabaseServiceFactory
+import com.example.data.util.CatalogImportParser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -239,9 +243,18 @@ class TenantDashboardRepository(
         tenant: TenantRecord,
         draft: TenantProductDraft,
         user: UserSession?,
+        existingItems: List<CatalogItem> = emptyList(),
+        preferArabic: Boolean = true,
     ): Result<CatalogItem> {
         val creds = credentialsProvider()
-        val id = UUID.randomUUID().toString()
+        val matchedExisting = CatalogImportParser.findExistingMatch(draft, existingItems)
+        val rawExistingId = matchedExisting?.id
+            ?.removePrefix("item:")
+            ?.removePrefix("store:")
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+
+        val id = rawExistingId ?: UUID.randomUUID().toString()
         val mappedType = if (draft.isService) CatalogType.SERVICE else CatalogType.MEAL
         val currency = when (tenant.countryCode.uppercase()) {
             "SA" -> "SAR"
@@ -253,20 +266,30 @@ class TenantDashboardRepository(
             "JO" -> "JOD"
             else -> "KWD"
         }
+        val effectiveAvailable = draft.isAvailable && (draft.stockQty == null || draft.stockQty > 0)
+        val stockLabel = when {
+            draft.stockQty != null && draft.stockQty <= 0 -> if (preferArabic) "نفد المخزون (0)" else "Out of stock (0)"
+            draft.stockQty != null -> if (preferArabic) "المتوفر: ${draft.stockQty}" else "In stock: ${draft.stockQty}"
+            !effectiveAvailable -> if (preferArabic) "موقوف" else "Paused"
+            else -> matchedExisting?.stockLabel.orEmpty()
+        }
+        val resolvedSku = draft.externalSku.trim().ifBlank { matchedExisting?.externalSku.orEmpty() }
         val localItem = CatalogItem(
             id = "item:$id",
             type = mappedType,
             name = draft.nameEn.ifBlank { draft.nameAr },
-            nameAr = draft.nameAr,
-            category = draft.category,
-            description = draft.description,
+            nameAr = draft.nameAr.ifBlank { draft.nameEn },
+            category = draft.category.ifBlank { matchedExisting?.category.orEmpty() },
+            description = draft.description.ifBlank { matchedExisting?.description.orEmpty() },
             price = draft.price,
             discountedPrice = draft.discountedPrice?.takeIf { it > 0.0 && it < draft.price },
             countryCode = tenant.countryCode,
             currency = currency,
             parentName = tenant.businessName,
             storeId = tenant.posStoreId.ifBlank { tenant.id },
-            isAvailable = true,
+            externalSku = resolvedSku,
+            stockLabel = stockLabel,
+            isAvailable = effectiveAvailable,
             updatedAt = System.currentTimeMillis(),
         )
         if (!creds.isConfigured || user == null) return Result.success(localItem)
@@ -275,12 +298,13 @@ class TenantDashboardRepository(
             withContext(Dispatchers.IO) {
                 val api = apiServiceFactory(creds)
                 val bearer = user.accessToken.takeIf { it.isNotBlank() }?.let { "Bearer $it" }
-                val payload = buildMap<String, Any?> {
+                val basePayload = buildMap<String, Any?> {
+                    if (rawExistingId != null) put("id", rawExistingId)
                     put("name_en", localItem.name)
                     put("name_ar", localItem.nameAr)
                     put("type", mappedType.code)
-                    put("category", draft.category.ifBlank { "General" })
-                    put("description", draft.description)
+                    put("category", localItem.category.ifBlank { "General" })
+                    put("description", localItem.description)
                     put("price", draft.price)
                     if (localItem.discountedPrice != null) {
                         put("discounted_price", localItem.discountedPrice)
@@ -288,15 +312,30 @@ class TenantDashboardRepository(
                     put("country_code", tenant.countryCode)
                     put("currency_code", currency)
                     if (localItem.storeId.isNotBlank()) put("store_id", localItem.storeId)
-                    put("is_available", true)
-                    put("status", "active")
+                    put("is_available", effectiveAvailable)
+                    put("status", if (effectiveAvailable) "active" else "unavailable")
                 }
-                val res = api.upsertRow(
+                val fullPayload = buildMap<String, Any?> {
+                    putAll(basePayload)
+                    if (resolvedSku.isNotBlank()) put("external_sku", resolvedSku)
+                    if (stockLabel.isNotBlank()) put("stock_label", stockLabel)
+                }
+
+                val conflictCol = if (rawExistingId != null) "id" else null
+                var res = api.upsertRow(
                     tableName = "items",
-                    payload = payload,
+                    payload = fullPayload,
                     authorization = bearer,
-                    onConflict = null,
+                    onConflict = conflictCol,
                 )
+                if (!res.isSuccessful && res.code() == 400) {
+                    res = api.upsertRow(
+                        tableName = "items",
+                        payload = basePayload,
+                        authorization = bearer,
+                        onConflict = conflictCol,
+                    )
+                }
                 val savedRow = if (res.isSuccessful) res.body().orEmpty().firstOrNull() else null
                 val rawSavedId = savedRow?.get("id")?.toString()?.trim()?.takeIf { it.isNotBlank() } ?: id
                 Result.success(localItem.copy(id = "item:$rawSavedId"))
@@ -306,6 +345,68 @@ class TenantDashboardRepository(
         } catch (_: Exception) {
             Result.success(localItem)
         }
+    }
+
+    suspend fun upsertMerchantItemsBatch(
+        tenant: TenantRecord,
+        candidates: List<CatalogImportCandidate>,
+        duplicateResolution: DuplicateResolution,
+        user: UserSession?,
+        existingItems: List<CatalogItem>,
+        preferArabic: Boolean = true,
+    ): BatchCatalogPublishSummary {
+        val workingExisting = existingItems.toMutableList()
+        val published = mutableListOf<CatalogItem>()
+        var addedCount = 0
+        var updatedCount = 0
+        var skippedDuplicateCount = 0
+        var disabledOutOfStockCount = 0
+
+        for (candidate in candidates) {
+            if (candidate.duplicateWithinBatch) {
+                skippedDuplicateCount += 1
+                continue
+            }
+            val existingMatch = candidate.matchedExistingItem
+                ?: CatalogImportParser.findExistingMatch(candidate.draft, workingExisting)
+
+            if (!candidate.selected) {
+                if (existingMatch != null) skippedDuplicateCount += 1
+                continue
+            }
+            if (existingMatch != null && duplicateResolution == DuplicateResolution.SKIP) {
+                skippedDuplicateCount += 1
+                continue
+            }
+
+            val saved = upsertMerchantItem(
+                tenant = tenant,
+                draft = candidate.draft,
+                user = user,
+                existingItems = workingExisting,
+                preferArabic = preferArabic,
+            ).getOrNull() ?: continue
+
+            if (existingMatch != null) {
+                updatedCount += 1
+                workingExisting.removeAll { it.id == existingMatch.id }
+            } else {
+                addedCount += 1
+            }
+            if (!saved.isAvailable) {
+                disabledOutOfStockCount += 1
+            }
+            workingExisting.add(0, saved)
+            published += saved
+        }
+
+        return BatchCatalogPublishSummary(
+            addedCount = addedCount,
+            updatedCount = updatedCount,
+            skippedDuplicateCount = skippedDuplicateCount,
+            disabledOutOfStockCount = disabledOutOfStockCount,
+            publishedItems = published,
+        )
     }
 
     suspend fun toggleMerchantItemAvailability(
@@ -325,12 +426,35 @@ class TenantDashboardRepository(
                     "is_available" to isAvailable,
                     "status" to if (isAvailable) "active" else "unavailable",
                 )
-                val res = api.upsertRow(
+                var res = api.upsertRow(
                     tableName = "items",
                     payload = payload,
                     authorization = bearer,
                     onConflict = "id",
                 )
+                if (!res.isSuccessful && res.code() == 400) {
+                    res = api.upsertRow(
+                        tableName = "items",
+                        payload = mapOf(
+                            "id" to rawId,
+                            "in_stock" to isAvailable,
+                            "status" to if (isAvailable) "active" else "unavailable",
+                        ),
+                        authorization = bearer,
+                        onConflict = "id",
+                    )
+                }
+                if (!res.isSuccessful && res.code() == 400) {
+                    res = api.upsertRow(
+                        tableName = "items",
+                        payload = mapOf(
+                            "id" to rawId,
+                            "status" to if (isAvailable) "active" else "unavailable",
+                        ),
+                        authorization = bearer,
+                        onConflict = "id",
+                    )
+                }
                 res.isSuccessful
             }
         } catch (e: CancellationException) {

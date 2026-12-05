@@ -40,8 +40,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.BillingCycle
+import com.example.data.model.CatalogImportCandidate
 import com.example.data.model.CatalogItem
 import com.example.data.model.CountrySetting
+import com.example.data.model.DuplicateResolution
 import com.example.data.model.FinancialDocumentDraft
 import com.example.data.model.PlanTierId
 import com.example.data.model.SubscriptionPaymentMethod
@@ -134,6 +136,8 @@ fun JoinEstablishmentFlow(
     onSubmitDowngrade: (PlanTierId, BillingCycle) -> Unit = { _, _ -> },
     onClearSubscriptionNotice: () -> Unit = {},
     onRefreshBilling: () -> Unit = {},
+    onInspectPosCatalog: (provider: String, endpointUrl: String, branchId: String, apiKey: String) -> Unit = { _, _, _, _ -> },
+    onPublishImportedCatalog: (List<CatalogImportCandidate>, DuplicateResolution) -> Unit = { _, _ -> },
 ) {
     if (!isOpen) return
 
@@ -200,6 +204,8 @@ fun JoinEstablishmentFlow(
             onSubmitDowngrade = onSubmitDowngrade,
             onClearSubscriptionNotice = onClearSubscriptionNotice,
             onRefreshBilling = onRefreshBilling,
+            onInspectPosCatalog = onInspectPosCatalog,
+            onPublishImportedCatalog = onPublishImportedCatalog,
             onDismiss = onDismiss,
         )
     } else {
