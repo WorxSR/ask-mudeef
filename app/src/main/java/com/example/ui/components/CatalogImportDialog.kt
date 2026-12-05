@@ -603,11 +603,12 @@ private fun ImportReviewResultsSection(
     onToggleCandidateAvailability: (String, Boolean) -> Unit,
 ) {
     val semanticColors = LocalMudeefColors.current
-    val totalParsed = candidates.size
-    val newCount = candidates.count { !it.isDuplicate && !it.duplicateWithinBatch }
+    val uniqueCandidates = candidates.filterNot { it.duplicateWithinBatch }
+    val totalParsed = uniqueCandidates.size
+    val newCount = uniqueCandidates.count { !it.isDuplicate }
     val dupCount = candidates.count { it.isDuplicate || it.duplicateWithinBatch }
-    val pausedCount = candidates.count { !it.draft.isAvailable }
-    val offerCount = candidates.count { it.draft.discountedPrice != null && it.draft.discountedPrice < it.draft.price }
+    val pausedCount = uniqueCandidates.count { !it.draft.isAvailable }
+    val offerCount = uniqueCandidates.count { it.draft.discountedPrice != null && it.draft.discountedPrice < it.draft.price }
     val categoryCount = maxOf(
         parseResult.categoryCount,
         candidates.mapNotNull { it.draft.category.trim().takeIf(String::isNotBlank)?.lowercase() }.distinct().size,

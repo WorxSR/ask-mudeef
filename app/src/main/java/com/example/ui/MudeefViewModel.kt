@@ -58,6 +58,7 @@ import com.example.data.repository.SmartChatReply
 import com.example.data.repository.SubscriptionRepository
 import com.example.data.repository.TenantDashboardRepository
 import com.example.data.repository.TenantOnboardingRepository
+import com.example.data.util.CatalogImportParser
 import com.example.ui.util.CountryLocationHelper
 import com.example.ui.util.VisualSearchHelper
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -66,6 +67,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.Locale
 import java.util.UUID
 
@@ -214,6 +217,9 @@ class MudeefViewModel(
     private val providerDashboardState = MutableStateFlow(ProviderDashboardUiState())
     private val customerWalletBalance = MutableStateFlow(0.0)
     private var lastHandledOAuthUri: String? = null
+    private val catalogSyncMutex = Mutex()
+    private var lastAutoSyncedTenantStamp: String? = null
+    private var lastAutoSyncedAtMs: Long = 0L
 
     private val toolExecutor = object : MudeefToolExecutor {
         override suspend fun addToCart(item: CatalogItem, qty: Int): CartAddResult =
@@ -906,6 +912,8 @@ class MudeefViewModel(
         lastLoadedDashboardTenantKey = tenantKey
 
         if (switchedStore) {
+            lastAutoSyncedTenantStamp = null
+            lastAutoSyncedAtMs = 0L
             tenantOnboardingState.value = tenantOnboardingState.value.copy(
                 posTestResult = null,
                 posCatalogPreview = null,
@@ -930,11 +938,13 @@ class MudeefViewModel(
             if (remoteCatalog.items.isNotEmpty()) {
                 repository.upsertExternalCatalogItems(remoteCatalog.items)
             }
-            val fetchedIds = remoteCatalog.items.map { it.id }.toSet()
-            val mergedLocalProducts = (
-                remoteCatalog.items +
-                    providerDashboardState.value.localProducts.filterNot { it.id in fetchedIds }
-                ).distinctBy { it.id }
+            val mergedLocalProducts = if (remoteCatalog.items.isNotEmpty()) {
+                CatalogImportParser.deduplicateCatalogItems(
+                    remoteCatalog.items + providerDashboardState.value.localProducts,
+                )
+            } else {
+                CatalogImportParser.deduplicateCatalogItems(providerDashboardState.value.localProducts)
+            }
 
             val syncedTenant = tenant.copy(
                 planTier = billing.activeSub?.planTier ?: tenant.planTier,
@@ -959,7 +969,10 @@ class MudeefViewModel(
                 billingState = billing,
             )
 
-            if (autoSyncCatalog && shouldPullPosUrl(syncedTenant)) {
+            val syncStamp = "$tenantKey|${syncedTenant.posEndpointUrl.trim()}|${syncedTenant.posStoreId.trim()}"
+            val recentlySynced = syncStamp == lastAutoSyncedTenantStamp &&
+                (System.currentTimeMillis() - lastAutoSyncedAtMs) < 10_000L
+            if (autoSyncCatalog && shouldPullPosUrl(syncedTenant) && !recentlySynced && !catalogSyncMutex.isLocked) {
                 performProviderCatalogSync(
                     tenant = syncedTenant,
                     showActionMessage = false,
@@ -999,108 +1012,122 @@ class MudeefViewModel(
     private suspend fun performProviderCatalogSync(
         tenant: TenantRecord?,
         showActionMessage: Boolean,
-    ) {
+    ) = catalogSyncMutex.withLock {
         val arabic = isArabic.value
         val user = authRepository.currentUser.value
         providerDashboardState.value = providerDashboardState.value.copy(
             isSyncingCatalog = true,
             actionMessage = if (showActionMessage) null else providerDashboardState.value.actionMessage,
         )
-        val res = repository.syncFromSupabase()
-        if (tenant != null) {
-            val remoteCatalog = dashboardRepository.fetchMerchantCatalogItems(tenant, user)
-            if (remoteCatalog.items.isNotEmpty()) {
-                repository.upsertExternalCatalogItems(remoteCatalog.items)
-                val remoteIds = remoteCatalog.items.map { it.id }.toSet()
-                providerDashboardState.value = providerDashboardState.value.copy(
-                    localProducts = remoteCatalog.items +
-                        providerDashboardState.value.localProducts.filterNot { it.id in remoteIds },
-                    groupDescriptions = providerDashboardState.value.groupDescriptions + remoteCatalog.groupDescriptions,
-                )
-            }
-        }
-
-        val endpointUrl = tenant?.posEndpointUrl?.trim().orEmpty()
-        val shouldPull = shouldPullPosUrl(tenant)
-
-        var finalActionMessage: String? = null
-        if (shouldPull && tenant != null) {
-            val existingItems = currentMerchantCatalogItems(tenant)
-            val (testRes, parseRes) = tenantRepository.inspectPosLibraryCatalog(
-                provider = tenant.posProvider,
-                baseUrl = endpointUrl,
-                branchId = tenant.posStoreId,
-                apiKey = null,
-                existingItems = existingItems,
-                duplicateResolution = DuplicateResolution.UPDATE_EXISTING,
-                preferArabic = arabic,
-            )
-            tenantOnboardingState.value = tenantOnboardingState.value.copy(
-                posTestResult = testRes,
-                posCatalogPreview = parseRes,
-            )
-            if (parseRes.candidates.isNotEmpty()) {
-                val publishCandidates = parseRes.candidates.map { cand ->
-                    if (cand.duplicateWithinBatch) cand else cand.copy(selected = true)
+        try {
+            val res = repository.syncFromSupabase()
+            if (tenant != null) {
+                val remoteCatalog = dashboardRepository.fetchMerchantCatalogItems(tenant, user)
+                if (remoteCatalog.items.isNotEmpty()) {
+                    repository.upsertExternalCatalogItems(remoteCatalog.items)
+                    providerDashboardState.value = providerDashboardState.value.copy(
+                        localProducts = CatalogImportParser.deduplicateCatalogItems(
+                            remoteCatalog.items + providerDashboardState.value.localProducts,
+                        ),
+                        groupDescriptions = providerDashboardState.value.groupDescriptions + remoteCatalog.groupDescriptions,
+                    )
                 }
-                val batchSummary = dashboardRepository.upsertMerchantItemsBatch(
-                    tenant = tenant,
-                    candidates = publishCandidates,
-                    duplicateResolution = DuplicateResolution.UPDATE_EXISTING,
-                    user = user,
+            }
+
+            val endpointUrl = tenant?.posEndpointUrl?.trim().orEmpty()
+            val shouldPull = shouldPullPosUrl(tenant)
+
+            var finalActionMessage: String? = null
+            if (shouldPull && tenant != null) {
+                val existingItems = currentMerchantCatalogItems(tenant)
+                val (testRes, parseRes) = tenantRepository.inspectPosLibraryCatalog(
+                    provider = tenant.posProvider,
+                    baseUrl = endpointUrl,
+                    branchId = tenant.posStoreId,
+                    apiKey = null,
                     existingItems = existingItems,
+                    duplicateResolution = DuplicateResolution.UPDATE_EXISTING,
                     preferArabic = arabic,
                 )
-                if (batchSummary.publishedItems.isNotEmpty()) {
-                    repository.upsertExternalCatalogItems(batchSummary.publishedItems)
-                }
-                val publishedIds = batchSummary.publishedItems.map { it.id }.toSet()
-                val nextLocal = batchSummary.publishedItems +
-                    providerDashboardState.value.localProducts.filterNot { it.id in publishedIds }
-                val syncedOffers = batchSummary.publishedItems.count { it.hasDiscount }
-                val syncedCategories = maxOf(
-                    batchSummary.publishedItems.mapNotNull {
-                        it.category.trim().takeIf { c -> c.isNotBlank() }?.lowercase()
-                    }.distinct().size,
-                    parseRes.groupDescriptions.size,
+                tenantOnboardingState.value = tenantOnboardingState.value.copy(
+                    posTestResult = testRes,
+                    posCatalogPreview = parseRes,
                 )
-                providerDashboardState.value = providerDashboardState.value.copy(
-                    localProducts = nextLocal,
-                    groupDescriptions = providerDashboardState.value.groupDescriptions + parseRes.groupDescriptions,
-                    livePosCatalogPreview = parseRes,
-                )
-                finalActionMessage = if (arabic) {
-                    "تمت مزامنة رابط المكتبة ✓ · ${batchSummary.publishedItems.size} صنف ($syncedOffers عرض، $syncedCategories تصنيف)"
+                if (parseRes.candidates.isNotEmpty()) {
+                    val publishCandidates = parseRes.candidates.map { cand ->
+                        if (cand.duplicateWithinBatch) cand else cand.copy(selected = true)
+                    }
+                    val batchSummary = dashboardRepository.upsertMerchantItemsBatch(
+                        tenant = tenant,
+                        candidates = publishCandidates,
+                        duplicateResolution = DuplicateResolution.UPDATE_EXISTING,
+                        user = user,
+                        existingItems = existingItems,
+                        preferArabic = arabic,
+                    )
+                    val deduplicatedPublished = CatalogImportParser.deduplicateCatalogItems(batchSummary.publishedItems)
+                    if (deduplicatedPublished.isNotEmpty()) {
+                        repository.upsertExternalCatalogItems(deduplicatedPublished)
+                    }
+                    val nextLocal = CatalogImportParser.deduplicateCatalogItems(
+                        deduplicatedPublished + providerDashboardState.value.localProducts,
+                    )
+                    val syncedOffers = deduplicatedPublished.count { it.hasDiscount }
+                    val syncedCategories = maxOf(
+                        deduplicatedPublished.mapNotNull {
+                            it.category.trim().takeIf { c -> c.isNotBlank() }?.lowercase()
+                        }.distinct().size,
+                        parseRes.groupDescriptions.size,
+                    )
+                    providerDashboardState.value = providerDashboardState.value.copy(
+                        localProducts = nextLocal,
+                        groupDescriptions = providerDashboardState.value.groupDescriptions + parseRes.groupDescriptions,
+                        livePosCatalogPreview = parseRes,
+                    )
+                    finalActionMessage = if (arabic) {
+                        "تمت مزامنة رابط المكتبة ✓ · ${deduplicatedPublished.size} صنف ($syncedOffers عرض، $syncedCategories تصنيف)"
+                    } else {
+                        "Library URL synced ✓ · ${deduplicatedPublished.size} items ($syncedOffers offers, $syncedCategories categories)"
+                    }
                 } else {
-                    "Library URL synced ✓ · ${batchSummary.publishedItems.size} items ($syncedOffers offers, $syncedCategories categories)"
+                    providerDashboardState.value = providerDashboardState.value.copy(
+                        groupDescriptions = providerDashboardState.value.groupDescriptions + parseRes.groupDescriptions,
+                        livePosCatalogPreview = parseRes,
+                    )
+                    finalActionMessage = testRes.message
                 }
-            } else {
-                providerDashboardState.value = providerDashboardState.value.copy(
-                    groupDescriptions = providerDashboardState.value.groupDescriptions + parseRes.groupDescriptions,
-                    livePosCatalogPreview = parseRes,
-                )
-                finalActionMessage = testRes.message
+            }
+
+            if (tenant != null) {
+                val tKey = tenant.id.ifBlank { tenant.posStoreId.ifBlank { tenant.businessName.lowercase() } }
+                lastAutoSyncedTenantStamp = "$tKey|${tenant.posEndpointUrl.trim()}|${tenant.posStoreId.trim()}"
+                lastAutoSyncedAtMs = System.currentTimeMillis()
+            }
+
+            if (finalActionMessage == null) {
+                finalActionMessage = if (res.isSuccess) {
+                    val currentItems = currentMerchantCatalogItems(tenant)
+                    val currentCount = currentItems.size
+                    val offerCount = currentItems.count { it.hasDiscount }
+                    if (arabic) {
+                        "تمت مزامنة المنتجات والعروض والبيانات الحية ✓ ($currentCount صنف · $offerCount عرض)"
+                    } else {
+                        "Products, offers & catalog synced ✓ ($currentCount items · $offerCount offers)"
+                    }
+                } else {
+                    if (arabic) "تعذر إتمام المزامنة حالياً" else "Unable to complete sync right now"
+                }
+            }
+
+            providerDashboardState.value = providerDashboardState.value.copy(
+                isSyncingCatalog = false,
+                actionMessage = if (showActionMessage) finalActionMessage else providerDashboardState.value.actionMessage,
+            )
+        } finally {
+            if (providerDashboardState.value.isSyncingCatalog) {
+                providerDashboardState.value = providerDashboardState.value.copy(isSyncingCatalog = false)
             }
         }
-
-        if (finalActionMessage == null) {
-            finalActionMessage = if (res.isSuccess) {
-                val currentCount = currentMerchantCatalogItems(tenant).size
-                val offerCount = currentMerchantCatalogItems(tenant).count { it.hasDiscount }
-                if (arabic) {
-                    "تمت مزامنة المنتجات والعروض والبيانات الحية ✓ ($currentCount صنف · $offerCount عرض)"
-                } else {
-                    "Products, offers & catalog synced ✓ ($currentCount items · $offerCount offers)"
-                }
-            } else {
-                if (arabic) "تعذر إتمام المزامنة حالياً" else "Unable to complete sync right now"
-            }
-        }
-
-        providerDashboardState.value = providerDashboardState.value.copy(
-            isSyncingCatalog = false,
-            actionMessage = if (showActionMessage) finalActionMessage else providerDashboardState.value.actionMessage,
-        )
     }
 
     fun createFinancialDocument(draft: FinancialDocumentDraft, autoPrintPrompt: Boolean) {
@@ -1181,17 +1208,21 @@ class MudeefViewModel(
         val localItems = providerDashboardState.value.localProducts
         val localIds = localItems.map { it.id }.toSet()
         val merged = (localItems + uiState.value.catalog).distinctBy { it.id }
-        if (tenant == null) return merged.filter { it.type != CatalogType.RESTAURANT && it.type != CatalogType.STORE }
-        val storeScope = tenant.posStoreId.ifBlank { tenant.id }
-        return merged.filter { item ->
-            item.type != CatalogType.RESTAURANT &&
-                item.type != CatalogType.STORE &&
-                (
-                    item.id in localIds ||
-                        (storeScope.isNotBlank() && item.storeId == storeScope) ||
-                        (tenant.businessName.isNotBlank() && item.parentName.contains(tenant.businessName, ignoreCase = true))
-                    )
+        val filtered = if (tenant == null) {
+            merged.filter { it.type != CatalogType.RESTAURANT && it.type != CatalogType.STORE }
+        } else {
+            val storeScope = tenant.posStoreId.ifBlank { tenant.id }
+            merged.filter { item ->
+                item.type != CatalogType.RESTAURANT &&
+                    item.type != CatalogType.STORE &&
+                    (
+                        item.id in localIds ||
+                            (storeScope.isNotBlank() && item.storeId == storeScope) ||
+                            (tenant.businessName.isNotBlank() && item.parentName.contains(tenant.businessName, ignoreCase = true))
+                        )
+            }
         }
+        return CatalogImportParser.deduplicateCatalogItems(filtered)
     }
 
     fun addMerchantProductOrOffer(draft: TenantProductDraft) {
@@ -1211,7 +1242,9 @@ class MudeefViewModel(
             res.onSuccess { savedItem ->
                 val wasExisting = existingItems.any { it.id == savedItem.id }
                 repository.upsertExternalCatalogItems(listOf(savedItem))
-                val nextLocal = (listOf(savedItem) + providerDashboardState.value.localProducts.filterNot { it.id == savedItem.id })
+                val nextLocal = CatalogImportParser.deduplicateCatalogItems(
+                    listOf(savedItem) + providerDashboardState.value.localProducts,
+                )
                 providerDashboardState.value = providerDashboardState.value.copy(
                     isSavingItem = false,
                     localProducts = nextLocal,
@@ -1260,8 +1293,9 @@ class MudeefViewModel(
             if (summary.publishedItems.isNotEmpty()) {
                 repository.upsertExternalCatalogItems(summary.publishedItems)
             }
-            val publishedIds = summary.publishedItems.map { it.id }.toSet()
-            val nextLocal = summary.publishedItems + providerDashboardState.value.localProducts.filterNot { it.id in publishedIds }
+            val nextLocal = CatalogImportParser.deduplicateCatalogItems(
+                summary.publishedItems + providerDashboardState.value.localProducts,
+            )
             val disabledNote = if (summary.disabledOutOfStockCount > 0) {
                 if (arabic) " · إيقاف ${summary.disabledOutOfStockCount} لنفاد المخزون" else " · ${summary.disabledOutOfStockCount} paused (0 stock)"
             } else {

@@ -185,10 +185,11 @@ object CatalogImportParser {
             existingItems = existingItems,
             duplicateResolution = duplicateResolution,
         )
-        val distinctCategories = candidates.mapNotNull { cand ->
+        val uniqueCandidates = candidates.filterNot { it.duplicateWithinBatch }
+        val distinctCategories = uniqueCandidates.mapNotNull { cand ->
             cand.draft.category.trim().takeIf { it.isNotBlank() }?.let(::normalizeKey)
         }.distinct().size
-        val offerCount = candidates.count {
+        val offerCount = uniqueCandidates.count {
             val disc = it.draft.discountedPrice
             disc != null && disc > 0.0 && disc < it.draft.price
         }
@@ -437,6 +438,66 @@ object CatalogImportParser {
         }
     }
 
+    fun deduplicateCatalogItems(items: List<CatalogItem>): List<CatalogItem> {
+        if (items.size <= 1) return items
+        val result = mutableListOf<CatalogItem>()
+        val indexByKey = HashMap<String, Int>(items.size * 3)
+
+        fun richnessScore(item: CatalogItem): Int {
+            var score = 0
+            if (!item.imageUrl.isNullOrBlank()) score += 4
+            if (item.category.isNotBlank()) score += 2
+            if (item.description.isNotBlank()) score += 2
+            if (item.discountedPrice != null && item.price != null && item.discountedPrice < item.price) score += 2
+            if (item.externalSku.isNotBlank()) score += 2
+            if (item.nameAr.isNotBlank() && item.name.isNotBlank()) score += 1
+            return score
+        }
+
+        fun mergeItems(existing: CatalogItem, incoming: CatalogItem): CatalogItem {
+            val primary = if (richnessScore(incoming) > richnessScore(existing)) incoming else existing
+            val secondary = if (primary === incoming) existing else incoming
+            return primary.copy(
+                name = primary.name.ifBlank { secondary.name },
+                nameAr = primary.nameAr.ifBlank { secondary.nameAr },
+                category = primary.category.ifBlank { secondary.category },
+                categoryId = primary.categoryId.ifBlank { secondary.categoryId },
+                description = primary.description.ifBlank { secondary.description },
+                price = primary.price ?: secondary.price,
+                discountedPrice = primary.discountedPrice ?: secondary.discountedPrice,
+                imageUrl = primary.imageUrl?.takeIf { it.isNotBlank() } ?: secondary.imageUrl,
+                externalSku = primary.externalSku.ifBlank { secondary.externalSku },
+                stockLabel = primary.stockLabel.ifBlank { secondary.stockLabel },
+                storeId = primary.storeId.ifBlank { secondary.storeId },
+                parentName = primary.parentName.ifBlank { secondary.parentName },
+                updatedAt = maxOf(existing.updatedAt, incoming.updatedAt),
+            )
+        }
+
+        items.forEach { item ->
+            val storeScope = normalizeKey(item.storeId).ifBlank {
+                normalizeKey(item.parentName).ifBlank { "default" }
+            }
+            val skuKey = normalizeKey(item.externalSku).takeIf { it.isNotBlank() }?.let { "$storeScope|sku:$it" }
+            val arKey = normalizeKey(item.nameAr).takeIf { it.isNotBlank() }?.let { "$storeScope|name:$it" }
+            val enKey = normalizeKey(item.name).takeIf { it.isNotBlank() }?.let { "$storeScope|name:$it" }
+            val idKey = "id:${item.id}"
+
+            val candidateKeys = listOfNotNull(idKey, skuKey, arKey, enKey)
+            val matchedIndex = candidateKeys.firstNotNullOfOrNull { indexByKey[it] }
+            if (matchedIndex != null) {
+                val merged = mergeItems(result[matchedIndex], item)
+                result[matchedIndex] = merged
+                candidateKeys.forEach { indexByKey[it] = matchedIndex }
+            } else {
+                val newIdx = result.size
+                result += item
+                candidateKeys.forEach { indexByKey[it] = newIdx }
+            }
+        }
+        return result
+    }
+
     fun normalizeKey(raw: String?): String {
         val clean = raw.orEmpty().trim().lowercase(Locale.US)
         if (clean.isEmpty()) return ""
@@ -533,10 +594,11 @@ object CatalogImportParser {
             existingItems = existingItems,
             duplicateResolution = duplicateResolution,
         )
-        val distinctCategories = candidates.mapNotNull { cand ->
+        val uniqueCandidates = candidates.filterNot { it.duplicateWithinBatch }
+        val distinctCategories = uniqueCandidates.mapNotNull { cand ->
             cand.draft.category.trim().takeIf { it.isNotBlank() }?.let(::normalizeKey)
         }.distinct().size
-        val offerCount = candidates.count {
+        val offerCount = uniqueCandidates.count {
             val disc = it.draft.discountedPrice
             disc != null && disc > 0.0 && disc < it.draft.price
         }
@@ -770,7 +832,8 @@ object CatalogImportParser {
 
     private fun extractJsonRecords(raw: String): JsonExtractionResult? {
         val groupDescMap = linkedMapOf<String, String>()
-        val collected = mutableListOf<Map<String, Any?>>()
+        val collected = mutableListOf<MutableMap<String, Any?>>()
+        val indexByCrossSourceKey = HashMap<String, Int>()
         var businessTypeHint: String? = null
 
         val groupArrayKeys = listOf(
@@ -785,7 +848,71 @@ object CatalogImportParser {
             "offers", "promotions", "discounts", "deals", "special_offers", "العروض",
         )
 
+        fun recordIdentityKeys(map: Map<String, Any?>): List<String> {
+            val lowered = map.entries.associate { (k, v) -> normalizeKey(k).replace(' ', '_') to v }
+            val sku = firstNonBlank(lowered, "external_sku", "sku", "barcode", "code", "item_code", "product_code", "id", "الباركود")
+            val nameAr = firstNonBlank(
+                lowered,
+                "name_ar", "title_ar", "arabic_name", "name_auto_ar",
+                "الاسم_بالعربيه", "الاسم_عربي", "اسم_الصنف", "اسم_المنتج", "الاسم",
+            )
+            val nameEn = firstNonBlank(
+                lowered,
+                "name_en", "title_en", "english_name", "name", "title", "product_name", "item_name", "product",
+            )
+            return buildList {
+                normalizeKey(sku).takeIf { it.isNotBlank() }?.let { add("sku:$it") }
+                normalizeKey(nameAr).takeIf { it.isNotBlank() }?.let { add("name:$it") }
+                normalizeKey(nameEn).takeIf { it.isNotBlank() }?.let { add("name:$it") }
+            }.distinct()
+        }
+
+        fun mergeCrossSourceRecord(existing: MutableMap<String, Any?>, incoming: Map<String, Any?>) {
+            val isOfferMirror = incoming["__from_offers_array"] == true
+            val offerPriorityKeys = setOf(
+                "discounted_price", "offer_price", "sale_price", "promo_price", "discount_price",
+                "special_price", "discount_percent", "discount_percentage", "discount",
+                "old_price", "original_price", "compare_at_price", "regular_price", "before_price",
+                "سعر_العرض", "سعر_الخصم", "بعد_الخصم", "نسبه_الخصم", "السعر_الاصلي", "السعر_قبل_الخصم",
+            )
+            incoming.forEach { (k, v) ->
+                if (v == null) return@forEach
+                val vStr = v.toString().trim()
+                if (vStr.isBlank() || vStr.equals("null", ignoreCase = true)) return@forEach
+                val existingVal = existing[k]
+                val existingBlank = existingVal == null ||
+                    existingVal.toString().trim().isBlank() ||
+                    existingVal.toString().trim().equals("null", ignoreCase = true)
+                val keyLower = normalizeKey(k).replace(' ', '_')
+                if (existingBlank || (isOfferMirror && keyLower in offerPriorityKeys)) {
+                    existing[k] = v
+                }
+            }
+        }
+
+        // Preserve duplicates within a single array batch (for review warnings),
+        // while merging mirror items that reappear across sibling keys (e.g. groups + items + products + offers).
+        fun appendSingleSourceBatch(batch: List<MutableMap<String, Any?>>) {
+            if (batch.isEmpty()) return
+            val newlyAdded = mutableListOf<Pair<Int, List<String>>>()
+            batch.forEach { record ->
+                val keys = recordIdentityKeys(record)
+                val matchedIdx = keys.firstNotNullOfOrNull { indexByCrossSourceKey[it] }
+                if (matchedIdx != null) {
+                    mergeCrossSourceRecord(collected[matchedIdx], record)
+                } else {
+                    val idx = collected.size
+                    collected += record
+                    newlyAdded += idx to keys
+                }
+            }
+            newlyAdded.forEach { (idx, keys) ->
+                keys.forEach { k -> indexByCrossSourceKey.putIfAbsent(k, idx) }
+            }
+        }
+
         fun collectGroupArray(arr: JSONArray) {
+            val directFallbackItems = mutableListOf<MutableMap<String, Any?>>()
             for (i in 0 until arr.length()) {
                 val gObj = arr.optJSONObject(i) ?: continue
                 val gNameAr = firstJsonString(
@@ -814,6 +941,7 @@ object CatalogImportParser {
                 for (childKey in itemArrayKeys + offerArrayKeys) {
                     val childArr = gObj.optJSONArray(childKey) ?: continue
                     foundChildren = true
+                    val childBatch = mutableListOf<MutableMap<String, Any?>>()
                     for (j in 0 until childArr.length()) {
                         val itemObj = childArr.optJSONObject(j) ?: continue
                         val map = jsonObjectToMap(itemObj).toMutableMap()
@@ -823,8 +951,9 @@ object CatalogImportParser {
                         if (gDesc.isNotBlank()) map.putIfAbsent("__group_description", gDesc)
                         if (gType.isNotBlank()) map.putIfAbsent("__group_type", gType)
                         if (childKey in offerArrayKeys) map["__from_offers_array"] = true
-                        collected += map
+                        childBatch += map
                     }
+                    appendSingleSourceBatch(childBatch)
                 }
 
                 // Support nested sub-groups (e.g. category -> subcategories -> items)
@@ -836,25 +965,32 @@ object CatalogImportParser {
 
                 // Fallback: if array element wasn't a group wrapper, treat it directly as an item
                 if (!foundChildren && !gObj.has("items") && !gObj.has("products")) {
-                    collected += jsonObjectToMap(gObj)
+                    directFallbackItems += jsonObjectToMap(gObj).toMutableMap()
                 }
             }
+            appendSingleSourceBatch(directFallbackItems)
         }
 
         fun collectFlatArray(arr: JSONArray, fromOffersArray: Boolean = false) {
+            val flatBatch = mutableListOf<MutableMap<String, Any?>>()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val hasNestedGroupItems = (itemArrayKeys + offerArrayKeys).any { key ->
                     obj.optJSONArray(key) != null
                 } && !obj.has("price") && !obj.has("unit_price") && !obj.has("السعر")
                 if (hasNestedGroupItems) {
+                    if (flatBatch.isNotEmpty()) {
+                        appendSingleSourceBatch(flatBatch.toList())
+                        flatBatch.clear()
+                    }
                     collectGroupArray(JSONArray().put(obj))
                 } else {
                     val map = jsonObjectToMap(obj).toMutableMap()
                     if (fromOffersArray) map["__from_offers_array"] = true
-                    collected += map
+                    flatBatch += map
                 }
             }
+            appendSingleSourceBatch(flatBatch)
         }
 
         fun extractFromContainer(obj: JSONObject) {
@@ -914,7 +1050,7 @@ object CatalogImportParser {
                 }
             }
 
-            // 3) Collect sibling offers arrays
+            // 3) Collect sibling offers arrays (enriching existing items or adding offer-only items)
             for (oKey in offerArrayKeys) {
                 val arr = obj.optJSONArray(oKey)
                 if (arr != null) {

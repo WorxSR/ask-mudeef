@@ -773,6 +773,111 @@ class MudeefCatalogImportAndStockTest {
         assertEquals("دفاتر وأقلام ومستلزمات مدرسية", result.groupDescriptions["أدوات مكتبية"])
     }
 
+    @Test
+    fun `mirrored json groups categories items products and offers extract 100 unique items instead of 400`() = runBlocking {
+        val itemEntries = (1..100).joinToString(",") { idx ->
+            """{"sku":"LIB-$idx","name_ar":"صنف مكتبي $idx","name_en":"Library Item $idx","price":${2.0 + (idx % 5)}}"""
+        }
+        val offerMirror = (1..100).joinToString(",") { idx ->
+            """{"sku":"LIB-$idx","name_ar":"صنف مكتبي $idx","discounted_price":1.5}"""
+        }
+        val mirroredJson = """
+            {
+              "store": { "name_ar": "مكتبة الندى", "business_type": "store" },
+              "groups": [
+                { "name_ar": "أدوات مكتبية", "description": "قرطاسية ومستلزمات", "items": [$itemEntries] }
+              ],
+              "categories": [
+                { "name_ar": "أدوات مكتبية", "items": [$itemEntries] }
+              ],
+              "items": [$itemEntries],
+              "products": [$itemEntries],
+              "offers": [$offerMirror]
+            }
+        """.trimIndent()
+
+        val onboardingRepo = TenantOnboardingRepository(
+            credentialsProvider = { SupabaseCredentials("https://example.supabase.co", "anon") },
+            posBodyFetcher = { _, _, _, _ -> Triple(200, "OK", mirroredJson) },
+        )
+
+        val (testResult, parseResult) = onboardingRepo.inspectPosLibraryCatalog(
+            provider = "Custom REST API",
+            baseUrl = "https://library.example.com/catalog.json",
+            branchId = "main",
+            apiKey = null,
+            preferArabic = true,
+        )
+
+        assertTrue(testResult.ok)
+        assertEquals(100, parseResult.candidates.size)
+        assertEquals(100, testResult.itemCount)
+        assertEquals(100, parseResult.offerCount)
+        assertEquals(1.5, parseResult.candidates.first().draft.discountedPrice ?: 0.0, 0.001)
+        assertEquals("أدوات مكتبية", parseResult.candidates.first().draft.category)
+    }
+
+    @Test
+    fun `fetchMerchantCatalogItems deduplicates 4x repeated remote rows into 100 unique store items`() = runBlocking {
+        val repeatedRows = buildList {
+            for (copy in 1..4) {
+                for (idx in 1..100) {
+                    add(
+                        mapOf(
+                            "id" to "uuid-$copy-$idx",
+                            "store_id" to "store-dup-1",
+                            "type" to "product",
+                            "name_ar" to "دفتر رقم $idx",
+                            "name_en" to "Notebook $idx",
+                            "external_sku" to "NB-$idx",
+                            "price" to 3.0,
+                            "image_url" to if (copy == 4) "https://cdn.example.com/nb-$idx.jpg" else null,
+                        ),
+                    )
+                }
+            }
+        }
+
+        val fakeApi = object : SupabaseApiService {
+            override suspend fun fetchTable(tableName: String, select: String, limit: Int) =
+                Response.success(emptyList<Map<String, Any?>>())
+            override suspend fun callRpc(functionName: String, payload: Map<String, Any?>, authorization: String?) =
+                Response.success<Any?>(null)
+            override suspend fun createOrder(payload: Map<String, Any?>, authorization: String?) =
+                Response.success(emptyList<Map<String, Any?>>())
+            override suspend fun upsertRow(tableName: String, payload: Map<String, Any?>, authorization: String?, onConflict: String?) =
+                Response.success(emptyList<Map<String, Any?>>())
+            override suspend fun queryTable(
+                tableName: String,
+                select: String,
+                limit: Int,
+                filters: Map<String, String>,
+                authorization: String?,
+            ): Response<List<Map<String, Any?>>> = when (tableName) {
+                "items" -> Response.success(repeatedRows.take(limit))
+                else -> Response.success(emptyList())
+            }
+        }
+
+        val repo = TenantDashboardRepository(
+            credentialsProvider = { SupabaseCredentials("https://example.supabase.co", "anon") },
+            apiServiceFactory = { fakeApi },
+        )
+        val tenant = TenantRecord(
+            id = "tenant-dup-1",
+            posStoreId = "store-dup-1",
+            businessType = BusinessType.STORE,
+            businessName = "مكتبة الأمل",
+            countryCode = "KW",
+        )
+        val result = repo.fetchMerchantCatalogItems(
+            tenant = tenant,
+            user = UserSession(userId = "u1", email = "owner@mudeef.kw", accessToken = "jwt"),
+        )
+        assertEquals(100, result.items.size)
+        assertEquals("https://cdn.example.com/nb-1.jpg", result.items.first().imageUrl)
+    }
+
     private fun buildMinimalXlsx(
         sharedStrings: List<String>,
         rows: List<List<Pair<String, Pair<String, String>>>>,

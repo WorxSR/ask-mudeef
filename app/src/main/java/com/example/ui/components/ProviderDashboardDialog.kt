@@ -74,6 +74,7 @@ import com.example.data.model.TenantOrderRow
 import com.example.data.model.TenantProductDraft
 import com.example.data.model.TenantRecord
 import com.example.data.model.UserSession
+import com.example.data.util.CatalogImportParser
 import com.example.ui.ProviderDashboardUiState
 import com.example.ui.TenantOnboardingUiState
 import com.example.ui.theme.LocalMudeefColors
@@ -153,13 +154,14 @@ fun ProviderDashboardDialog(
                         (tenant.businessName.isNotBlank() && item.parentName.contains(tenant.businessName, ignoreCase = true))
                     )
         }
-        scoped.ifEmpty {
+        val effective = scoped.ifEmpty {
             merged.filter { item ->
                 item.countryCode.equals(tenant.countryCode, ignoreCase = true) &&
                     item.type != CatalogType.RESTAURANT &&
                     item.type != CatalogType.STORE
             }.take(25)
         }
+        CatalogImportParser.deduplicateCatalogItems(effective)
     }
     val offerCount = remember(merchantItems) { merchantItems.count { it.hasDiscount } }
     val mergedGroupDescriptions = remember(

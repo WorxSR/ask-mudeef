@@ -189,7 +189,7 @@ class TenantDashboardRepository(
                         api.queryTable(
                             tableName = "categories",
                             filters = mapOf("store_id" to "eq.$scopeId"),
-                            limit = 100,
+                            limit = 500,
                             authorization = bearer,
                         )
                     }.getOrNull()
@@ -219,7 +219,7 @@ class TenantDashboardRepository(
                         api.queryTable(
                             tableName = "items",
                             filters = mapOf("store_id" to "eq.$scopeId"),
-                            limit = 200,
+                            limit = 1000,
                             authorization = bearer,
                         )
                     }.getOrNull()
@@ -230,13 +230,15 @@ class TenantDashboardRepository(
                 }
 
                 val storeNameById = scopeIds.associateWith { tenant.businessName }
-                val mappedItems = itemRows.mapNotNull { row ->
-                    SupabaseRecordMapper.mapItemRow(
-                        row = row,
-                        storeNameById = storeNameById,
-                        categoryNameById = categoryNameById,
-                    )
-                }.distinctBy { it.id }
+                val mappedItems = CatalogImportParser.deduplicateCatalogItems(
+                    itemRows.mapNotNull { row ->
+                        SupabaseRecordMapper.mapItemRow(
+                            row = row,
+                            storeNameById = storeNameById,
+                            categoryNameById = categoryNameById,
+                        )
+                    },
+                )
 
                 MerchantCatalogLoadResult(
                     items = mappedItems,
@@ -455,6 +457,26 @@ class TenantDashboardRepository(
                     res = api.upsertRow(
                         tableName = "items",
                         payload = safePayload,
+                        authorization = bearer,
+                        onConflict = conflictCol,
+                    )
+                }
+                if (!res.isSuccessful && res.code() == 400) {
+                    val corePayload = buildMap<String, Any?> {
+                        if (rawExistingId != null) put("id", rawExistingId)
+                        put("name_en", localItem.name)
+                        put("name_ar", localItem.nameAr)
+                        put("type", if (mappedType == CatalogType.PRODUCT) CatalogType.SERVICE.code else mappedType.code)
+                        put("category", localItem.category.ifBlank { "General" })
+                        put("description", localItem.description)
+                        put("price", draft.price)
+                        if (localItem.discountedPrice != null) put("discounted_price", localItem.discountedPrice)
+                        if (localItem.storeId.isNotBlank()) put("store_id", localItem.storeId)
+                        if (!resolvedImageUrl.isNullOrBlank()) put("image_url", resolvedImageUrl)
+                    }
+                    res = api.upsertRow(
+                        tableName = "items",
+                        payload = corePayload,
                         authorization = bearer,
                         onConflict = conflictCol,
                     )

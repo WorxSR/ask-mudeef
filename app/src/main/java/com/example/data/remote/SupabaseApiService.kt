@@ -25,7 +25,7 @@ interface SupabaseApiService {
     suspend fun fetchTable(
         @Path("table") tableName: String,
         @Query("select") select: String = "*",
-        @Query("limit") limit: Int = 100,
+        @Query("limit") limit: Int = 1000,
     ): Response<List<Map<String, Any?>>>
 
     @POST("rest/v1/rpc/{fn}")

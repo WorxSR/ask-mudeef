@@ -479,8 +479,9 @@ class TenantOnboardingRepository(
             duplicateResolution = duplicateResolution,
             preferArabic = preferArabic,
         )
-        val total = parsed.candidates.size
-        val available = parsed.candidates.count { it.draft.isAvailable }
+        val uniqueCandidates = parsed.candidates.filterNot { it.duplicateWithinBatch }
+        val total = uniqueCandidates.size
+        val available = uniqueCandidates.count { it.draft.isAvailable }
         val offerCount = parsed.offerCount
         val categoryCount = parsed.categoryCount
         val dupCount = parsed.candidates.count { it.isDuplicate || it.duplicateWithinBatch }

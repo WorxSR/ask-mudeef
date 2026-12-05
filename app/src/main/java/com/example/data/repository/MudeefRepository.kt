@@ -181,15 +181,16 @@ class MudeefRepository(
                     )
                 }
 
-                val items = itemRows.mapNotNull { row ->
+                val rawMappedItems = itemRows.mapNotNull { row ->
                     SupabaseRecordMapper.mapItemRow(
                         row = row,
                         storeNameById = storeNameById,
                         categoryNameById = categoryNameById,
                     )
                 }
+                val items = com.example.data.util.CatalogImportParser.deduplicateCatalogItems(rawMappedItems)
 
-                val combined = stores + items
+                val combined = (stores + items).distinctBy { it.id }
                 CatalogType.entries.forEach { type ->
                     val ofType = combined.filter { it.type == type }.map { it.toEntity() }
                     dao.replaceCatalogByType(type.code, ofType)
