@@ -1,0 +1,931 @@
+import {useEffect, useMemo, useState} from 'react';
+import {type User} from '@supabase/supabase-js';
+import {
+  AlertCircle,
+  ArrowLeft,
+  Banknote,
+  Building2,
+  Check,
+  CheckCircle2,
+  CreditCard,
+  ExternalLink,
+  Globe,
+  Landmark,
+  Link2,
+  Loader2,
+  ShieldCheck,
+} from 'lucide-react';
+import {
+  type BilingualContent,
+  type Language,
+  type PlanTierId,
+} from '../content/translations';
+import {type BillingCycle} from '../lib/adminService';
+import {useCountry} from '../lib/countryContext';
+import {cleanId, getNationalIdRuleFromCountry, validateNationalId} from '../lib/nationalIdRules';
+import {
+  type BusinessType,
+  type SubscriberProfile,
+  type TenantOnboardingPayload,
+  type TenantRecord,
+  saveTenantProfileAndActivateProvider,
+} from '../lib/profileService';
+import {
+  BILLING_CYCLE_OPTIONS,
+  type SubscriptionPaymentMethod,
+  computeBillingCycleQuote,
+  createSubscriptionRequest,
+  getSubscriptionPaymentMethodLabel,
+  getSubscriptionPaymentMethodsForCountry,
+  recognizeSubscriptionRevenue,
+} from '../lib/subscriptionService';
+import {type TenantSubscriptionRow} from '../lib/adminService';
+import {BrandLogo} from './BrandLogo';
+
+interface ProviderOnboardingPageProps {
+  lang: Language;
+  onLanguageChange: (lang: Language) => void;
+  content: BilingualContent['providerOnboarding'];
+  plans: BilingualContent['pricing']['plans'];
+  initialPlan: PlanTierId;
+  user: User;
+  existingTenant: TenantRecord | null;
+  defaultEmail: string;
+  defaultPhone: string;
+  defaultManagerName: string;
+  onBackToWorkspace: () => void;
+  onCompleted: (result: {profile: SubscriberProfile; tenant: TenantRecord}) => void;
+}
+
+const PAYMENT_ICON: Record<SubscriptionPaymentMethod, typeof Link2> = {
+  payment_link: Link2,
+  knet: CreditCard,
+  bank_transfer: Landmark,
+  cash: Banknote,
+};
+
+export function ProviderOnboardingPage({
+  lang,
+  onLanguageChange,
+  content,
+  plans,
+  initialPlan,
+  user,
+  existingTenant,
+  defaultEmail,
+  defaultPhone,
+  defaultManagerName,
+  onBackToWorkspace,
+  onCompleted,
+}: ProviderOnboardingPageProps) {
+  const isAr = lang === 'ar';
+  const {country, countries} = useCountry();
+
+  const [countryCode, setCountryCode] = useState(
+    existingTenant?.countryCode || country.country_code,
+  );
+  const selectedCountry = useMemo(
+    () => countries.find((c) => c.country_code === countryCode) ?? country,
+    [countries, country, countryCode],
+  );
+  const idRule = useMemo(
+    () => getNationalIdRuleFromCountry(selectedCountry),
+    [selectedCountry],
+  );
+
+  // Step 1: Organization details ONLY
+  const [businessType, setBusinessType] = useState<BusinessType>(
+    existingTenant?.businessType ?? 'restaurant',
+  );
+  const [businessName, setBusinessName] = useState(
+    existingTenant?.businessName ?? '',
+  );
+  const [managerName, setManagerName] = useState(
+    existingTenant?.managerName || defaultManagerName,
+  );
+  const [managerCivilId, setManagerCivilId] = useState(
+    existingTenant?.managerCivilId && !existingTenant.managerCivilId.includes('•')
+      ? existingTenant.managerCivilId
+      : '',
+  );
+  const [commercialRegistration, setCommercialRegistration] = useState(
+    existingTenant?.commercialRegistration ?? '',
+  );
+
+  // Step 2: Plan, Billing Cycle & Payment Method (Default = payment_link / MyFatoorah)
+  const [selectedPlan, setSelectedPlan] = useState<PlanTierId>(
+    existingTenant?.planTier ?? initialPlan ?? 'silver',
+  );
+  const [billingCycle, setBillingCycle] = useState<BillingCycle>('monthly');
+  const [paymentMethod, setPaymentMethod] =
+    useState<SubscriptionPaymentMethod>('payment_link');
+  const [paymentReference, setPaymentReference] = useState('');
+
+  const countryPaymentMethods = useMemo(
+    () => getSubscriptionPaymentMethodsForCountry(selectedCountry),
+    [selectedCountry],
+  );
+
+  useEffect(() => {
+    if (!countryPaymentMethods.some((m) => m.id === paymentMethod)) {
+      setPaymentMethod('payment_link');
+    }
+  }, [countryPaymentMethods, paymentMethod]);
+
+  const quote = useMemo(
+    () => computeBillingCycleQuote(selectedCountry, selectedPlan, billingCycle),
+    [selectedCountry, selectedPlan, billingCycle],
+  );
+
+  const [saving, setSaving] = useState(false);
+  const [confirmingGateway, setConfirmingGateway] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  // Created pending subscription & saved tenant awaiting revenue recognition
+  const [pendingCheckout, setPendingCheckout] = useState<{
+    profile: SubscriberProfile;
+    tenant: TenantRecord;
+    subscription: TenantSubscriptionRow;
+  } | null>(null);
+
+  const formatMoney = (val: number) =>
+    `${val.toFixed(quote.decimals)} ${quote.currencyCode}`;
+
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setErrorMessage(null);
+
+    if (businessName.trim().length < 2) {
+      setErrorMessage(content.errors.businessName);
+      return;
+    }
+    if (managerName.trim().length < 2) {
+      setErrorMessage(content.errors.managerName);
+      return;
+    }
+    const cleanCivilId = cleanId(managerCivilId);
+    const keepingExistingCivilId =
+      Boolean(existingTenant?.managerCivilId) && managerCivilId.trim() === '';
+    if (!keepingExistingCivilId && !validateNationalId(managerCivilId, selectedCountry)) {
+      setErrorMessage(
+        isAr
+          ? `${idRule.fieldLabel_ar}: ${idRule.hint_ar}`
+          : `${idRule.fieldLabel_en}: ${idRule.hint_en}`,
+      );
+      return;
+    }
+    if (commercialRegistration.trim().length < 3) {
+      setErrorMessage(content.errors.commercialReg);
+      return;
+    }
+
+    const isZeroFreePlan = quote.totalWithVat <= 0;
+    const isEditingActiveExisting =
+      Boolean(existingTenant?.isActive) &&
+      existingTenant?.planTier === selectedPlan;
+
+    setSaving(true);
+    try {
+      const payload: TenantOnboardingPayload = {
+        countryCode,
+        businessType,
+        businessName: businessName.trim(),
+        managerName: managerName.trim(),
+        managerCivilId: keepingExistingCivilId ? '' : cleanCivilId,
+        commercialRegistration: commercialRegistration.trim(),
+        whatsappBusinessNumber: existingTenant?.whatsappBusinessNumber || defaultPhone || '',
+        notificationEmail: existingTenant?.notificationEmail || defaultEmail || '',
+        activateImmediately: isZeroFreePlan || isEditingActiveExisting,
+      };
+
+      const saved = await saveTenantProfileAndActivateProvider(
+        user,
+        payload,
+        selectedPlan,
+        existingTenant,
+        country.country_code,
+      );
+
+      // If simply editing organization profile of an already active tenant on same plan
+      if (isEditingActiveExisting) {
+        onCompleted(saved);
+        return;
+      }
+
+      // Record subscription contract in tenant_subscriptions
+      const sub = await createSubscriptionRequest({
+        ownerId: user.id,
+        tenantId: saved.tenant.id ?? null,
+        businessName: saved.tenant.businessName,
+        country: selectedCountry,
+        planTier: selectedPlan,
+        billingCycle,
+        paymentMethod,
+        actionType: 'initial',
+        amountDue: quote.totalWithVat,
+        baseAmount: quote.grossSubtotal,
+        discountPct: quote.cycleDiscountPct,
+        discountAmount: quote.cycleDiscountAmount,
+        paymentReference: paymentReference.trim(),
+      });
+
+      if (isZeroFreePlan) {
+        onCompleted(saved);
+        return;
+      }
+
+      // Paid plan -> MUST remain inactive until revenue is recognized!
+      setPendingCheckout({
+        profile: saved.profile,
+        tenant: saved.tenant,
+        subscription: sub,
+      });
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : isAr
+            ? 'تعذر حفظ بيانات المنشأة وطلب الاشتراك.'
+            : 'Unable to save organization & subscription request.',
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleConfirmOnlineGatewayPayment = async () => {
+    if (!pendingCheckout) return;
+    setConfirmingGateway(true);
+    setErrorMessage(null);
+    try {
+      await recognizeSubscriptionRevenue({
+        subscription: pendingCheckout.subscription,
+        tenantId: pendingCheckout.tenant.id,
+        ownerId: user.id,
+        country: selectedCountry,
+        paymentMethod,
+        paymentReference:
+          paymentReference.trim() ||
+          `PAY-${Date.now().toString().slice(-8)}`,
+        recognizedByUserId: user.id,
+      });
+
+      const activatedTenant: TenantRecord = {
+        ...pendingCheckout.tenant,
+        planTier: pendingCheckout.subscription.plan_tier,
+        isActive: true,
+        onboardingTasks: {
+          ...(pendingCheckout.tenant.onboardingTasks ?? {}),
+          payment_verified: true,
+        },
+      };
+      const activatedProfile: SubscriberProfile = {
+        ...pendingCheckout.profile,
+        role: 'provider',
+        isReceivingOrders: true,
+      };
+      onCompleted({profile: activatedProfile, tenant: activatedTenant});
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : isAr
+            ? 'تعذر تأكيد الدفع وتفعيل الاشتراك.'
+            : 'Failed to confirm payment & recognize revenue.',
+      );
+    } finally {
+      setConfirmingGateway(false);
+    }
+  };
+
+  const canInstantGateway =
+    paymentMethod === 'payment_link' || paymentMethod === 'knet';
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      <header className="border-b border-slate-200 bg-white">
+        <div className="mx-auto flex max-w-[1200px] items-center justify-between gap-6 px-6 py-3 lg:px-8">
+          <button
+            type="button"
+            onClick={onBackToWorkspace}
+            className="inline-flex cursor-pointer items-center gap-2 text-sm font-semibold text-slate-700 transition-colors hover:text-slate-900 whitespace-nowrap shrink-0"
+          >
+            <ArrowLeft
+              className="h-4 w-4 rtl:rotate-180"
+              aria-hidden="true"
+            />
+            <span>{content.backToWorkspace}</span>
+          </button>
+
+          <BrandLogo variant="header" />
+
+          <div
+            role="group"
+            aria-label="Language switch"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1 shrink-0"
+          >
+            <Globe className="mx-1 h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+            <button
+              type="button"
+              aria-pressed={lang === 'ar'}
+              onClick={() => onLanguageChange('ar')}
+              className={`min-h-[32px] cursor-pointer rounded-md px-2.5 py-1 text-xs font-semibold ${
+                lang === 'ar'
+                  ? 'bg-emerald-800 text-white'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              العربية
+            </button>
+            <button
+              type="button"
+              aria-pressed={lang === 'en'}
+              onClick={() => onLanguageChange('en')}
+              className={`min-h-[32px] cursor-pointer rounded-md px-2.5 py-1 text-xs font-semibold ${
+                lang === 'en'
+                  ? 'bg-emerald-800 text-white'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              English
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-[980px] px-6 py-10 lg:px-8 lg:py-12">
+        <div className="max-w-2xl">
+          <p className="text-xs font-semibold tracking-wide text-emerald-800">
+            {content.kicker}
+          </p>
+          <h1 className="mt-2 font-display text-[clamp(1.75rem,3vw,2.35rem)] leading-tight font-bold tracking-tight text-slate-900 text-balance">
+            {isAr
+              ? 'تسجيل المنشأة وتحديد باقة الاشتراك.'
+              : 'Organization Setup & Subscription Plan.'}
+          </h1>
+          <p className="mt-3 text-sm leading-relaxed text-slate-600 lg:text-[15px]">
+            {isAr
+              ? 'أكمل بيانات المنشأة ثم اختر الباقة وطريقة الدفع المناسبة. يتم تفعيل الخدمة وإعدادات الكتالوج والوكيل الذكي فور التعرف على الإيراد المدفوع.'
+              : 'Enter your organization details, then choose your subscription plan and payment method. Your service and dashboard controls activate automatically once payment revenue is confirmed.'}
+          </p>
+        </div>
+
+        {/* Pending Payment / Revenue Recognition Step (after form submit for paid plans) */}
+        {pendingCheckout ? (
+          <section className="mt-8 rounded-2xl border border-emerald-200 bg-white p-6 shadow-sm lg:p-8 space-y-6">
+            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
+              <div>
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-bold text-amber-900">
+                  {isAr ? 'بانتظار تأكيد الإيراد لتفعيل الاشتراك' : 'Awaiting Payment Recognition'}
+                </span>
+                <h2 className="mt-3 font-display text-xl font-bold text-slate-900">
+                  {isAr
+                    ? `تم تسجيل طلب اشتراك "${pendingCheckout.tenant.businessName}"`
+                    : `Subscription Request Logged for "${pendingCheckout.tenant.businessName}"`}
+                </h2>
+                <p className="mt-1 text-xs text-slate-600">
+                  {isAr
+                    ? 'لن يتم تفعيل استقبال الطلبات أو الباقة المدفوعة قبل تأكيد استلام المبلغ وتسجيل الفاتورة بحساب المنصة.'
+                    : 'Order reception and paid plan features remain paused until payment revenue is confirmed and invoiced to the Platform Admin ledger.'}
+                </p>
+              </div>
+              <div className="text-end">
+                <p className="text-[11px] font-semibold text-slate-500">
+                  {isAr ? 'المبلغ المستحق' : 'Total Due'}
+                </p>
+                <p className="font-mono text-2xl font-extrabold text-emerald-800">
+                  {formatMoney(Number(pendingCheckout.subscription.amount))}
+                </p>
+                <p className="font-mono text-[11px] text-slate-500">
+                  Ref: {pendingCheckout.subscription.contract_ref}
+                </p>
+              </div>
+            </div>
+
+            {errorMessage && (
+              <div
+                role="alert"
+                className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-700" />
+                <span>{errorMessage}</span>
+              </div>
+            )}
+
+            {canInstantGateway ? (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-5 space-y-4">
+                <div className="flex items-start gap-3">
+                  <Link2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-800" />
+                  <div className="min-w-0 flex-1">
+                    <h3 className="text-sm font-bold text-emerald-950">
+                      {getSubscriptionPaymentMethodLabel(paymentMethod, selectedCountry, lang)}
+                    </h3>
+                    <p className="mt-1 text-xs text-emerald-900">
+                      {isAr
+                        ? 'اضغط على زر تأكيد السداد أدناه لإتمام عملية الدفع والاعتراف بالإيراد وتفعيل الاشتراك وإصدار فاتورة المنصة فوراً.'
+                        : 'Confirm payment below to settle revenue, issue the Platform Admin invoice, and activate your subscription immediately.'}
+                    </p>
+                    {pendingCheckout.subscription.payment_link_url && (
+                      <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-emerald-200 bg-white px-3 py-2 text-xs">
+                        <span className="font-mono text-slate-600 truncate max-w-md" dir="ltr">
+                          {pendingCheckout.subscription.payment_link_url}
+                        </span>
+                        <span className="inline-flex items-center gap-1 font-semibold text-emerald-800">
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          {isAr ? 'رابط دفع جاهز' : 'Link Ready'}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    disabled={confirmingGateway}
+                    onClick={() => void handleConfirmOnlineGatewayPayment()}
+                    className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-lg bg-emerald-800 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-900 disabled:opacity-60"
+                  >
+                    {confirmingGateway ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="h-4 w-4" />
+                    )}
+                    <span>
+                      {isAr
+                        ? `دفع ${formatMoney(Number(pendingCheckout.subscription.amount))} وتأكيد الإيراد وتفعيل الخدمة الآن`
+                        : `Pay ${formatMoney(Number(pendingCheckout.subscription.amount))} & Activate Service Now`}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onCompleted({
+                        profile: pendingCheckout.profile,
+                        tenant: pendingCheckout.tenant,
+                      })
+                    }
+                    className="inline-flex min-h-[44px] cursor-pointer items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    {isAr
+                      ? 'متابعة للوحة المنشأة (تبقى الخدمة معلقة لحين الدفع)'
+                      : 'Go to Dashboard (Service Stays Paused Until Paid)'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-5 space-y-4">
+                <div className="flex items-start gap-3">
+                  <Landmark className="mt-0.5 h-5 w-5 shrink-0 text-amber-800" />
+                  <div>
+                    <h3 className="text-sm font-bold text-amber-950">
+                      {paymentMethod === 'bank_transfer'
+                        ? isAr
+                          ? 'طلب اشتراك بانتظار تأكيد التحويل البنكي'
+                          : 'Awaiting Bank Transfer Verification'
+                        : isAr
+                          ? 'طلب اشتراك بانتظار تأكيد التحصيل النقدي (كاش)'
+                          : 'Awaiting Cash Receipt Verification'}
+                    </h3>
+                    <p className="mt-1 text-xs leading-relaxed text-amber-900">
+                      {isAr
+                        ? 'تم تسجيل الاشتراك في جدول الاشتراكات بحالة "بانتظار تأكيد الإيراد". بمجرد استلام المبلغ واعتماده من إدارة المنصة، سيتم تفعيل الباقة وإصدار الفاتورة تلقائياً.'
+                        : 'Your subscription request has been logged as Pending Payment. Once Platform Admin verifies receipt of funds, your service will activate automatically.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onCompleted({
+                      profile: pendingCheckout.profile,
+                      tenant: pendingCheckout.tenant,
+                    })
+                  }
+                  className="inline-flex min-h-[44px] cursor-pointer items-center justify-center rounded-lg bg-slate-900 px-5 py-2.5 text-xs font-bold text-white hover:bg-slate-800"
+                >
+                  {isAr
+                    ? 'الدخول للوحة المنشأة ومتابعة حالة التفعيل'
+                    : 'Open Provider Dashboard & Track Activation'}
+                </button>
+              </div>
+            )}
+          </section>
+        ) : (
+          <form onSubmit={handleSubmit} noValidate className="mt-8 space-y-6">
+            {errorMessage && (
+              <div
+                role="alert"
+                className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+              >
+                <AlertCircle
+                  className="mt-0.5 h-4 w-4 shrink-0 text-red-700"
+                  aria-hidden="true"
+                />
+                <span>{errorMessage}</span>
+              </div>
+            )}
+
+            {/* Step 01: Business Entity Details ONLY */}
+            <section className="rounded-xl border border-slate-200 bg-white p-6 lg:p-8">
+              <div className="flex items-center gap-2.5">
+                <Building2 className="h-5 w-5 text-emerald-800" aria-hidden="true" />
+                <h2 className="font-display text-lg font-bold text-slate-900">
+                  {content.section1Title}
+                </h2>
+              </div>
+              <p className="mt-1 text-xs text-slate-600">{content.section1Desc}</p>
+
+              <div className="mt-5">
+                <span className="block text-xs font-semibold text-slate-700">
+                  {content.businessTypeLabel}
+                </span>
+                <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {content.businessTypes.map((bt) => {
+                    const active = businessType === bt.id;
+                    return (
+                      <button
+                        key={bt.id}
+                        type="button"
+                        onClick={() => setBusinessType(bt.id)}
+                        className={`min-h-[42px] cursor-pointer rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                          active
+                            ? 'border-emerald-800 bg-emerald-800 text-white'
+                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {bt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="sm:col-span-2">
+                  <label
+                    htmlFor="tenant-country-code"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    {content.countryLabel}
+                  </label>
+                  <select
+                    id="tenant-country-code"
+                    value={countryCode}
+                    onChange={(e) => setCountryCode(e.target.value)}
+                    className="mt-1.5 min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-emerald-800 focus:outline-none focus:ring-1 focus:ring-emerald-800"
+                  >
+                    {(countries.length > 0 ? countries : [country]).map((c) => (
+                      <option key={c.country_code} value={c.country_code}>
+                        {c.flag_emoji}{' '}
+                        {isAr ? c.country_name_ar : c.country_name_en} (
+                        {c.country_code})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="tenant-business-name"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    {content.businessNameLabel}
+                  </label>
+                  <input
+                    id="tenant-business-name"
+                    type="text"
+                    required
+                    value={businessName}
+                    onChange={(e) => setBusinessName(e.target.value)}
+                    placeholder={content.businessNamePlaceholder}
+                    className="mt-1.5 min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-800 focus:outline-none focus:ring-1 focus:ring-emerald-800"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="tenant-manager-name"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    {content.managerNameLabel}
+                  </label>
+                  <input
+                    id="tenant-manager-name"
+                    type="text"
+                    required
+                    value={managerName}
+                    onChange={(e) => setManagerName(e.target.value)}
+                    placeholder={content.managerNamePlaceholder}
+                    className="mt-1.5 min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-800 focus:outline-none focus:ring-1 focus:ring-emerald-800"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="tenant-civil-id"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    {isAr ? idRule.fieldLabel_ar : idRule.fieldLabel_en}
+                    {existingTenant?.managerCivilId?.includes('•') && (
+                      <span
+                        dir="ltr"
+                        className="ms-2 font-mono text-[11px] text-emerald-800"
+                      >
+                        ({existingTenant.managerCivilId})
+                      </span>
+                    )}
+                  </label>
+                  <input
+                    id="tenant-civil-id"
+                    type="text"
+                    inputMode={idRule.inputMode}
+                    dir="ltr"
+                    maxLength={idRule.maxLength}
+                    required={!existingTenant?.managerCivilId}
+                    value={managerCivilId}
+                    onChange={(e) => setManagerCivilId(e.target.value)}
+                    placeholder={isAr ? idRule.placeholder_ar : idRule.placeholder_en}
+                    className="mt-1.5 min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-start font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-800 focus:outline-none focus:ring-1 focus:ring-emerald-800"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-400">
+                    {isAr ? idRule.hint_ar : idRule.hint_en}
+                  </p>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="tenant-cr"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    {content.commercialRegLabel}
+                  </label>
+                  <input
+                    id="tenant-cr"
+                    type="text"
+                    dir="ltr"
+                    required
+                    value={commercialRegistration}
+                    onChange={(e) => setCommercialRegistration(e.target.value)}
+                    placeholder={content.commercialRegPlaceholder}
+                    className="mt-1.5 min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-start font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-800 focus:outline-none focus:ring-1 focus:ring-emerald-800"
+                  />
+                </div>
+              </div>
+
+              <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-700">
+                {isAr
+                  ? 'ملاحظة: يتم إدارة الفروع وربط الكاشير (POS) والكتالوج وكذلك بيانات اعتماد الوكيل الذكي والصلاحيات التشغيلية مباشرة من لوحة تحكم المنشأة أو مدير المنصة بعد التفعيل.'
+                  : 'Note: Branch & POS/Catalog setup as well as AI Agent Credentials & Operational Capabilities are managed directly inside the Provider Dashboard or by Platform Admin after activation.'}
+              </div>
+            </section>
+
+            {/* Step 02: Subscription Plan, Billing Cycle & Payment Method */}
+            <section className="rounded-xl border border-slate-200 bg-white p-6 lg:p-8 space-y-6">
+              <div>
+                <h2 className="font-display text-lg font-bold text-slate-900">
+                  {isAr
+                    ? '02. تحديد باقة الاشتراك وطريقة السداد'
+                    : '02. Subscription Plan & Payment Method'}
+                </h2>
+                <p className="mt-1 text-xs text-slate-600">
+                  {isAr
+                    ? 'يتم تسجيل طلب الاشتراك في جدول الاشتراكات ولا يُفعّل للمنشأة إلا بعد التعرف على الإيراد المدفوع.'
+                    : 'Your plan is recorded in the subscriptions ledger and activates only after payment revenue is confirmed.'}
+                </p>
+              </div>
+
+              {/* Plan Tier Selector */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {plans.map((p) => {
+                  const active = selectedPlan === p.id;
+                  const monthlyQuote = computeBillingCycleQuote(
+                    selectedCountry,
+                    p.id,
+                    'monthly',
+                  );
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setSelectedPlan(p.id)}
+                      className={`flex flex-col justify-between rounded-xl border p-4 text-start transition cursor-pointer ${
+                        active
+                          ? 'border-emerald-800 bg-emerald-50/70 ring-2 ring-emerald-800/20'
+                          : 'border-slate-200 bg-white hover:border-slate-300'
+                      }`}
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-display text-sm font-bold text-slate-900">
+                            {p.name}
+                          </span>
+                          {active && (
+                            <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-emerald-800 text-white">
+                              <Check className="h-3 w-3" />
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-2 font-mono text-lg font-extrabold text-emerald-800">
+                          {monthlyQuote.monthlyPrice <= 0
+                            ? isAr
+                              ? 'مجاني'
+                              : 'Free'
+                            : formatMoney(monthlyQuote.monthlyPrice)}
+                          {monthlyQuote.monthlyPrice > 0 && (
+                            <span className="ms-1 font-sans text-[11px] font-normal text-slate-500">
+                              / {isAr ? 'شهر' : 'mo'}
+                            </span>
+                          )}
+                        </p>
+                        <p className="mt-2 text-[11px] leading-relaxed text-slate-600">
+                          {p.highlights}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Billing Cycle */}
+              <div>
+                <span className="block text-xs font-semibold text-slate-700">
+                  {isAr ? 'مدة دورة الفوترة' : 'Billing Cycle'}
+                </span>
+                <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {BILLING_CYCLE_OPTIONS.map((c) => {
+                    const active = billingCycle === c.id;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => setBillingCycle(c.id)}
+                        className={`min-h-[42px] cursor-pointer rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                          active
+                            ? 'border-emerald-800 bg-emerald-800 text-white'
+                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {isAr ? c.labelAr : c.labelEn}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Payment Method Selector (Dynamic per Country Gateway; Default: payment_link) */}
+              <div>
+                <span className="block text-xs font-semibold text-slate-700">
+                  {isAr
+                    ? `طريقة سداد الاشتراك (${selectedCountry.country_name_ar} — الافتراضي: ${selectedCountry.payment_gateway_label_ar})`
+                    : `Payment Method (${selectedCountry.country_name_en} — Default: ${selectedCountry.payment_gateway_label_en})`}
+                </span>
+                <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {getSubscriptionPaymentMethodsForCountry(selectedCountry).map((pm) => {
+                    const Icon = PAYMENT_ICON[pm.id];
+                    const active = paymentMethod === pm.id;
+                    return (
+                      <label
+                        key={pm.id}
+                        className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3.5 transition ${
+                          active
+                            ? 'border-emerald-800 bg-emerald-50/70'
+                            : 'border-slate-200 bg-white hover:bg-slate-50'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="onboarding-payment-method"
+                          value={pm.id}
+                          checked={active}
+                          onChange={() => setPaymentMethod(pm.id)}
+                          className="mt-1 h-4 w-4 accent-emerald-800"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+                            <Icon className="h-4 w-4 text-emerald-800 shrink-0" />
+                            <span>{isAr ? pm.labelAr : pm.labelEn}</span>
+                          </div>
+                          <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
+                            {isAr ? pm.descAr : pm.descEn}
+                          </p>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+
+                {(paymentMethod === 'bank_transfer' || paymentMethod === 'cash') && (
+                  <div className="mt-3">
+                    <label
+                      htmlFor="sub-payment-ref"
+                      className="block text-xs font-semibold text-slate-700"
+                    >
+                      {isAr
+                        ? 'رقم مرجع التحويل / سند القبض (اختياري الآن)'
+                        : 'Transfer / Receipt Reference (optional now)'}
+                    </label>
+                    <input
+                      id="sub-payment-ref"
+                      type="text"
+                      dir="ltr"
+                      value={paymentReference}
+                      onChange={(e) => setPaymentReference(e.target.value)}
+                      placeholder={
+                        paymentMethod === 'bank_transfer'
+                          ? 'IBAN-REF-90211'
+                          : 'CASH-RCPT-104'
+                      }
+                      className="mt-1.5 min-h-[42px] w-full max-w-md rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-start font-mono text-sm text-slate-900"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Financial Summary Box */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2 text-xs">
+                <div className="flex items-center justify-between text-slate-600">
+                  <span>{isAr ? 'قيمة الباقة الأساسية' : 'Base Plan Subtotal'}</span>
+                  <span className="font-mono font-semibold text-slate-900">
+                    {formatMoney(quote.grossSubtotal)}
+                  </span>
+                </div>
+                {quote.cycleDiscountAmount > 0 && (
+                  <div className="flex items-center justify-between text-emerald-800">
+                    <span>
+                      {isAr
+                        ? `خصم دورة الفوترة (${quote.cycleDiscountPct}%)`
+                        : `Billing Cycle Discount (${quote.cycleDiscountPct}%)`}
+                    </span>
+                    <span className="font-mono font-semibold">
+                      -{formatMoney(quote.cycleDiscountAmount)}
+                    </span>
+                  </div>
+                )}
+                {quote.vatPct > 0 && (
+                  <div className="flex items-center justify-between text-slate-600">
+                    <span>
+                      {isAr
+                        ? `ضريبة القيمة المضافة (${quote.vatPct}%)`
+                        : `VAT (${quote.vatPct}%)`}
+                    </span>
+                    <span className="font-mono font-semibold text-slate-900">
+                      {formatMoney(quote.vatAmount)}
+                    </span>
+                  </div>
+                )}
+                <div className="flex items-center justify-between border-t border-slate-200 pt-2 text-sm font-bold text-slate-900">
+                  <span>{isAr ? 'الإجمالي المستحق للاعتراف بالإيراد' : 'Net Payable for Activation'}</span>
+                  <span className="font-mono text-emerald-800">
+                    {quote.totalWithVat <= 0
+                      ? isAr
+                        ? `${formatMoney(0)} (تفعيل مجاني فوري)`
+                        : `${formatMoney(0)} (Instant Free Activation)`
+                      : formatMoney(quote.totalWithVat)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 text-xs text-slate-500">
+                <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-800" aria-hidden="true" />
+                <span>
+                  {isAr
+                    ? 'يتم حفظ جميع الفواتير وإيرادات الاشتراكات في جدول الفواتير لصالح حساب منصة مُضيف.'
+                    : 'All subscription invoices and revenue entries are recorded to the Platform Admin ledger.'}
+                </span>
+              </div>
+            </section>
+
+            <div className="flex flex-wrap items-center justify-end gap-4">
+              <button
+                type="button"
+                onClick={onBackToWorkspace}
+                className="min-h-[44px] cursor-pointer rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                {content.backToWorkspace}
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="min-h-[44px] cursor-pointer rounded-lg bg-emerald-800 px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-emerald-900 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {saving
+                  ? isAr
+                    ? 'جاري التسجيل...'
+                    : 'Saving...'
+                  : quote.totalWithVat <= 0
+                    ? isAr
+                      ? 'حفظ البيانات وتفعيل الباقة البرونزية'
+                      : 'Save & Activate Free Bronze Plan'
+                    : isAr
+                      ? 'تسجيل المنشأة والانتقال لتأكيد الدفع'
+                      : 'Save Organization & Proceed to Payment'}
+              </button>
+            </div>
+          </form>
+        )}
+      </main>
+    </div>
+  );
+}

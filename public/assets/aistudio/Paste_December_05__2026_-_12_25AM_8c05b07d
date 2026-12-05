@@ -1,0 +1,1769 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as XLSX from 'xlsx';
+import {
+  AlertCircle,
+  ArrowDownCircle,
+  ArrowUpCircle,
+  Banknote,
+  Calendar,
+  CheckCircle2,
+  CreditCard,
+  Download,
+  ExternalLink,
+  FileSpreadsheet,
+  FileText,
+  History,
+  Landmark,
+  Link2,
+  Loader2,
+  Receipt,
+  RefreshCw,
+  ShieldCheck,
+  Wallet,
+  X,
+} from 'lucide-react';
+import {
+  type BilingualContent,
+  type Language,
+  type PlanTierId,
+} from '../content/translations';
+import {
+  type BillingCycle,
+  type CountrySettings,
+  type TenantSubscriptionRow,
+} from '../lib/adminService';
+import { renderMultiPageDocumentPdf, triggerDownload } from '../lib/contractExport';
+import { type TenantRecord } from '../lib/profileService';
+import {
+  BILLING_CYCLE_OPTIONS,
+  PLAN_RANK,
+  type SubscriptionPaymentMethod,
+  type TenantWalletTransaction,
+  computeDowngradeSettlementQuote,
+  computeSubscriptionProgress,
+  computeUpgradeQuote,
+  createSubscriptionRequest,
+  executePlanDowngradeWithDebitNote,
+  getSubscriptionPaymentMethodLabel,
+  getSubscriptionPaymentMethodsForCountry,
+  loadProviderBillingState,
+  recognizeSubscriptionRevenue,
+} from '../lib/subscriptionService';
+import {
+  type FinancialDocumentRow,
+  getDocTypeLabels,
+} from '../lib/tenantFinancialService';
+
+interface ProviderSubscriptionPanelProps {
+  ownerId: string;
+  tenant: TenantRecord;
+  country: CountrySettings;
+  plans: BilingualContent['pricing']['plans'];
+  lang: Language;
+  onTenantUpdated: (
+    nextTenant: TenantRecord,
+    profilePatch?: { isReceivingOrders: boolean },
+  ) => void;
+}
+
+type HistoryFilterPreset = '1m' | '3m' | 'custom' | 'all';
+
+const PAYMENT_ICON: Record<SubscriptionPaymentMethod, typeof Link2> = {
+  payment_link: Link2,
+  knet: CreditCard,
+  bank_transfer: Landmark,
+  cash: Banknote,
+};
+
+function toDateInputValue(d: Date): string {
+  const yr = d.getFullYear();
+  const mo = String(d.getMonth() + 1).padStart(2, '0');
+  const dy = String(d.getDate()).padStart(2, '0');
+  return `${yr}-${mo}-${dy}`;
+}
+
+function escapeCsvCell(value: string | number | null | undefined): string {
+  const raw = String(value ?? '');
+  // Guard against spreadsheet formula injection
+  const safe = /^[=+\-@]/.test(raw) ? `'${raw}` : raw;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+export function ProviderSubscriptionPanel({
+  ownerId,
+  tenant,
+  country,
+  plans,
+  lang,
+  onTenantUpdated,
+}: ProviderSubscriptionPanelProps) {
+  const isAr = lang === 'ar';
+  const decimals = country.currency_decimals ?? 3;
+  const currencyCode = country.currency_code || 'KWD';
+
+  const [loading, setLoading] = useState(true);
+  const [subscriptions, setSubscriptions] = useState<TenantSubscriptionRow[]>([]);
+  const [platformDocs, setPlatformDocs] = useState<FinancialDocumentRow[]>([]);
+  const [walletBalance, setWalletBalance] = useState<number>(tenant.walletBalance ?? 0);
+  const [walletTransactions, setWalletTransactions] = useState<TenantWalletTransaction[]>([]);
+  const [showWalletHistory, setShowWalletHistory] = useState(false);
+  const [notice, setNotice] = useState<{ ok: boolean; msg: string } | null>(null);
+
+  // Modals & busy states
+  const [confirmingPending, setConfirmingPending] = useState(false);
+  const [showUpgradeModal, setShowUpgradeModal] = useState(false);
+  const [showDowngradeModal, setShowDowngradeModal] = useState(false);
+  const [showHistoryModal, setShowHistoryModal] = useState(false);
+  const [submittingAction, setSubmittingAction] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
+  const historyPrintRef = useRef<HTMLDivElement | null>(null);
+
+  // Historical export filter state
+  const [historyPreset, setHistoryPreset] = useState<HistoryFilterPreset>('3m');
+  const [historyFromDate, setHistoryFromDate] = useState<string>(() => {
+    const d = new Date();
+    d.setMonth(d.getMonth() - 3);
+    return toDateInputValue(d);
+  });
+  const [historyToDate, setHistoryToDate] = useState<string>(() =>
+    toDateInputValue(new Date()),
+  );
+
+  // Latest / active subscription resolution
+  const latestSub = useMemo(() => subscriptions[0] ?? null, [subscriptions]);
+  const activeSub = useMemo(
+    () => subscriptions.find((s) => s.status === 'active') ?? null,
+    [subscriptions],
+  );
+  const pendingSub = useMemo(
+    () =>
+      subscriptions.find(
+        (s) => s.status === 'pending_payment' || s.status === 'pending_signature',
+      ) ?? null,
+    [subscriptions],
+  );
+  const displaySub = activeSub ?? latestSub ?? pendingSub ?? null;
+  const effectivePlanTier: PlanTierId = activeSub?.plan_tier ?? tenant.planTier;
+
+  // Upgrade modal state
+  const higherPlans = useMemo(
+    () => plans.filter((p) => PLAN_RANK[p.id] > PLAN_RANK[effectivePlanTier]),
+    [plans, effectivePlanTier],
+  );
+  const [upgradeTargetPlan, setUpgradeTargetPlan] = useState<PlanTierId>(
+    higherPlans[0]?.id ?? 'platinum',
+  );
+  const [upgradeCycle, setUpgradeCycle] = useState<BillingCycle>('monthly');
+  const [upgradePaymentMethod, setUpgradePaymentMethod] =
+    useState<SubscriptionPaymentMethod>('payment_link');
+  const [upgradePaymentRef, setUpgradePaymentRef] = useState('');
+  const [useWalletCredit, setUseWalletCredit] = useState(true);
+
+  // Downgrade modal state (any lower plan: gold -> silver/bronze, silver -> bronze, platinum -> gold/silver/bronze)
+  const lowerPlans = useMemo(
+    () => plans.filter((p) => PLAN_RANK[p.id] < PLAN_RANK[effectivePlanTier]),
+    [plans, effectivePlanTier],
+  );
+  const [downgradeTargetPlan, setDowngradeTargetPlan] = useState<PlanTierId>(
+    lowerPlans[lowerPlans.length - 1]?.id ?? 'bronze',
+  );
+  const [downgradeCycle, setDowngradeCycle] = useState<BillingCycle>('monthly');
+
+  useEffect(() => {
+    if (higherPlans.length > 0 && !higherPlans.some((p) => p.id === upgradeTargetPlan)) {
+      setUpgradeTargetPlan(higherPlans[0].id);
+    }
+  }, [higherPlans, upgradeTargetPlan]);
+
+  useEffect(() => {
+    if (lowerPlans.length > 0 && !lowerPlans.some((p) => p.id === downgradeTargetPlan)) {
+      setDowngradeTargetPlan(lowerPlans[lowerPlans.length - 1].id);
+    }
+  }, [lowerPlans, downgradeTargetPlan]);
+
+  const reloadBilling = useCallback(async () => {
+    setLoading(true);
+    try {
+      const state = await loadProviderBillingState({
+        ownerId,
+        tenantId: tenant.id ?? null,
+        businessName: tenant.businessName,
+      });
+      setSubscriptions(state.subscriptions);
+      setPlatformDocs(state.platformDocs);
+      setWalletBalance(state.walletBalance);
+      setWalletTransactions(state.walletTransactions);
+    } finally {
+      setLoading(false);
+    }
+  }, [ownerId, tenant.id, tenant.businessName]);
+
+  useEffect(() => {
+    void reloadBilling();
+  }, [reloadBilling]);
+
+  const pendingWalletCredit = useMemo(
+    () =>
+      Number(
+        walletTransactions
+          .filter((tx) => tx.status === 'pending_settlement' && tx.amount > 0)
+          .reduce((acc, tx) => acc + Number(tx.amount || 0), 0)
+          .toFixed(decimals),
+      ),
+    [walletTransactions, decimals],
+  );
+
+  const progress = useMemo(
+    () => computeSubscriptionProgress(displaySub, decimals),
+    [displaySub, decimals],
+  );
+
+  const openPlatformNotes = useMemo(
+    () =>
+      platformDocs.filter(
+        (d) =>
+          d.status === 'posted' &&
+          (d.doc_type === 'credit_note' || d.doc_type === 'debit_note'),
+      ),
+    [platformDocs],
+  );
+
+  const upgradeQuote = useMemo(
+    () =>
+      computeUpgradeQuote({
+        country,
+        targetPlan: upgradeTargetPlan,
+        billingCycle: upgradeCycle,
+        activeSub,
+        openPlatformNotes,
+      }),
+    [country, upgradeTargetPlan, upgradeCycle, activeSub, openPlatformNotes],
+  );
+
+  const downgradeQuote = useMemo(
+    () =>
+      computeDowngradeSettlementQuote({
+        country,
+        activeSub,
+        targetPlan: downgradeTargetPlan,
+        billingCycle: downgradeTargetPlan === 'bronze' ? 'yearly' : downgradeCycle,
+      }),
+    [country, activeSub, downgradeTargetPlan, downgradeCycle],
+  );
+
+  // Filtered historical subscriptions for download
+  const filteredHistorySubs = useMemo(() => {
+    const now = new Date();
+    let rangeStartMs: number | null = null;
+    let rangeEndMs: number | null = null;
+
+    if (historyPreset === '1m') {
+      const d = new Date(now);
+      d.setMonth(d.getMonth() - 1);
+      d.setHours(0, 0, 0, 0);
+      rangeStartMs = d.getTime();
+      rangeEndMs = now.getTime() + 86400000;
+    } else if (historyPreset === '3m') {
+      const d = new Date(now);
+      d.setMonth(d.getMonth() - 3);
+      d.setHours(0, 0, 0, 0);
+      rangeStartMs = d.getTime();
+      rangeEndMs = now.getTime() + 86400000;
+    } else if (historyPreset === 'custom') {
+      if (historyFromDate) {
+        rangeStartMs = new Date(`${historyFromDate}T00:00:00`).getTime();
+      }
+      if (historyToDate) {
+        rangeEndMs = new Date(`${historyToDate}T23:59:59.999`).getTime();
+      }
+    }
+
+    return subscriptions.filter((sub) => {
+      const ts = new Date(sub.created_at || sub.starts_at).getTime();
+      if (Number.isNaN(ts)) return true;
+      if (rangeStartMs !== null && ts < rangeStartMs) return false;
+      if (rangeEndMs !== null && ts > rangeEndMs) return false;
+      return true;
+    });
+  }, [subscriptions, historyPreset, historyFromDate, historyToDate]);
+
+  const countryPaymentMethods = useMemo(
+    () => getSubscriptionPaymentMethodsForCountry(country),
+    [country],
+  );
+
+  const formatMoney = (val: number) => `${val.toFixed(decimals)} ${currencyCode}`;
+
+  const paymentMethodLabel = (pm?: SubscriptionPaymentMethod | string | null) =>
+    getSubscriptionPaymentMethodLabel(pm, country, lang);
+
+  const subscriptionStatusLabel = (status: TenantSubscriptionRow['status']) => {
+    switch (status) {
+      case 'active':
+        return isAr ? 'نشط ومفعّل' : 'Active';
+      case 'pending_payment':
+      case 'pending_signature':
+        return isAr ? 'بانتظار السداد' : 'Pending Payment';
+      case 'expired':
+        return isAr ? 'منتهي' : 'Expired';
+      case 'cancelled':
+        return isAr ? 'تمت تسويته / ملغى' : 'Superseded / Cancelled';
+      default:
+        return status;
+    }
+  };
+
+  const actionTypeLabel = (act?: TenantSubscriptionRow['action_type']) => {
+    switch (act) {
+      case 'upgrade':
+        return isAr ? 'ترقية باقة' : 'Upgrade';
+      case 'downgrade_refund':
+        return isAr ? 'تخفيض باقة / ديبت نوت' : 'Downgrade / Debit Note';
+      case 'renewal':
+        return isAr ? 'تجديد' : 'Renewal';
+      default:
+        return isAr ? 'اشتراك جديد' : 'Initial';
+    }
+  };
+
+  // Circular SVG Ring calculations
+  const radius = 64;
+  const circumference = 2 * Math.PI * radius;
+  const strokeOffset =
+    circumference -
+    (Math.max(0, Math.min(100, progress.percentRemaining)) / 100) * circumference;
+
+  const ringStrokeClass = progress.isPendingPayment
+    ? 'stroke-amber-500'
+    : progress.percentRemaining <= 20
+      ? 'stroke-rose-500'
+      : 'stroke-emerald-700';
+
+  const handleConfirmPendingOnlinePayment = async (
+    targetPending: TenantSubscriptionRow,
+  ) => {
+    setConfirmingPending(true);
+    setNotice(null);
+    try {
+      const pm = targetPending.payment_method || 'payment_link';
+      await recognizeSubscriptionRevenue({
+        subscription: targetPending,
+        tenantId: tenant.id ?? null,
+        ownerId,
+        country,
+        paymentMethod: pm,
+        paymentReference:
+          targetPending.payment_reference || `MF-${Date.now().toString().slice(-8)}`,
+        recognizedByUserId: ownerId,
+      });
+
+      const nextTenant: TenantRecord = {
+        ...tenant,
+        planTier: targetPending.plan_tier,
+        isActive: true,
+        onboardingTasks: {
+          ...(tenant.onboardingTasks ?? {}),
+          payment_verified: true,
+        },
+      };
+      onTenantUpdated(nextTenant, { isReceivingOrders: true });
+      await reloadBilling();
+      setNotice({
+        ok: true,
+        msg: isAr
+          ? 'تم تأكيد استلام الإيراد، تفعيل الاشتراك، وتسجيل الفاتورة لحساب المنصة بنجاح.'
+          : 'Revenue recognized, subscription activated, and Platform Admin invoice posted.',
+      });
+    } catch (err: any) {
+      setNotice({
+        ok: false,
+        msg: err?.message || (isAr ? 'فشل تأكيد الدفع.' : 'Payment confirmation failed.'),
+      });
+    } finally {
+      setConfirmingPending(false);
+    }
+  };
+
+  const handleSubmitUpgrade = async () => {
+    if (PLAN_RANK[upgradeTargetPlan] <= PLAN_RANK[effectivePlanTier]) return;
+    setSubmittingAction(true);
+    setNotice(null);
+    try {
+      const walletApplied =
+        useWalletCredit && walletBalance > 0
+          ? Number(Math.min(walletBalance, upgradeQuote.netPayable).toFixed(decimals))
+          : 0;
+      const finalUpgradeAmount = Number(
+        Math.max(0, upgradeQuote.netPayable - walletApplied).toFixed(decimals),
+      );
+
+      const newSub = await createSubscriptionRequest({
+        ownerId,
+        tenantId: tenant.id ?? null,
+        businessName: tenant.businessName,
+        country,
+        planTier: upgradeTargetPlan,
+        billingCycle: upgradeCycle,
+        paymentMethod: upgradePaymentMethod,
+        actionType: 'upgrade',
+        amountDue: finalUpgradeAmount,
+        baseAmount: upgradeQuote.grossWithVat,
+        discountPct: 0,
+        discountAmount: 0,
+        proratedCreditApplied: upgradeQuote.proratedCurrentCredit,
+        noteAdjustmentApplied: Number(
+          (upgradeQuote.ledgerNoteDeduction + walletApplied).toFixed(decimals),
+        ),
+        previousSubscriptionId: activeSub?.id ?? null,
+        paymentReference: upgradePaymentRef.trim(),
+      });
+
+      const canInstantActivate =
+        finalUpgradeAmount <= 0 ||
+        upgradePaymentMethod === 'payment_link' ||
+        upgradePaymentMethod === 'knet';
+
+      if (canInstantActivate) {
+        await recognizeSubscriptionRevenue({
+          subscription: newSub,
+          tenantId: tenant.id ?? null,
+          ownerId,
+          country,
+          paymentMethod: upgradePaymentMethod,
+          paymentReference:
+            upgradePaymentRef.trim() || `MF-UPG-${Date.now().toString().slice(-7)}`,
+          recognizedByUserId: ownerId,
+          settledNoteIds: upgradeQuote.settledNoteIds,
+          walletCreditApplied: walletApplied,
+        });
+
+        onTenantUpdated(
+          {
+            ...tenant,
+            planTier: upgradeTargetPlan,
+            isActive: true,
+            onboardingTasks: {
+              ...(tenant.onboardingTasks ?? {}),
+              payment_verified: true,
+            },
+          },
+          { isReceivingOrders: true },
+        );
+        setNotice({
+          ok: true,
+          msg: isAr
+            ? `تمت الترقية إلى باقة ${upgradeTargetPlan.toUpperCase()} وتسوية المتبقي وإصدار فاتورة المنصة بنجاح.`
+            : `Upgraded to ${upgradeTargetPlan.toUpperCase()} and posted settlement invoice to Platform Admin.`,
+        });
+      } else {
+        setNotice({
+          ok: true,
+          msg: isAr
+            ? 'تم تسجيل طلب الترقية بانتظار تأكيد الإيراد من إدارة المنصة (تحويل بنكي / كاش).'
+            : 'Upgrade request logged as Pending Payment awaiting Admin revenue verification.',
+        });
+      }
+
+      setShowUpgradeModal(false);
+      await reloadBilling();
+    } catch (err: any) {
+      setNotice({
+        ok: false,
+        msg: err?.message || (isAr ? 'تعذر تنفيذ الترقية.' : 'Upgrade failed.'),
+      });
+    } finally {
+      setSubmittingAction(false);
+    }
+  };
+
+  const handleConfirmDowngrade = async () => {
+    if (!activeSub || !downgradeQuote) return;
+    setSubmittingAction(true);
+    setNotice(null);
+    try {
+      const res = await executePlanDowngradeWithDebitNote({
+        activeSub,
+        targetPlan: downgradeQuote.targetPlan,
+        billingCycle: downgradeQuote.billingCycle,
+        tenantId: tenant.id ?? null,
+        ownerId,
+        businessName: tenant.businessName,
+        country,
+      });
+
+      if (res.netPayable <= 0) {
+        onTenantUpdated({
+          ...tenant,
+          planTier: downgradeQuote.targetPlan,
+          isActive: true,
+        });
+      }
+      setShowDowngradeModal(false);
+      await reloadBilling();
+      setNotice({
+        ok: true,
+        msg:
+          res.walletCreditAmount > 0
+            ? isAr
+              ? `تم تخفيض الباقة إلى ${downgradeQuote.targetPlan.toUpperCase()} وإصدار إشعار ديبت نوت بمبلغ ${formatMoney(res.walletCreditAmount)}، وسيُحوّل الرصيد تلقائياً لمحفظة المنشأة بعد اعتماد التسوية من الإدارة.`
+              : `Downgraded to ${downgradeQuote.targetPlan.toUpperCase()} and issued Debit Note for ${formatMoney(res.walletCreditAmount)}. Credit will transfer to your wallet upon settlement approval.`
+            : isAr
+              ? `تم تخفيض الباقة إلى ${downgradeQuote.targetPlan.toUpperCase()} وتسوية الفترة المتبقية بنجاح.`
+              : `Downgraded to ${downgradeQuote.targetPlan.toUpperCase()} and settled remaining period.`,
+      });
+    } catch (err: any) {
+      setNotice({
+        ok: false,
+        msg:
+          err?.message ||
+          (isAr ? 'فشل تنفيذ طلب تخفيض الباقة والديبت نوت.' : 'Downgrade failed.'),
+      });
+    } finally {
+      setSubmittingAction(false);
+    }
+  };
+
+  const buildExportRows = () =>
+    filteredHistorySubs.map((sub, idx) => ({
+      '#': idx + 1,
+      ContractRef: sub.contract_ref || sub.id,
+      Plan: sub.plan_tier.toUpperCase(),
+      Action: actionTypeLabel(sub.action_type),
+      Cycle: sub.billing_cycle,
+      PaymentMethod: paymentMethodLabel(sub.payment_method),
+      Amount: Number(sub.amount ?? 0).toFixed(decimals),
+      RecognizedRevenue: Number(sub.recognized_revenue ?? 0).toFixed(decimals),
+      DebitNoteOrRefund: Number(sub.refund_amount ?? 0).toFixed(decimals),
+      Currency: currencyCode,
+      StartDate: String(sub.starts_at || '').slice(0, 10),
+      EndDate: String(sub.ends_at || '').slice(0, 10),
+      Status: subscriptionStatusLabel(sub.status),
+    }));
+
+  const handleExportExcel = () => {
+    const rows = buildExportRows();
+    const ws = XLSX.utils.json_to_sheet(
+      rows.length > 0
+        ? rows
+        : [
+            {
+              Message: isAr
+                ? 'لا توجد اشتراكات في الفترة المحددة'
+                : 'No subscriptions in selected period',
+            },
+          ],
+    );
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Subscriptions');
+    const stamp = new Date().toISOString().slice(0, 10);
+    XLSX.writeFile(wb, `mudeef-subscriptions-${historyPreset}-${stamp}.xlsx`);
+  };
+
+  const handleExportCsv = () => {
+    const headers = isAr
+      ? [
+          '#',
+          'المرجع',
+          'الباقة',
+          'العملية',
+          'الدورة',
+          'طريقة الدفع',
+          'القيمة',
+          'الإيراد المؤكد',
+          'الديبت نوت / الاسترداد',
+          'العملة',
+          'تاريخ البداية',
+          'تاريخ الانتهاء',
+          'الحالة',
+        ]
+      : [
+          '#',
+          'Reference',
+          'Plan',
+          'Action',
+          'Cycle',
+          'Method',
+          'Amount',
+          'Paid Revenue',
+          'Debit Note / Refund',
+          'Currency',
+          'Start Date',
+          'End Date',
+          'Status',
+        ];
+    const rows = buildExportRows();
+    const csvLines = [
+      headers.map(escapeCsvCell).join(','),
+      ...rows.map((r) =>
+        [
+          r['#'],
+          r.ContractRef,
+          r.Plan,
+          r.Action,
+          r.Cycle,
+          r.PaymentMethod,
+          r.Amount,
+          r.RecognizedRevenue,
+          r.DebitNoteOrRefund,
+          r.Currency,
+          r.StartDate,
+          r.EndDate,
+          r.Status,
+        ]
+          .map(escapeCsvCell)
+          .join(','),
+      ),
+    ];
+    const bom = '\uFEFF';
+    const blob = new Blob([bom + csvLines.join('\r\n')], {
+      type: 'text/csv;charset=utf-8;',
+    });
+    const stamp = new Date().toISOString().slice(0, 10);
+    triggerDownload(blob, `mudeef-subscriptions-${historyPreset}-${stamp}.csv`);
+  };
+
+  const handleExportPdf = async () => {
+    if (!historyPrintRef.current) return;
+    setExportingPdf(true);
+    try {
+      const { blob } = await renderMultiPageDocumentPdf(historyPrintRef.current);
+      const stamp = new Date().toISOString().slice(0, 10);
+      triggerDownload(blob, `mudeef-subscriptions-${historyPreset}-${stamp}.pdf`);
+    } catch (err: any) {
+      setNotice({
+        ok: false,
+        msg: err?.message || (isAr ? 'تعذر إنشاء ملف PDF.' : 'PDF generation failed.'),
+      });
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const periodFilterDescription = useMemo(() => {
+    if (historyPreset === '1m') return isAr ? 'آخر شهر (30 يوم)' : 'Last 1 Month';
+    if (historyPreset === '3m') return isAr ? 'آخر 3 شهور' : 'Last 3 Months';
+    if (historyPreset === 'custom') {
+      return isAr
+        ? `من ${historyFromDate || '—'} إلى ${historyToDate || '—'}`
+        : `From ${historyFromDate || '—'} to ${historyToDate || '—'}`;
+    }
+    return isAr ? 'كامل السجل التاريخي' : 'All Historical Subscriptions';
+  }, [historyPreset, historyFromDate, historyToDate, isAr]);
+
+  return (
+    <div className="space-y-6">
+      {notice && (
+        <div
+          className={`flex items-start gap-2.5 rounded-xl border px-4 py-3 text-xs font-semibold ${
+            notice.ok
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+              : 'border-rose-200 bg-rose-50 text-rose-900'
+          }`}
+        >
+          {notice.ok ? (
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
+          ) : (
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" />
+          )}
+          <span>{notice.msg}</span>
+        </div>
+      )}
+
+      {/* Pending Payment Alert Banner */}
+      {pendingSub && (
+        <div className="rounded-2xl border border-amber-300 bg-amber-50 p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-200/80 px-2.5 py-0.5 text-[11px] font-bold text-amber-950">
+                {isAr ? 'بانتظار تأكيد الإيراد' : 'Pending Revenue Recognition'}
+              </span>
+              <h3 className="mt-1.5 text-sm font-bold text-amber-950">
+                {isAr
+                  ? `طلب اشتراك معلق: باقة ${pendingSub.plan_tier.toUpperCase()} (${formatMoney(Number(pendingSub.amount))})`
+                  : `Pending Subscription: ${pendingSub.plan_tier.toUpperCase()} (${formatMoney(Number(pendingSub.amount))})`}
+              </h3>
+              <p className="mt-0.5 text-xs text-amber-900">
+                {isAr
+                  ? `طريقة السداد: ${paymentMethodLabel(pendingSub.payment_method)} · المرجع: ${pendingSub.contract_ref || '—'}`
+                  : `Method: ${paymentMethodLabel(pendingSub.payment_method)} · Ref: ${pendingSub.contract_ref || '—'}`}
+              </p>
+            </div>
+            {(pendingSub.payment_method === 'payment_link' ||
+              pendingSub.payment_method === 'knet' ||
+              !pendingSub.payment_method) && (
+              <button
+                type="button"
+                disabled={confirmingPending}
+                onClick={() => void handleConfirmPendingOnlinePayment(pendingSub)}
+                className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-emerald-800 px-4 py-2.5 text-xs font-bold text-white hover:bg-emerald-900 disabled:opacity-60"
+              >
+                {confirmingPending ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="h-4 w-4" />
+                )}
+                <span>
+                  {isAr
+                    ? `سداد وتفعيل الباقة الآن (${formatMoney(Number(pendingSub.amount))})`
+                    : `Pay & Activate Now (${formatMoney(Number(pendingSub.amount))})`}
+                </span>
+              </button>
+            )}
+          </div>
+          {pendingSub.payment_link_url && (
+            <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-white px-3 py-2 text-[11px] text-slate-600">
+              <ExternalLink className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
+              <span className="font-mono truncate" dir="ltr">
+                {pendingSub.payment_link_url}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Circular Gauge + Subscription Overview Card */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+          <div>
+            <h2 className="font-display text-lg font-bold text-slate-900">
+              {isAr
+                ? 'حالة آخر اشتراك والمدة المتبقية والترقية والتخفيض'
+                : 'Latest Subscription, Remaining Duration, Upgrade & Downgrade'}
+            </h2>
+            <p className="text-xs text-slate-500">
+              {isAr
+                ? 'قراءة أحدث اشتراك وتاريخ انتهاء الباقة، متابعة المتبقي، الترقية، أو التخفيض وحساب الديبت نوت لمحفظة المنشأة.'
+                : 'Track latest subscription end date, remaining days, prorated upgrades, or downgrade Debit Notes to wallet.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowHistoryModal(true)}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>
+                {isAr ? 'تنزيل الاشتراكات التاريخية' : 'Download Historical Subscriptions'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void reloadBilling()}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <span>{isAr ? 'تحديث' : 'Refresh'}</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-[245px_1fr] lg:items-center">
+          {/* Circular Progress Gauge SVG Reading Latest Subscription & Displaying End Date */}
+          <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-100 bg-slate-50/70 p-4">
+            <div className="relative h-44 w-44">
+              <svg viewBox="0 0 160 160" className="h-full w-full -rotate-90">
+                <circle
+                  cx="80"
+                  cy="80"
+                  r={radius}
+                  fill="none"
+                  strokeWidth="12"
+                  className="stroke-slate-200/80"
+                />
+                <circle
+                  cx="80"
+                  cy="80"
+                  r={radius}
+                  fill="none"
+                  strokeWidth="12"
+                  strokeLinecap="round"
+                  strokeDasharray={circumference}
+                  strokeDashoffset={strokeOffset}
+                  className={`transition-all duration-700 ${ringStrokeClass}`}
+                />
+              </svg>
+              <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-3">
+                <span className="font-mono text-3xl font-extrabold text-slate-900">
+                  {progress.percentRemaining}%
+                </span>
+                <span className="mt-1 text-[11px] font-bold text-slate-600">
+                  {progress.isPendingPayment
+                    ? isAr
+                      ? 'بانتظار السداد'
+                      : 'Pending'
+                    : isAr
+                      ? `${progress.daysRemaining} يوم متبقي`
+                      : `${progress.daysRemaining} days left`}
+                </span>
+                {displaySub?.ends_at && (
+                  <span className="mt-1 rounded-full bg-white px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-800 border border-emerald-200">
+                    {String(displaySub.ends_at).slice(0, 10)}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="mt-3 w-full space-y-1.5 text-center">
+              <p className="text-[11px] font-semibold text-slate-600">
+                {isAr
+                  ? `المدة المتبقية: ${progress.daysRemaining} من أصل ${progress.totalDays} يوم`
+                  : `Remaining: ${progress.daysRemaining} / ${progress.totalDays} days`}
+              </p>
+              <div className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-800">
+                <Calendar className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
+                <span>{isAr ? 'انتهاء الباقة:' : 'Plan End Date:'}</span>
+                <span className="font-mono text-emerald-800">
+                  {displaySub?.ends_at ? String(displaySub.ends_at).slice(0, 10) : '—'}
+                </span>
+              </div>
+              {displaySub && (
+                <p className="text-[10px] text-slate-500">
+                  {displaySub.plan_tier.toUpperCase()} · {subscriptionStatusLabel(displaySub.status)}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Subscription Metrics + Wallet Card + Upgrade / Downgrade Buttons */}
+          <div className="space-y-5">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <p className="text-[11px] text-slate-500">
+                  {isAr ? 'الباقة الحالية' : 'Current Plan'}
+                </p>
+                <p className="mt-1 font-display text-sm font-bold text-slate-900">
+                  {(
+                    plans.find((p) => p.id === effectivePlanTier)?.name ||
+                    effectivePlanTier
+                  ).toUpperCase()}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <p className="text-[11px] text-slate-500">
+                  {isAr ? 'حالة التفعيل' : 'Activation'}
+                </p>
+                <p className="mt-1 text-xs font-bold">
+                  {tenant.isActive ? (
+                    <span className="text-emerald-700">
+                      {isAr ? 'مفعّل ونشط ✓' : 'Active ✓'}
+                    </span>
+                  ) : (
+                    <span className="text-amber-700">
+                      {isAr ? 'معلق لحين الإيراد' : 'Paused (Unpaid)'}
+                    </span>
+                  )}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <p className="text-[11px] text-slate-500">
+                  {isAr ? 'قيمة الاشتراك' : 'Paid Revenue'}
+                </p>
+                <p className="mt-1 font-mono text-xs font-bold text-slate-900">
+                  {displaySub
+                    ? formatMoney(
+                        Number(displaySub.recognized_revenue ?? displaySub.amount ?? 0),
+                      )
+                    : formatMoney(0)}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <p className="text-[11px] text-slate-500">
+                  {isAr ? 'قيمة المتبقي' : 'Prorated Value'}
+                </p>
+                <p className="mt-1 font-mono text-xs font-bold text-emerald-800">
+                  {formatMoney(progress.remainingProratedValue)}
+                </p>
+              </div>
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3 col-span-2 sm:col-span-1">
+                <div className="flex items-center justify-between gap-1">
+                  <p className="text-[11px] font-semibold text-indigo-800">
+                    {isAr ? 'محفظة المنشأة' : 'Provider Wallet'}
+                  </p>
+                  <Wallet className="h-3.5 w-3.5 text-indigo-700 shrink-0" />
+                </div>
+                <p className="mt-1 font-mono text-xs font-extrabold text-indigo-950">
+                  {formatMoney(walletBalance)}
+                </p>
+                {pendingWalletCredit > 0 && (
+                  <p className="mt-0.5 text-[10px] font-semibold text-amber-800">
+                    {isAr
+                      ? `معلّق تسوية: +${formatMoney(pendingWalletCredit)}`
+                      : `Pending: +${formatMoney(pendingWalletCredit)}`}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {displaySub && (
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-1.5 rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
+                <span>
+                  {isAr ? 'رقم العقد:' : 'Ref:'}{' '}
+                  <strong className="font-mono text-slate-900">
+                    {displaySub.contract_ref || displaySub.id.slice(0, 12)}
+                  </strong>
+                </span>
+                <span>
+                  {isAr ? 'تاريخ البداية:' : 'Starts:'}{' '}
+                  <strong className="font-mono text-slate-800">
+                    {String(displaySub.starts_at || '').slice(0, 10)}
+                  </strong>
+                </span>
+                <span>
+                  {isAr ? 'تاريخ انتهاء الباقة:' : 'End Date:'}{' '}
+                  <strong className="font-mono text-emerald-800">
+                    {String(displaySub.ends_at || '').slice(0, 10)}
+                  </strong>
+                </span>
+                <span>
+                  {isAr ? 'طريقة الدفع:' : 'Method:'}{' '}
+                  <strong className="text-slate-800">
+                    {paymentMethodLabel(displaySub.payment_method)}
+                  </strong>
+                </span>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              {higherPlans.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowUpgradeModal(true)}
+                  className="inline-flex min-h-[42px] cursor-pointer items-center gap-2 rounded-xl bg-emerald-800 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-900"
+                >
+                  <ArrowUpCircle className="h-4 w-4" />
+                  <span>
+                    {isAr
+                      ? 'ترقية الباقة (بعد تسوية المتبقي والديبت نوت)'
+                      : 'Upgrade Plan (With Prorated Settlement)'}
+                  </span>
+                </button>
+              )}
+
+              {lowerPlans.length > 0 && activeSub && activeSub.status === 'active' && (
+                <button
+                  type="button"
+                  onClick={() => setShowDowngradeModal(true)}
+                  className="inline-flex min-h-[42px] cursor-pointer items-center gap-2 rounded-xl border border-rose-300 bg-rose-50 px-4 py-2 text-xs font-bold text-rose-800 hover:bg-rose-100"
+                >
+                  <ArrowDownCircle className="h-4 w-4" />
+                  <span>
+                    {isAr
+                      ? 'تخفيض الباقة (حساب الديبت نوت والتحويل للمحفظة)'
+                      : 'Downgrade Plan (Debit Note to Wallet)'}
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowWalletHistory((prev) => !prev)}
+                className="inline-flex min-h-[42px] cursor-pointer items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2 text-xs font-bold text-indigo-900 hover:bg-indigo-100"
+              >
+                <History className="h-4 w-4" />
+                <span>
+                  {isAr
+                    ? `سجل المحفظة وتسويات الديبت نوت (${walletTransactions.length})`
+                    : `Wallet Ledger (${walletTransactions.length})`}
+                </span>
+              </button>
+            </div>
+
+            {showWalletHistory && (
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-2">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-bold text-indigo-950">
+                    {isAr
+                      ? 'حركات محفظة المنشأة وأرصدة الديبت نوت المحوّلة بعد التسوية'
+                      : 'Provider Wallet & Settled Debit Note Credits'}
+                  </h4>
+                  <span className="font-mono text-xs font-extrabold text-indigo-800">
+                    {isAr ? 'الرصيد المتاح:' : 'Available:'} {formatMoney(walletBalance)}
+                  </span>
+                </div>
+                {walletTransactions.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-2">
+                    {isAr
+                      ? 'لا توجد حركات مسجلة في المحفظة حتى الآن.'
+                      : 'No wallet credit transactions recorded yet.'}
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto rounded-lg border border-indigo-100 bg-white">
+                    <table className="w-full text-start text-[11px]">
+                      <thead className="border-b border-slate-100 bg-slate-50 text-slate-600">
+                        <tr>
+                          <th className="px-3 py-2 text-start">
+                            {isAr ? 'المرجع' : 'Ref'}
+                          </th>
+                          <th className="px-3 py-2 text-start">
+                            {isAr ? 'البيان' : 'Notes'}
+                          </th>
+                          <th className="px-3 py-2 text-end">
+                            {isAr ? 'المبلغ' : 'Amount'}
+                          </th>
+                          <th className="px-3 py-2 text-start">
+                            {isAr ? 'الحالة' : 'Status'}
+                          </th>
+                          <th className="px-3 py-2 text-start">
+                            {isAr ? 'التاريخ' : 'Date'}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {walletTransactions.map((tx) => (
+                          <tr key={tx.id}>
+                            <td className="px-3 py-2 font-mono font-bold text-slate-800">
+                              {tx.reference_no || '—'}
+                            </td>
+                            <td className="px-3 py-2 text-slate-700">{tx.notes || '—'}</td>
+                            <td
+                              className={`px-3 py-2 text-end font-mono font-bold ${
+                                tx.amount >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                              }`}
+                            >
+                              {tx.amount >= 0 ? '+' : ''}
+                              {Number(tx.amount).toFixed(decimals)} {tx.currency_code}
+                            </td>
+                            <td className="px-3 py-2">
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                  tx.status === 'credited'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                {tx.status === 'credited'
+                                  ? isAr
+                                    ? 'تم التحويل للمحفظة ✓'
+                                    : 'Credited ✓'
+                                  : isAr
+                                    ? 'بانتظار اعتماد التسوية'
+                                    : 'Pending Settlement'}
+                              </span>
+                            </td>
+                            <td className="px-3 py-2 font-mono text-slate-500">
+                              {String(tx.created_at || '').slice(0, 10)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Platform Invoices & Financial Cycle History */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Receipt className="h-5 w-5 text-emerald-800" />
+            <h3 className="font-display text-base font-bold text-slate-900">
+              {isAr
+                ? 'فواتير اشتراك المنصة وإشعارات التسوية (حساب إدارة منصة مُضيف)'
+                : 'Platform Subscription Invoices & Settlement Notes'}
+            </h3>
+          </div>
+          <span className="text-[11px] font-medium text-slate-500">
+            {isAr
+              ? `${platformDocs.length} مستند مالي مسجل`
+              : `${platformDocs.length} billing records`}
+          </span>
+        </div>
+
+        <div className="overflow-x-auto rounded-xl border border-slate-200">
+          <table className="w-full text-start text-xs">
+            <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+              <tr>
+                <th className="px-3 py-2.5 text-start">{isAr ? 'رقم المستند' : 'Doc #'}</th>
+                <th className="px-3 py-2.5 text-start">{isAr ? 'النوع' : 'Type'}</th>
+                <th className="px-3 py-2.5 text-start">{isAr ? 'البيان' : 'Details'}</th>
+                <th className="px-3 py-2.5 text-start">{isAr ? 'الدفع' : 'Method'}</th>
+                <th className="px-3 py-2.5 text-end">{isAr ? 'المبلغ' : 'Amount'}</th>
+                <th className="px-3 py-2.5 text-start">{isAr ? 'الحالة' : 'Status'}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {platformDocs.map((doc) => {
+                const labels = getDocTypeLabels(doc.doc_type);
+                const isCredit = doc.doc_type === 'credit_note';
+                return (
+                  <tr key={doc.id}>
+                    <td className="px-3 py-2.5 font-mono font-bold text-slate-800">
+                      {doc.doc_number}
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          isCredit
+                            ? 'bg-rose-100 text-rose-800'
+                            : doc.doc_type === 'debit_note'
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-emerald-100 text-emerald-800'
+                        }`}
+                      >
+                        {isAr ? labels.ar : labels.en}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2.5 text-slate-700">{doc.reason || '—'}</td>
+                    <td className="px-3 py-2.5 text-slate-600">
+                      {doc.payment_method ? paymentMethodLabel(doc.payment_method) : '—'}
+                    </td>
+                    <td className="px-3 py-2.5 text-end font-mono font-bold text-slate-900">
+                      {isCredit ? '-' : ''}
+                      {formatMoney(Number(doc.total_amount || 0))}
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                        {doc.status}
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })}
+              {platformDocs.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="px-3 py-6 text-center text-slate-500">
+                    {isAr
+                      ? 'لا توجد فواتير اشتراك مصدرة لحساب المنصة حتى الآن.'
+                      : 'No platform subscription invoices posted yet.'}
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Upgrade Settlement Modal */}
+      {showUpgradeModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 overflow-y-auto">
+          <div className="w-full max-w-xl rounded-2xl bg-white p-6 shadow-xl space-y-5 my-8">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  {isAr
+                    ? 'ترقية باقة الاشتراك وتسوية الرصيد'
+                    : 'Upgrade Plan & Balance Settlement'}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {isAr
+                    ? 'يتم خصم الرصيد المتبقي من الباقة الحالية وأي إشعارات تسوية (ديبت / كريدت نوت) تلقائياً.'
+                    : 'Unused balance and applicable adjustment notes are deducted automatically.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowUpgradeModal(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="space-y-4 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1.5">
+                  {isAr ? 'الباقة الجديدة المستهدفة' : 'Target Plan Tier'}
+                </label>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {higherPlans.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setUpgradeTargetPlan(p.id)}
+                      className={`rounded-xl border px-3 py-2.5 text-start font-bold cursor-pointer ${
+                        upgradeTargetPlan === p.id
+                          ? 'border-emerald-800 bg-emerald-50 text-emerald-950'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {p.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1.5">
+                  {isAr ? 'دورة الفوترة' : 'Billing Cycle'}
+                </label>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {BILLING_CYCLE_OPTIONS.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => setUpgradeCycle(c.id)}
+                      className={`rounded-lg border px-2.5 py-2 font-semibold cursor-pointer ${
+                        upgradeCycle === c.id
+                          ? 'border-emerald-800 bg-emerald-800 text-white'
+                          : 'border-slate-200 bg-slate-50 text-slate-700'
+                      }`}
+                    >
+                      {isAr ? c.labelAr : c.labelEn}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1.5">
+                  {isAr
+                    ? `طريقة السداد (${country.country_name_ar} — الافتراضي: ${country.payment_gateway_label_ar})`
+                    : `Payment Method (${country.country_name_en} — Default: ${country.payment_gateway_label_en})`}
+                </label>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {countryPaymentMethods.map((pm) => {
+                    const Icon = PAYMENT_ICON[pm.id];
+                    return (
+                      <label
+                        key={pm.id}
+                        className={`flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-2.5 ${
+                          upgradePaymentMethod === pm.id
+                            ? 'border-emerald-800 bg-emerald-50 font-bold text-emerald-950'
+                            : 'border-slate-200 text-slate-700'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="upgrade-pm"
+                          checked={upgradePaymentMethod === pm.id}
+                          onChange={() => setUpgradePaymentMethod(pm.id)}
+                          className="accent-emerald-800"
+                        />
+                        <Icon className="h-3.5 w-3.5 text-emerald-800 shrink-0" />
+                        <span>{isAr ? pm.labelAr : pm.labelEn}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+                {(upgradePaymentMethod === 'bank_transfer' ||
+                  upgradePaymentMethod === 'cash') && (
+                  <input
+                    value={upgradePaymentRef}
+                    onChange={(e) => setUpgradePaymentRef(e.target.value)}
+                    placeholder={
+                      isAr ? 'مرجع التحويل / الإيصال' : 'Transfer / Receipt Reference'
+                    }
+                    className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
+                  />
+                )}
+              </div>
+
+              {/* Settlement Calculation Breakdown */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2">
+                <div className="flex justify-between">
+                  <span className="text-slate-600">
+                    {isAr
+                      ? 'إجمالي الباقة الجديدة (شامل الضريبة)'
+                      : 'New Plan Total (incl. VAT)'}
+                  </span>
+                  <span className="font-mono font-semibold text-slate-900">
+                    {formatMoney(upgradeQuote.grossWithVat)}
+                  </span>
+                </div>
+                {upgradeQuote.proratedCurrentCredit > 0 && (
+                  <div className="flex justify-between text-emerald-800">
+                    <span>
+                      {isAr
+                        ? `(-) تسوية المتبقي من الباقة الحالية (${progress.percentRemaining}%)`
+                        : `(-) Prorated Unused Balance (${progress.percentRemaining}%)`}
+                    </span>
+                    <span className="font-mono font-bold">
+                      -{formatMoney(upgradeQuote.proratedCurrentCredit)}
+                    </span>
+                  </div>
+                )}
+                {upgradeQuote.ledgerNoteDeduction > 0 && (
+                  <div className="flex justify-between text-emerald-800">
+                    <span>
+                      {isAr
+                        ? `(-) خصم إشعارات الديبت / الكريدت نوت (${upgradeQuote.settledNoteIds.length})`
+                        : `(-) Debit / Credit Note Adjustment (${upgradeQuote.settledNoteIds.length})`}
+                    </span>
+                    <span className="font-mono font-bold">
+                      -{formatMoney(upgradeQuote.ledgerNoteDeduction)}
+                    </span>
+                  </div>
+                )}
+                {walletBalance > 0 && (
+                  <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-indigo-950">
+                    <span className="flex items-center gap-2 font-semibold">
+                      <input
+                        type="checkbox"
+                        checked={useWalletCredit}
+                        onChange={(e) => setUseWalletCredit(e.target.checked)}
+                        className="accent-indigo-700"
+                      />
+                      <span>
+                        {isAr
+                          ? `استخدام رصيد محفظة المنشأة المتاح (${formatMoney(walletBalance)})`
+                          : `Apply Available Wallet Balance (${formatMoney(walletBalance)})`}
+                      </span>
+                    </span>
+                    {useWalletCredit && (
+                      <span className="font-mono font-bold text-indigo-800">
+                        -{formatMoney(Math.min(walletBalance, upgradeQuote.netPayable))}
+                      </span>
+                    )}
+                  </label>
+                )}
+                <div className="flex justify-between border-t border-slate-200 pt-2 text-sm font-extrabold text-slate-900">
+                  <span>
+                    {isAr ? 'الصافي المطلوب للاعتماد والتفعيل' : 'Net Payable After Settlement'}
+                  </span>
+                  <span className="font-mono text-emerald-800">
+                    {formatMoney(
+                      Math.max(
+                        0,
+                        upgradeQuote.netPayable -
+                          (useWalletCredit ? Math.min(walletBalance, upgradeQuote.netPayable) : 0),
+                      ),
+                    )}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                <ShieldCheck className="h-4 w-4 text-emerald-800 shrink-0" />
+                <span>
+                  {isAr
+                    ? 'تُفعل الباقة الجديدة ويُسجل العقد والفاتورة لصالح المنصة فور التعرف على الإيراد.'
+                    : 'Upgrade activates and posts invoice to Platform Admin ledger upon revenue confirmation.'}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
+              <button
+                type="button"
+                onClick={() => setShowUpgradeModal(false)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                {isAr ? 'إلغاء' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                disabled={submittingAction}
+                onClick={() => void handleSubmitUpgrade()}
+                className="inline-flex items-center gap-2 rounded-lg bg-emerald-800 px-5 py-2 text-xs font-bold text-white hover:bg-emerald-900 disabled:opacity-60"
+              >
+                {submittingAction && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>
+                  {Math.max(
+                    0,
+                    upgradeQuote.netPayable -
+                      (useWalletCredit ? Math.min(walletBalance, upgradeQuote.netPayable) : 0),
+                  ) <= 0 ||
+                  upgradePaymentMethod === 'payment_link' ||
+                  upgradePaymentMethod === 'knet'
+                    ? isAr
+                      ? `سداد ${formatMoney(
+                          Math.max(
+                            0,
+                            upgradeQuote.netPayable -
+                              (useWalletCredit ? Math.min(walletBalance, upgradeQuote.netPayable) : 0),
+                          ),
+                        )} وتفعيل الترقية الآن`
+                      : `Pay ${formatMoney(
+                          Math.max(
+                            0,
+                            upgradeQuote.netPayable -
+                              (useWalletCredit ? Math.min(walletBalance, upgradeQuote.netPayable) : 0),
+                          ),
+                        )} & Upgrade Now`
+                    : isAr
+                      ? 'إرسال طلب الترقية (بانتظار تأكيد الإيراد)'
+                      : 'Submit Upgrade (Pending Revenue Confirmation)'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* General Plan Downgrade + Debit Note + Wallet Credit Modal */}
+      {showDowngradeModal && downgradeQuote && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 overflow-y-auto">
+          <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl space-y-4 my-8">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  {isAr
+                    ? 'تخفيض الباقة وحساب الديبت نوت والتحويل للمحفظة'
+                    : 'Downgrade Plan, Debit Note & Wallet Settlement'}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {isAr
+                    ? 'احتساب الرصيد المتبقي كإشعار ديبت نوت وتحويل الصافي إلى محفظة المنشأة بعد اعتماد التسوية.'
+                    : 'Calculates remaining balance as a Debit Note and credits net surplus to your wallet upon settlement.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDowngradeModal(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="space-y-4 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1.5">
+                  {isAr ? 'اختر الباقة الأدنى المستهدفة' : 'Select Lower Plan Tier'}
+                </label>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {lowerPlans.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setDowngradeTargetPlan(p.id)}
+                      className={`rounded-xl border px-3 py-2.5 text-start font-bold cursor-pointer ${
+                        downgradeTargetPlan === p.id
+                          ? 'border-rose-700 bg-rose-50 text-rose-950'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {p.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {downgradeTargetPlan !== 'bronze' && (
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1.5">
+                    {isAr ? 'دورة الباقة المخفّضة' : 'Downgraded Plan Cycle'}
+                  </label>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    {BILLING_CYCLE_OPTIONS.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => setDowngradeCycle(c.id)}
+                        className={`rounded-lg border px-2.5 py-2 font-semibold cursor-pointer ${
+                          downgradeCycle === c.id
+                            ? 'border-rose-700 bg-rose-700 text-white'
+                            : 'border-slate-200 bg-slate-50 text-slate-700'
+                        }`}
+                      >
+                        {isAr ? c.labelAr : c.labelEn}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-4 space-y-2 text-rose-950">
+                <div className="flex justify-between">
+                  <span>
+                    {isAr
+                      ? `المدفوع في الباقة الحالية (${downgradeQuote.currentPlan.toUpperCase()}):`
+                      : `Current Plan Paid (${downgradeQuote.currentPlan.toUpperCase()}):`}
+                  </span>
+                  <span className="font-mono font-bold">
+                    {formatMoney(downgradeQuote.paidAmount)}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span>
+                    {isAr
+                      ? `قيمة الفترة المتبقية (${downgradeQuote.percentRemaining}% · ${downgradeQuote.daysRemaining} يوم):`
+                      : `Remaining Period Value (${downgradeQuote.percentRemaining}% · ${downgradeQuote.daysRemaining} days):`}
+                  </span>
+                  <span className="font-mono font-bold text-emerald-800">
+                    +{formatMoney(downgradeQuote.remainingCurrentCredit)}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span>
+                    {isAr
+                      ? `(-) تكلفة الباقة المخفّضة (${downgradeQuote.targetPlan.toUpperCase()}):`
+                      : `(-) Lower Plan Cost (${downgradeQuote.targetPlan.toUpperCase()}):`}
+                  </span>
+                  <span className="font-mono font-bold text-rose-800">
+                    -{formatMoney(downgradeQuote.targetPlanCost)}
+                  </span>
+                </div>
+                <div className="flex justify-between border-t border-rose-200 pt-2">
+                  <span className="font-bold">
+                    {isAr ? 'قيمة إشعار الديبت نوت (Debit Note):' : 'Debit Note Amount:'}
+                  </span>
+                  <span className="font-mono font-extrabold text-amber-900">
+                    {formatMoney(downgradeQuote.debitNoteAmount)}
+                  </span>
+                </div>
+                <div className="flex justify-between rounded-lg bg-white px-3 py-2 border border-rose-200 font-extrabold text-sm">
+                  <span>
+                    {isAr
+                      ? 'الرصيد المحوّل لمحفظة المنشأة بعد التسوية:'
+                      : 'Wallet Credit After Settlement:'}
+                  </span>
+                  <span className="font-mono text-indigo-800">
+                    +{formatMoney(downgradeQuote.walletCreditAfterSettlement)}
+                  </span>
+                </div>
+                {downgradeQuote.netPayable > 0 && (
+                  <div className="flex justify-between text-xs font-bold text-rose-900">
+                    <span>{isAr ? 'فرق مستحق إضافي:' : 'Additional Balance Due:'}</span>
+                    <span className="font-mono">{formatMoney(downgradeQuote.netPayable)}</span>
+                  </div>
+                )}
+              </div>
+
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                {isAr
+                  ? 'سيتم تسجيل إشعار ديبت نوت في جدول الفواتير وجدول التسويات (tenant_settlements)، ويُضاف صافي المبلغ تلقائياً إلى رصيد محفظة المنشأة فور اعتماد التسوية.'
+                  : 'A Debit Note is recorded in Platform invoices and tenant_settlements, and the surplus is credited to your Wallet balance once settlement is approved.'}
+              </p>
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
+              <button
+                type="button"
+                onClick={() => setShowDowngradeModal(false)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                {isAr ? 'إلغاء' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                disabled={submittingAction}
+                onClick={() => void handleConfirmDowngrade()}
+                className="inline-flex items-center gap-2 rounded-lg bg-rose-700 px-4 py-2 text-xs font-bold text-white hover:bg-rose-800 disabled:opacity-60"
+              >
+                {submittingAction && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>
+                  {isAr
+                    ? `تنفيذ التخفيض لـ ${downgradeQuote.targetPlan.toUpperCase()} وإصدار الديبت نوت`
+                    : `Downgrade to ${downgradeQuote.targetPlan.toUpperCase()} & Issue Debit Note`}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Historical Subscriptions Download & Period Filter Modal */}
+      {showHistoryModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 overflow-y-auto">
+          <div className="w-full max-w-4xl rounded-2xl bg-white p-6 shadow-xl space-y-5 my-8">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  {isAr
+                    ? 'تنزيل سجل الاشتراكات التاريخية'
+                    : 'Download Historical Subscriptions'}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {isAr
+                    ? 'حدد المدة المطلوبة (شهر، 3 شهور، أو من تاريخ إلى تاريخ) ثم نزّل التقرير بصيغة Excel أو CSV أو PDF.'
+                    : 'Choose 1 month, 3 months, or a custom From → To date range and export as Excel, CSV, or PDF.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowHistoryModal(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Period Presets + Custom From/To Date Pickers */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                {(
+                  [
+                    { id: '1m', ar: 'آخر شهر', en: 'Last 1 Month' },
+                    { id: '3m', ar: 'آخر 3 شهور', en: 'Last 3 Months' },
+                    { id: 'custom', ar: 'من تاريخ إلى تاريخ', en: 'Custom From → To' },
+                    { id: 'all', ar: 'كل السجل', en: 'All History' },
+                  ] as const
+                ).map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => setHistoryPreset(preset.id)}
+                    className={`rounded-lg border px-3 py-2 font-bold cursor-pointer ${
+                      historyPreset === preset.id
+                        ? 'border-emerald-800 bg-emerald-800 text-white'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {isAr ? preset.ar : preset.en}
+                  </button>
+                ))}
+              </div>
+
+              {historyPreset === 'custom' && (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 pt-1">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      {isAr ? 'من تاريخ' : 'From Date'}
+                    </label>
+                    <input
+                      type="date"
+                      value={historyFromDate}
+                      onChange={(e) => setHistoryFromDate(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      {isAr ? 'إلى تاريخ' : 'To Date'}
+                    </label>
+                    <input
+                      type="date"
+                      value={historyToDate}
+                      onChange={(e) => setHistoryToDate(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200/70">
+                <span className="font-semibold text-slate-600">
+                  {isAr ? 'النتائج المطابقة:' : 'Matching Records:'}{' '}
+                  <strong className="font-mono text-emerald-800">
+                    {filteredHistorySubs.length}
+                  </strong>{' '}
+                  · {periodFilterDescription}
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleExportExcel}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-800 px-3 py-2 font-bold text-white hover:bg-emerald-900"
+                  >
+                    <FileSpreadsheet className="h-3.5 w-3.5" />
+                    <span>{isAr ? 'تنزيل Excel (.xlsx)' : 'Download Excel (.xlsx)'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportCsv}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 font-bold text-slate-800 hover:bg-slate-100"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>{isAr ? 'تنزيل CSV' : 'Download CSV'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={exportingPdf}
+                    onClick={() => void handleExportPdf()}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 font-bold text-rose-900 hover:bg-rose-100 disabled:opacity-60"
+                  >
+                    {exportingPdf ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <FileText className="h-3.5 w-3.5" />
+                    )}
+                    <span>{isAr ? 'تنزيل PDF' : 'Download PDF'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Printable & Preview Table */}
+            <div
+              ref={historyPrintRef}
+              className="rounded-xl border border-slate-200 bg-white p-4 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2 text-xs">
+                <div>
+                  <p className="font-bold text-slate-900 text-sm">
+                    {tenant.businessName} —{' '}
+                    {isAr ? 'تقرير الاشتراكات التاريخية' : 'Historical Subscriptions Report'}
+                  </p>
+                  <p className="text-slate-500">
+                    {isAr ? 'الفترة:' : 'Period:'} {periodFilterDescription}
+                  </p>
+                </div>
+                <span className="font-mono text-[11px] text-slate-500">
+                  {new Date().toISOString().slice(0, 10)}
+                </span>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-start text-xs">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                    <tr>
+                      <th className="px-2.5 py-2 text-start">{isAr ? 'المرجع' : 'Ref'}</th>
+                      <th className="px-2.5 py-2 text-start">{isAr ? 'الباقة' : 'Plan'}</th>
+                      <th className="px-2.5 py-2 text-start">{isAr ? 'العملية' : 'Action'}</th>
+                      <th className="px-2.5 py-2 text-start">{isAr ? 'البداية' : 'Start'}</th>
+                      <th className="px-2.5 py-2 text-start">{isAr ? 'الانتهاء' : 'End'}</th>
+                      <th className="px-2.5 py-2 text-end">{isAr ? 'المبلغ' : 'Amount'}</th>
+                      <th className="px-2.5 py-2 text-end">
+                        {isAr ? 'ديبت نوت / رصيد' : 'Debit / Credit'}
+                      </th>
+                      <th className="px-2.5 py-2 text-start">{isAr ? 'الحالة' : 'Status'}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredHistorySubs.map((sub) => (
+                      <tr key={sub.id}>
+                        <td className="px-2.5 py-2 font-mono font-semibold text-slate-800">
+                          {sub.contract_ref || sub.id.slice(0, 10)}
+                        </td>
+                        <td className="px-2.5 py-2 font-bold">
+                          {sub.plan_tier.toUpperCase()} ({sub.billing_cycle})
+                        </td>
+                        <td className="px-2.5 py-2 text-slate-700">
+                          {actionTypeLabel(sub.action_type)}
+                        </td>
+                        <td className="px-2.5 py-2 font-mono text-slate-600">
+                          {String(sub.starts_at || '').slice(0, 10)}
+                        </td>
+                        <td className="px-2.5 py-2 font-mono font-semibold text-slate-800">
+                          {String(sub.ends_at || '').slice(0, 10)}
+                        </td>
+                        <td className="px-2.5 py-2 text-end font-mono font-bold text-slate-900">
+                          {formatMoney(Number(sub.amount || 0))}
+                        </td>
+                        <td className="px-2.5 py-2 text-end font-mono text-amber-800">
+                          {Number(sub.refund_amount || 0) > 0
+                            ? formatMoney(Number(sub.refund_amount || 0))
+                            : '—'}
+                        </td>
+                        <td className="px-2.5 py-2">
+                          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                            {subscriptionStatusLabel(sub.status)}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                    {filteredHistorySubs.length === 0 && (
+                      <tr>
+                        <td colSpan={8} className="px-3 py-6 text-center text-slate-500">
+                          {isAr
+                            ? 'لا توجد اشتراكات مسجلة في هذه الفترة.'
+                            : 'No subscriptions found in this date range.'}
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowHistoryModal(false)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                {isAr ? 'إغلاق' : 'Close'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

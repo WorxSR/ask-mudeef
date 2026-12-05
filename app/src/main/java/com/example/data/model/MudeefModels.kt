@@ -315,6 +315,10 @@ data class CountrySetting(
     val nationalIdHintEn: String = "",
     val nationalIdPlaceholderAr: String = "",
     val nationalIdPlaceholderEn: String = "",
+    val planBronzePrice: Double? = null,
+    val planSilverPrice: Double? = null,
+    val planGoldPrice: Double? = null,
+    val planPlatinumPrice: Double? = null,
     val extraSettings: Map<String, String> = emptyMap(),
 ) {
     fun displayName(preferArabic: Boolean): String =

@@ -317,7 +317,7 @@ object SupabaseRecordMapper {
         val defaultArea = firstString(row, "default_area", "default_city", "capital").orEmpty()
         val deliveryFee = firstDouble(row, "delivery_fee", "default_delivery_fee")
         val minOrder = firstDouble(row, "min_order_amount", "min_order")
-        val vatPercent = firstDouble(row, "vat_percent", "vat_rate", "tax_rate", "tax_percent")
+        val vatPercent = firstDouble(row, "vat_pct", "vat_percent", "vat_rate", "tax_rate", "tax_percent")
         val conciergeFeePercent = firstDouble(row, "concierge_fee_percent", "service_fee_percent")
         val supportPhone = firstString(row, "support_phone", "whatsapp", "customer_care_phone").orEmpty()
 
@@ -399,6 +399,10 @@ object SupabaseRecordMapper {
         val nationalIdHintEn = firstString(row, "national_id_hint_en", "civil_id_hint_en").orEmpty()
         val nationalIdPlaceholderAr = firstString(row, "national_id_placeholder_ar", "civil_id_placeholder_ar").orEmpty()
         val nationalIdPlaceholderEn = firstString(row, "national_id_placeholder_en", "civil_id_placeholder_en").orEmpty()
+        val planBronzePrice = firstDouble(row, "plan_bronze_price")
+        val planSilverPrice = firstDouble(row, "plan_silver_price")
+        val planGoldPrice = firstDouble(row, "plan_gold_price")
+        val planPlatinumPrice = firstDouble(row, "plan_platinum_price")
 
         val knownKeys = setOf(
             "id", "uuid", "created_at", "updated_at",
@@ -413,7 +417,7 @@ object SupabaseRecordMapper {
             "default_area", "default_city", "capital",
             "delivery_fee", "default_delivery_fee",
             "min_order_amount", "min_order",
-            "vat_percent", "vat_rate", "tax_rate", "tax_percent",
+            "vat_pct", "vat_percent", "vat_rate", "tax_rate", "tax_percent",
             "concierge_fee_percent", "service_fee_percent",
             "support_phone", "whatsapp", "customer_care_phone",
             "payment_methods", "enabled_payment_methods",
@@ -447,6 +451,7 @@ object SupabaseRecordMapper {
             "national_id_hint_en", "civil_id_hint_en",
             "national_id_placeholder_ar", "civil_id_placeholder_ar",
             "national_id_placeholder_en", "civil_id_placeholder_en",
+            "plan_bronze_price", "plan_silver_price", "plan_gold_price", "plan_platinum_price",
         )
         val extras = buildMap {
             row.forEach { (k, v) ->
@@ -503,6 +508,10 @@ object SupabaseRecordMapper {
             nationalIdHintEn = nationalIdHintEn,
             nationalIdPlaceholderAr = nationalIdPlaceholderAr,
             nationalIdPlaceholderEn = nationalIdPlaceholderEn,
+            planBronzePrice = planBronzePrice,
+            planSilverPrice = planSilverPrice,
+            planGoldPrice = planGoldPrice,
+            planPlatinumPrice = planPlatinumPrice,
             extraSettings = extras,
         )
     }

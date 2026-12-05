@@ -53,15 +53,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.data.model.BillingCycle
 import com.example.data.model.BusinessType
 import com.example.data.model.CountrySetting
 import com.example.data.model.NationalIdRules
+import com.example.data.model.PlanTierId
 import com.example.data.model.PosProviderCatalog
+import com.example.data.model.SubscriptionCalculator
+import com.example.data.model.SubscriptionPaymentMethod
 import com.example.data.model.TenantOnboardingPayload
 import com.example.data.model.UserSession
 import com.example.ui.TenantOnboardingUiState
 import com.example.ui.theme.LocalMudeefColors
-import java.net.URI
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -73,9 +76,11 @@ fun ProviderOnboardingDialog(
     tenantState: TenantOnboardingUiState,
     onToggleLanguage: () -> Unit,
     onOpenInBrowser: () -> Unit,
-    onTestPosConnection: (provider: String, endpointUrl: String, branchId: String, apiKey: String) -> Unit,
-    onClearPosTestResult: () -> Unit,
+    onTestPosConnection: (provider: String, endpointUrl: String, branchId: String, apiKey: String) -> Unit = { _, _, _, _ -> },
+    onClearPosTestResult: () -> Unit = {},
     onSubmitOnboarding: (TenantOnboardingPayload) -> Unit,
+    onConfirmPendingPayment: (SubscriptionPaymentMethod, String) -> Unit = { _, _ -> },
+    onOpenPausedDashboard: () -> Unit = {},
     onRequireAuth: () -> Unit,
     onDismiss: () -> Unit,
     showMobileWebsiteHint: Boolean = false,
@@ -116,42 +121,29 @@ fun ProviderOnboardingDialog(
         mutableStateOf(existing?.commercialRegistration.orEmpty())
     }
 
-    var posProvider by remember(existing?.id) {
-        mutableStateOf(existing?.posProvider?.ifBlank { "Foodics" } ?: "Foodics")
+    var selectedPlan by remember(existing?.id) {
+        mutableStateOf(existing?.planTier ?: PlanTierId.BRONZE)
     }
-    val posMeta = remember(posProvider) { PosProviderCatalog.getMeta(posProvider) }
-    var posEndpointUrl by remember(existing?.id) {
-        mutableStateOf(
-            existing?.posEndpointUrl?.ifBlank { posMeta.defaultBaseUrl } ?: posMeta.defaultBaseUrl,
-        )
+    var selectedCycle by remember { mutableStateOf(BillingCycle.MONTHLY) }
+    val countryPaymentMethods = remember(selectedCountry) {
+        SubscriptionCalculator.getSubscriptionPaymentMethodsForCountry(selectedCountry)
     }
-    var posStoreId by remember(existing?.id) {
-        mutableStateOf(existing?.posStoreId.orEmpty())
-    }
-    var posApiKey by remember { mutableStateOf("") }
+    var selectedPaymentMethod by remember { mutableStateOf(SubscriptionPaymentMethod.PAYMENT_LINK) }
+    var paymentReference by remember { mutableStateOf("") }
 
-    var allowReadProducts by remember(existing?.id) { mutableStateOf(existing?.allowReadProducts ?: true) }
-    var allowReadCategories by remember(existing?.id) { mutableStateOf(existing?.allowReadCategories ?: true) }
-    var allowReadOffers by remember(existing?.id) { mutableStateOf(existing?.allowReadOffers ?: true) }
-
-    var whatsappBusinessNumber by remember(existing?.id, currentUser?.phone) {
-        mutableStateOf(existing?.whatsappBusinessNumber?.ifBlank { currentUser?.phone.orEmpty() } ?: currentUser?.phone.orEmpty())
+    // Ensure selected payment method stays valid if country changes (e.g. KNET only for KW+MyFatoorah)
+    LaunchedEffect(countryPaymentMethods) {
+        if (countryPaymentMethods.none { it.id == selectedPaymentMethod }) {
+            selectedPaymentMethod = SubscriptionPaymentMethod.PAYMENT_LINK
+        }
     }
-    var notificationEmail by remember(existing?.id, currentUser?.email) {
-        mutableStateOf(existing?.notificationEmail?.ifBlank { currentUser?.email.orEmpty() } ?: currentUser?.email.orEmpty())
-    }
-    var paymentMerchantId by remember(existing?.id) { mutableStateOf(existing?.paymentMerchantId.orEmpty()) }
-    var agentApiToken by remember { mutableStateOf("") }
 
-    var capReceiveOrders by remember(existing?.id) { mutableStateOf(existing?.capReceiveOrders ?: true) }
-    var capHandleReturns by remember(existing?.id) { mutableStateOf(existing?.capHandleReturns ?: true) }
-    var capCollectPayments by remember(existing?.id) { mutableStateOf(existing?.capCollectPayments ?: true) }
-    var capResolveComplaints by remember(existing?.id) { mutableStateOf(existing?.capResolveComplaints ?: true) }
-    var capNotifyCustomer by remember(existing?.id) { mutableStateOf(existing?.capNotifyCustomer ?: true) }
+    val quote = remember(selectedCountry, selectedPlan, selectedCycle) {
+        SubscriptionCalculator.computeBillingCycleQuote(selectedCountry, selectedPlan, selectedCycle)
+    }
+    val isPaidPlan = quote.totalWithVat > 0.0
 
     var localError by remember { mutableStateOf<String?>(null) }
-
-    // Clear stale local validation error when country/existing tenant changes
     LaunchedEffect(existing?.id) { localError = null }
 
     Dialog(
@@ -178,7 +170,6 @@ fun ProviderOnboardingDialog(
                         .testTag("establishment_tablet_page_dialog"),
                 ) {
                     Column(modifier = Modifier.fillMaxSize()) {
-                        // Header toolbar
                         Surface(color = MaterialTheme.colorScheme.surface) {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 Row(
@@ -214,9 +205,9 @@ fun ProviderOnboardingDialog(
                                         )
                                         Text(
                                             text = if (preferArabic) {
-                                                "ربط المنشأة ونظام نقاط البيع والوكيل الذكي"
+                                                "تسجيل المنشأة واختيار باقة الاشتراك والتفعيل"
                                             } else {
-                                                "Connect your legal entity, POS catalog, and AI agent"
+                                                "Register your legal entity and select a subscription plan"
                                             },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -336,9 +327,9 @@ fun ProviderOnboardingDialog(
                                     ) {
                                         Text(
                                             text = if (preferArabic) {
-                                                "سجّل الدخول بحسابك أولاً لحفظ ملف المنشأة وربط نقاط البيع."
+                                                "سجّل الدخول بحسابك أولاً لحفظ ملف المنشأة وتفعيل الاشتراك."
                                             } else {
-                                                "Sign in first to save your establishment profile and POS setup."
+                                                "Sign in first to save your establishment profile and activate your subscription."
                                             },
                                             style = MaterialTheme.typography.bodyMedium,
                                             modifier = Modifier.fillMaxWidth(),
@@ -359,246 +350,211 @@ fun ProviderOnboardingDialog(
                                 }
                             }
 
-                        val activeError = localError ?: tenantState.saveError
-                        if (!activeError.isNullOrBlank()) {
-                            Surface(
-                                shape = MaterialTheme.shapes.medium,
-                                color = semanticColors.priorityHighContainer,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("provider_error_banner"),
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.padding(14.dp),
+                            val activeError = localError ?: tenantState.saveError
+                            if (!activeError.isNullOrBlank()) {
+                                Surface(
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = semanticColors.priorityHighContainer,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("provider_error_banner"),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.ErrorOutline,
-                                        contentDescription = null,
-                                        tint = semanticColors.priorityHigh,
-                                    )
-                                    Text(
-                                        text = activeError,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = semanticColors.priorityHigh,
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(14.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.ErrorOutline,
+                                            contentDescription = null,
+                                            tint = semanticColors.priorityHigh,
+                                        )
+                                        Text(
+                                            text = activeError,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = semanticColors.priorityHigh,
+                                        )
+                                    }
                                 }
                             }
-                        }
 
-                        if (!tenantState.saveSuccess.isNullOrBlank()) {
-                            Surface(
-                                shape = MaterialTheme.shapes.medium,
-                                color = semanticColors.syncContainer,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("provider_success_banner"),
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.padding(14.dp),
+                            if (!tenantState.saveSuccess.isNullOrBlank()) {
+                                Surface(
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = semanticColors.syncContainer,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("provider_success_banner"),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.CheckCircle,
-                                        contentDescription = null,
-                                        tint = semanticColors.syncActive,
-                                    )
-                                    Text(
-                                        text = tenantState.saveSuccess,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = semanticColors.syncActive,
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(14.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.CheckCircle,
+                                            contentDescription = null,
+                                            tint = semanticColors.syncActive,
+                                        )
+                                        Text(
+                                            text = tenantState.saveSuccess,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = semanticColors.syncActive,
+                                        )
+                                    }
                                 }
                             }
-                        }
 
-                        ProviderEntitySection(
-                            preferArabic = preferArabic,
-                            countries = countriesList,
-                            selectedCountry = selectedCountry,
-                            businessType = businessType,
-                            businessName = businessName,
-                            managerName = managerName,
-                            managerCivilId = managerCivilId,
-                            commercialRegistration = commercialRegistration,
-                            idRule = idRule,
-                            existingTenant = existing,
-                            onSelectCountry = { countryCode = it; localError = null },
-                            onSelectBusinessType = { businessType = it; localError = null },
-                            onBusinessNameChange = { businessName = it; localError = null },
-                            onManagerNameChange = { managerName = it; localError = null },
-                            onManagerCivilIdChange = { managerCivilId = it; localError = null },
-                            onCommercialRegChange = { commercialRegistration = it; localError = null },
-                        )
+                            val pendingCheckout = tenantState.pendingSubscriptionCheckout
+                            if (pendingCheckout != null) {
+                                ProviderPendingCheckoutSection(
+                                    sub = pendingCheckout,
+                                    country = selectedCountry,
+                                    preferArabic = preferArabic,
+                                    isConfirming = tenantState.isConfirmingSubscriptionPayment,
+                                    onConfirmPayment = {
+                                        onConfirmPendingPayment(selectedPaymentMethod, paymentReference.trim())
+                                    },
+                                    onOpenPausedDashboard = onOpenPausedDashboard,
+                                )
+                            } else {
+                                ProviderEntitySection(
+                                    preferArabic = preferArabic,
+                                    countries = countriesList,
+                                    selectedCountry = selectedCountry,
+                                    businessType = businessType,
+                                    businessName = businessName,
+                                    managerName = managerName,
+                                    managerCivilId = managerCivilId,
+                                    commercialRegistration = commercialRegistration,
+                                    idRule = idRule,
+                                    existingTenant = existing,
+                                    onSelectCountry = { countryCode = it; localError = null },
+                                    onSelectBusinessType = { businessType = it; localError = null },
+                                    onBusinessNameChange = { businessName = it; localError = null },
+                                    onManagerNameChange = { managerName = it; localError = null },
+                                    onManagerCivilIdChange = { managerCivilId = it; localError = null },
+                                    onCommercialRegChange = { commercialRegistration = it; localError = null },
+                                )
 
-                        ProviderPosSection(
-                            preferArabic = preferArabic,
-                            posProvider = posProvider,
-                            posMeta = posMeta,
-                            posStoreId = posStoreId,
-                            posEndpointUrl = posEndpointUrl,
-                            posApiKey = posApiKey,
-                            existingTenant = existing,
-                            isTestingPos = tenantState.isTestingPos,
-                            posTestResult = tenantState.posTestResult,
-                            allowReadProducts = allowReadProducts,
-                            allowReadCategories = allowReadCategories,
-                            allowReadOffers = allowReadOffers,
-                            onPosProviderChange = { next ->
-                                val prevDefault = PosProviderCatalog.getMeta(posProvider).defaultBaseUrl
-                                val nextDefault = PosProviderCatalog.getMeta(next).defaultBaseUrl
-                                posProvider = next
-                                onClearPosTestResult()
-                                if (posEndpointUrl.isBlank() || posEndpointUrl.trim() == prevDefault) {
-                                    posEndpointUrl = nextDefault
-                                }
-                                localError = null
-                            },
-                            onPosStoreIdChange = { posStoreId = it },
-                            onPosEndpointChange = { posEndpointUrl = it; localError = null },
-                            onPosApiKeyChange = { posApiKey = it },
-                            onTestPosClick = {
-                                onTestPosConnection(posProvider, posEndpointUrl, posStoreId, posApiKey)
-                            },
-                            onAllowProductsChange = { allowReadProducts = it },
-                            onAllowCategoriesChange = { allowReadCategories = it },
-                            onAllowOffersChange = { allowReadOffers = it },
-                        )
+                                ProviderSubscriptionPlanSection(
+                                    preferArabic = preferArabic,
+                                    selectedCountry = selectedCountry,
+                                    selectedPlan = selectedPlan,
+                                    selectedCycle = selectedCycle,
+                                    selectedPaymentMethod = selectedPaymentMethod,
+                                    paymentReference = paymentReference,
+                                    onSelectPlan = { selectedPlan = it; localError = null },
+                                    onSelectCycle = { selectedCycle = it; localError = null },
+                                    onSelectPaymentMethod = { selectedPaymentMethod = it; localError = null },
+                                    onPaymentReferenceChange = { paymentReference = it },
+                                )
 
-                        ProviderAgentSection(
-                            preferArabic = preferArabic,
-                            selectedCountry = selectedCountry,
-                            whatsappBusinessNumber = whatsappBusinessNumber,
-                            notificationEmail = notificationEmail,
-                            paymentMerchantId = paymentMerchantId,
-                            agentApiToken = agentApiToken,
-                            existingTenant = existing,
-                            capReceiveOrders = capReceiveOrders,
-                            capHandleReturns = capHandleReturns,
-                            capCollectPayments = capCollectPayments,
-                            capResolveComplaints = capResolveComplaints,
-                            capNotifyCustomer = capNotifyCustomer,
-                            onWhatsappChange = { whatsappBusinessNumber = it; localError = null },
-                            onEmailChange = { notificationEmail = it; localError = null },
-                            onMerchantIdChange = { paymentMerchantId = it },
-                            onAgentTokenChange = { agentApiToken = it },
-                            onCapReceiveOrdersChange = { capReceiveOrders = it; localError = null },
-                            onCapHandleReturnsChange = { capHandleReturns = it; localError = null },
-                            onCapCollectPaymentsChange = { capCollectPayments = it; localError = null },
-                            onCapResolveComplaintsChange = { capResolveComplaints = it; localError = null },
-                            onCapNotifyCustomerChange = { capNotifyCustomer = it; localError = null },
-                        )
-
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            OutlinedButton(
-                                onClick = onDismiss,
-                                shape = RoundedCornerShape(50),
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("provider_cancel_button"),
-                            ) {
-                                Text(if (preferArabic) "رجوع" else "Back")
-                            }
-
-                            Button(
-                                onClick = {
-                                    localError = null
-                                    if (businessName.trim().length < 2) {
-                                        localError = if (preferArabic) "يرجى إدخال الاسم التجاري للمنشأة." else "Please enter the business name."
-                                        return@Button
-                                    }
-                                    if (managerName.trim().length < 2) {
-                                        localError = if (preferArabic) "يرجى إدخال اسم المدير أو المفوض." else "Please enter the manager's full name."
-                                        return@Button
-                                    }
-                                    val cleanId = NationalIdRules.cleanId(managerCivilId)
-                                    val keepingExistingId = !existing?.managerCivilId.isNullOrBlank() && managerCivilId.isBlank()
-                                    if (!keepingExistingId && !NationalIdRules.validateNationalId(managerCivilId, selectedCountry)) {
-                                        localError = "${idRule.fieldLabel(preferArabic)}: ${idRule.hint(preferArabic)}"
-                                        return@Button
-                                    }
-                                    if (commercialRegistration.trim().length < 3) {
-                                        localError = if (preferArabic) "يرجى إدخال رقم السجل التجاري." else "Please enter a valid commercial registration number."
-                                        return@Button
-                                    }
-                                    val validPosUrl = runCatching {
-                                        val u = URI(posEndpointUrl.trim())
-                                        (u.scheme.equals("https", true) || u.scheme.equals("http", true)) && !u.host.isNullOrBlank()
-                                    }.getOrDefault(false)
-                                    if (!validPosUrl) {
-                                        localError = if (preferArabic) "يرجى إدخال رابط API صحيح لنقطة البيع." else "Please enter a valid http/https POS endpoint URL."
-                                        return@Button
-                                    }
-                                    val cleanWa = whatsappBusinessNumber.filter { it.isDigit() }
-                                    if (cleanWa.length < 8) {
-                                        localError = if (preferArabic) "يرجى إدخال رقم واتساب أعمال صحيح." else "Please enter a valid WhatsApp Business number."
-                                        return@Button
-                                    }
-                                    if (!Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$").matches(notificationEmail.trim())) {
-                                        localError = if (preferArabic) "يرجى إدخال بريد إلكتروني صحيح لإشعارات الطلبات." else "Please enter a valid notification email address."
-                                        return@Button
-                                    }
-                                    if (!capReceiveOrders && !capHandleReturns && !capCollectPayments && !capResolveComplaints && !capNotifyCustomer) {
-                                        localError = if (preferArabic) "اختر صلاحية واحدة على الأقل للوكيل الذكي." else "Select at least one AI agent capability."
-                                        return@Button
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    OutlinedButton(
+                                        onClick = onDismiss,
+                                        shape = RoundedCornerShape(50),
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .testTag("provider_cancel_button"),
+                                    ) {
+                                        Text(if (preferArabic) "رجوع" else "Back")
                                     }
 
-                                    onSubmitOnboarding(
-                                        TenantOnboardingPayload(
-                                            countryCode = countryCode,
-                                            businessType = businessType,
-                                            businessName = businessName.trim(),
-                                            managerName = managerName.trim(),
-                                            managerCivilId = if (keepingExistingId) "" else cleanId,
-                                            commercialRegistration = commercialRegistration.trim(),
-                                            posProvider = posProvider,
-                                            posEndpointUrl = posEndpointUrl.trim(),
-                                            posStoreId = posStoreId.trim(),
-                                            posApiKey = posApiKey.trim(),
-                                            allowReadProducts = allowReadProducts,
-                                            allowReadCategories = allowReadCategories,
-                                            allowReadOffers = allowReadOffers,
-                                            whatsappBusinessNumber = whatsappBusinessNumber.trim(),
-                                            notificationEmail = notificationEmail.trim(),
-                                            paymentMerchantId = paymentMerchantId.trim(),
-                                            agentApiToken = agentApiToken.trim(),
-                                            capReceiveOrders = capReceiveOrders,
-                                            capHandleReturns = capHandleReturns,
-                                            capCollectPayments = capCollectPayments,
-                                            capResolveComplaints = capResolveComplaints,
-                                            capNotifyCustomer = capNotifyCustomer,
-                                        ),
-                                    )
-                                },
-                                enabled = !tenantState.isSavingTenant,
-                                shape = RoundedCornerShape(50),
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .testTag("provider_submit_button"),
-                            ) {
-                                if (tenantState.isSavingTenant) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.onPrimary,
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(if (preferArabic) "جاري الحفظ والربط..." else "Saving setup...")
-                                } else {
-                                    Text(if (preferArabic) "حفظ وربط المنشأة" else "Save & Connect Establishment")
+                                    Button(
+                                        onClick = {
+                                            localError = null
+                                            if (businessName.trim().length < 2) {
+                                                localError = if (preferArabic) "يرجى إدخال الاسم التجاري للمنشأة." else "Please enter the business name."
+                                                return@Button
+                                            }
+                                            if (managerName.trim().length < 2) {
+                                                localError = if (preferArabic) "يرجى إدخال اسم المدير أو المفوض." else "Please enter the manager's full name."
+                                                return@Button
+                                            }
+                                            val cleanId = NationalIdRules.cleanId(managerCivilId)
+                                            val keepingExistingId = !existing?.managerCivilId.isNullOrBlank() && managerCivilId.isBlank()
+                                            if (!keepingExistingId && !NationalIdRules.validateNationalId(managerCivilId, selectedCountry)) {
+                                                localError = "${idRule.fieldLabel(preferArabic)}: ${idRule.hint(preferArabic)}"
+                                                return@Button
+                                            }
+                                            if (commercialRegistration.trim().length < 3) {
+                                                localError = if (preferArabic) "يرجى إدخال رقم السجل التجاري." else "Please enter a valid commercial registration number."
+                                                return@Button
+                                            }
+
+                                            val defaultMeta = PosProviderCatalog.getMeta(existing?.posProvider ?: "Foodics")
+                                            onSubmitOnboarding(
+                                                TenantOnboardingPayload(
+                                                    countryCode = countryCode,
+                                                    businessType = businessType,
+                                                    businessName = businessName.trim(),
+                                                    managerName = managerName.trim(),
+                                                    managerCivilId = if (keepingExistingId) "" else cleanId,
+                                                    commercialRegistration = commercialRegistration.trim(),
+                                                    posProvider = existing?.posProvider?.ifBlank { defaultMeta.displayName } ?: defaultMeta.displayName,
+                                                    posEndpointUrl = existing?.posEndpointUrl?.ifBlank { defaultMeta.defaultBaseUrl } ?: defaultMeta.defaultBaseUrl,
+                                                    posStoreId = existing?.posStoreId.orEmpty(),
+                                                    posApiKey = "",
+                                                    allowReadProducts = existing?.allowReadProducts ?: true,
+                                                    allowReadCategories = existing?.allowReadCategories ?: true,
+                                                    allowReadOffers = existing?.allowReadOffers ?: true,
+                                                    whatsappBusinessNumber = existing?.whatsappBusinessNumber?.ifBlank { currentUser?.phone.orEmpty() }
+                                                        ?: currentUser?.phone.orEmpty(),
+                                                    notificationEmail = existing?.notificationEmail?.ifBlank { currentUser?.email.orEmpty() }
+                                                        ?: currentUser?.email.orEmpty(),
+                                                    paymentMerchantId = existing?.paymentMerchantId.orEmpty(),
+                                                    agentApiToken = "",
+                                                    capReceiveOrders = existing?.capReceiveOrders ?: true,
+                                                    capHandleReturns = existing?.capHandleReturns ?: true,
+                                                    capCollectPayments = existing?.capCollectPayments ?: true,
+                                                    capResolveComplaints = existing?.capResolveComplaints ?: true,
+                                                    capNotifyCustomer = existing?.capNotifyCustomer ?: true,
+                                                    planTier = selectedPlan,
+                                                    billingCycle = selectedCycle,
+                                                    paymentMethod = selectedPaymentMethod,
+                                                    paymentReference = paymentReference.trim(),
+                                                    activateImmediately = !isPaidPlan,
+                                                ),
+                                            )
+                                        },
+                                        enabled = !tenantState.isSavingTenant,
+                                        shape = RoundedCornerShape(50),
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .testTag("provider_submit_button"),
+                                    ) {
+                                        if (tenantState.isSavingTenant) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp,
+                                                color = MaterialTheme.colorScheme.onPrimary,
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(if (preferArabic) "جاري الحفظ..." else "Saving...")
+                                        } else {
+                                            Text(
+                                                when {
+                                                    existing != null && existing.isActive && existing.planTier == selectedPlan ->
+                                                        if (preferArabic) "حفظ التغييرات والمتابعة" else "Save & Open Dashboard"
+                                                    !isPaidPlan ->
+                                                        if (preferArabic) "حفظ وتفعيل المنشأة مجاناً" else "Activate Establishment (Free)"
+                                                    else ->
+                                                        if (preferArabic) "تسجيل المنشأة ومتابعة الدفع" else "Register & Proceed to Payment"
+                                                },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
         }
     }
 }

@@ -50,18 +50,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.data.model.BillingCycle
 import com.example.data.model.CatalogItem
 import com.example.data.model.CatalogType
 import com.example.data.model.CountrySetting
 import com.example.data.model.FinancialDocumentDraft
 import com.example.data.model.FinancialDocumentRow
+import com.example.data.model.PlanTierId
 import com.example.data.model.ProviderDashboardTab
+import com.example.data.model.SubscriptionPaymentMethod
 import com.example.data.model.TenantComplaintReturn
+import com.example.data.model.TenantOnboardingPayload
 import com.example.data.model.TenantOrderRow
 import com.example.data.model.TenantProductDraft
 import com.example.data.model.TenantRecord
@@ -94,9 +99,16 @@ fun ProviderDashboardDialog(
     onClearLastCreatedDoc: () -> Unit,
     onSaveComplaintReturn: (TenantComplaintReturn, Boolean, Boolean) -> Unit,
     onClearDashboardMessage: () -> Unit,
-    onSwitchToSetup: () -> Unit,
+    onSwitchToSetup: () -> Unit = {},
     onDismiss: () -> Unit,
     showMobileWebsiteHint: Boolean = false,
+    availableCountries: List<CountrySetting> = emptyList(),
+    onSaveTenantSetup: (TenantOnboardingPayload) -> Unit = {},
+    onConfirmPendingSubscriptionPayment: (SubscriptionPaymentMethod, String) -> Unit = { _, _ -> },
+    onSubmitUpgrade: (PlanTierId, BillingCycle, SubscriptionPaymentMethod, String, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onSubmitDowngrade: (PlanTierId, BillingCycle) -> Unit = { _, _ -> },
+    onClearSubscriptionNotice: () -> Unit = {},
+    onRefreshBilling: () -> Unit = {},
 ) {
     BackHandler(enabled = true) { onDismiss() }
 
@@ -107,6 +119,7 @@ fun ProviderDashboardDialog(
     }
 
     var selectedTab by remember { mutableStateOf(ProviderDashboardTab.OVERVIEW) }
+    var showSetupEditor by remember { mutableStateOf(false) }
     var handheldEnabled by remember(ownerId) {
         mutableStateOf(TenantDashboardPreferences.isHandheldEnabled(context, ownerId))
     }
@@ -202,14 +215,22 @@ fun ProviderDashboardDialog(
                                                     .weight(1f, fill = false)
                                                     .testTag("dashboard_title"),
                                             )
+                                            val isDashboardActive = tenant.isActive && !tenant.status.equals("pending_payment", ignoreCase = true)
                                             Surface(
                                                 shape = RoundedCornerShape(50),
-                                                color = semanticColors.syncContainer,
+                                                color = if (isDashboardActive) semanticColors.syncContainer else semanticColors.priorityMediumContainer,
+                                                modifier = Modifier
+                                                    .semantics(mergeDescendants = true) {}
+                                                    .testTag("dashboard_status_badge"),
                                             ) {
                                                 Text(
-                                                    text = if (preferArabic) "مفعّلة ✓" else "Active ✓",
+                                                    text = if (isDashboardActive) {
+                                                        if (preferArabic) "مفعّلة ✓" else "Active ✓"
+                                                    } else {
+                                                        if (preferArabic) "موقوفة (بانتظار السداد)" else "Paused (Unpaid)"
+                                                    },
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = semanticColors.syncActive,
+                                                    color = if (isDashboardActive) semanticColors.syncActive else semanticColors.priorityMedium,
                                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                                 )
                                             }
@@ -231,7 +252,7 @@ fun ProviderDashboardDialog(
                                     }
                                     if (!isCompact) {
                                         OutlinedButton(
-                                            onClick = onSwitchToSetup,
+                                            onClick = { showSetupEditor = true },
                                             shape = RoundedCornerShape(50),
                                             modifier = Modifier
                                                 .defaultMinSize(minHeight = 48.dp)
@@ -277,7 +298,7 @@ fun ProviderDashboardDialog(
                                             .padding(start = 14.dp, end = 14.dp, bottom = 10.dp),
                                     ) {
                                         OutlinedButton(
-                                            onClick = onSwitchToSetup,
+                                            onClick = { showSetupEditor = true },
                                             shape = RoundedCornerShape(50),
                                             modifier = Modifier
                                                 .defaultMinSize(minHeight = 48.dp)
@@ -391,7 +412,7 @@ fun ProviderDashboardDialog(
                                     onTestPosConnection(tenant.posProvider, tenant.posEndpointUrl, tenant.posStoreId, "")
                                 },
                                 onSyncCatalog = onSyncCatalog,
-                                onEditSetup = onSwitchToSetup,
+                                onEditSetup = { showSetupEditor = true },
                             )
 
                             ProviderDashboardTab.PRODUCTS_OFFERS -> ProviderProductsOffersSection(
@@ -435,12 +456,41 @@ fun ProviderDashboardDialog(
                                 handheldEnabled = handheldEnabled,
                                 onSaveTicket = onSaveComplaintReturn,
                             )
+
+                            ProviderDashboardTab.SUBSCRIPTIONS -> ProviderSubscriptionsSection(
+                                tenant = tenant,
+                                activeCountry = activeCountry,
+                                billingState = dashboardState.billingState,
+                                preferArabic = preferArabic,
+                                isSubmitting = dashboardState.isSubmittingSubscription,
+                                subscriptionNotice = dashboardState.subscriptionNotice,
+                                onClearNotice = onClearSubscriptionNotice,
+                                onRefreshBilling = onRefreshBilling,
+                                onConfirmPendingPayment = onConfirmPendingSubscriptionPayment,
+                                onSubmitUpgrade = onSubmitUpgrade,
+                                onSubmitDowngrade = onSubmitDowngrade,
+                            )
                         }
                     }
                 }
             }
         }
         }
+    }
+
+    if (showSetupEditor) {
+        ProviderSetupEditorDialog(
+            tenant = tenant,
+            activeCountry = activeCountry,
+            availableCountries = availableCountries,
+            preferArabic = preferArabic,
+            isSaving = dashboardState.isSavingTenantSetup,
+            isTestingPos = tenantState.isTestingPos,
+            posTestResult = tenantState.posTestResult,
+            onTestPosConnection = onTestPosConnection,
+            onSaveSetup = onSaveTenantSetup,
+            onDismiss = { showSetupEditor = false },
+        )
     }
 
     activeReceiptDoc?.let { doc ->

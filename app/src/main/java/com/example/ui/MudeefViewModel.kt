@@ -5,7 +5,9 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.local.SubscriptionLocalStore
 import com.example.data.model.ArchivedOrder
+import com.example.data.model.BillingCycle
 import com.example.data.model.CartItem
 import com.example.data.model.CatalogFilter
 import com.example.data.model.CatalogItem
@@ -22,14 +24,19 @@ import com.example.data.model.FinancialLineItem
 import com.example.data.model.InstallmentCheckStatus
 import com.example.data.model.InstallmentVerificationResult
 import com.example.data.model.PaymentMethodOption
+import com.example.data.model.PlanTierId
 import com.example.data.model.PosConnectionTestResult
+import com.example.data.model.ProviderBillingState
 import com.example.data.model.SavedAddress
+import com.example.data.model.SubscriptionCalculator
+import com.example.data.model.SubscriptionPaymentMethod
 import com.example.data.model.SyncOverview
 import com.example.data.model.TenantComplaintReturn
 import com.example.data.model.TenantOnboardingPayload
 import com.example.data.model.TenantOrderRow
 import com.example.data.model.TenantProductDraft
 import com.example.data.model.TenantRecord
+import com.example.data.model.TenantSubscriptionRow
 import com.example.data.model.UserSession
 import com.example.data.model.formatCurrencyAmount
 import com.example.data.remote.AuthConfig
@@ -43,6 +50,7 @@ import com.example.data.repository.MudeefRepository
 import com.example.data.repository.MudeefSessionContext
 import com.example.data.repository.MudeefToolExecutor
 import com.example.data.repository.SmartChatReply
+import com.example.data.repository.SubscriptionRepository
 import com.example.data.repository.TenantDashboardRepository
 import com.example.data.repository.TenantOnboardingRepository
 import com.example.ui.util.CountryLocationHelper
@@ -70,8 +78,10 @@ data class TenantOnboardingUiState(
     val existingTenant: TenantRecord? = null,
     val isLoadingTenant: Boolean = false,
     val isSavingTenant: Boolean = false,
+    val isConfirmingSubscriptionPayment: Boolean = false,
     val isTestingPos: Boolean = false,
     val posTestResult: PosConnectionTestResult? = null,
+    val pendingSubscriptionCheckout: TenantSubscriptionRow? = null,
     val saveError: String? = null,
     val saveSuccess: String? = null,
 )
@@ -81,6 +91,8 @@ data class ProviderDashboardUiState(
     val isSyncingCatalog: Boolean = false,
     val isSavingItem: Boolean = false,
     val isSavingDoc: Boolean = false,
+    val isSavingTenantSetup: Boolean = false,
+    val isSubmittingSubscription: Boolean = false,
     val financialDocs: List<FinancialDocumentRow> = emptyList(),
     val financialsIsDemo: Boolean = false,
     val orders: List<TenantOrderRow> = emptyList(),
@@ -88,6 +100,8 @@ data class ProviderDashboardUiState(
     val complaintsIsDemo: Boolean = false,
     val localProducts: List<CatalogItem> = emptyList(),
     val lastCreatedDoc: FinancialDocumentRow? = null,
+    val billingState: ProviderBillingState = ProviderBillingState(),
+    val subscriptionNotice: Pair<Boolean, String>? = null,
     val actionMessage: String? = null,
 )
 
@@ -143,6 +157,7 @@ class MudeefViewModel(
     private val authRepository: AuthRepository,
     private val tenantRepository: TenantOnboardingRepository = TenantOnboardingRepository(),
     private val dashboardRepository: TenantDashboardRepository = TenantDashboardRepository(),
+    private val subscriptionRepository: SubscriptionRepository = SubscriptionRepository(),
 ) : ViewModel() {
 
     private val sessionKey = "s_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
@@ -744,10 +759,28 @@ class MudeefViewModel(
     fun loadProviderDashboard(tenantOverride: TenantRecord? = null) {
         val tenant = tenantOverride ?: tenantOnboardingState.value.existingTenant ?: return
         val user = authRepository.currentUser.value
-        val currency = uiState.value.activeCountry.currencyCode
+        val activeCountry = uiState.value.availableCountries.firstOrNull {
+            it.countryCode.equals(tenant.countryCode, ignoreCase = true)
+        } ?: uiState.value.activeCountry
+        val currency = activeCountry.currencyCode
+        val ownerId = tenant.userId.ifBlank { user?.effectiveProfileId ?: user?.userId.orEmpty() }
         viewModelScope.launch {
             providerDashboardState.value = providerDashboardState.value.copy(isLoading = true)
             val snap = dashboardRepository.loadDashboardSnapshot(tenant, user, currency)
+            val billing = subscriptionRepository.loadProviderBillingState(
+                ownerId = ownerId,
+                tenantId = tenant.id,
+                country = activeCountry,
+                userAccessToken = user?.accessToken,
+            )
+            val syncedTenant = tenant.copy(
+                planTier = billing.activeSub?.planTier ?: tenant.planTier,
+                walletBalance = billing.walletBalance.takeIf { it > 0.0 } ?: tenant.walletBalance,
+                isActive = if (billing.activeSub != null) true else tenant.isActive,
+            )
+            if (syncedTenant != tenantOnboardingState.value.existingTenant) {
+                tenantOnboardingState.value = tenantOnboardingState.value.copy(existingTenant = syncedTenant)
+            }
             providerDashboardState.value = providerDashboardState.value.copy(
                 isLoading = false,
                 financialDocs = snap.financialDocs,
@@ -755,7 +788,26 @@ class MudeefViewModel(
                 orders = snap.orders,
                 complaints = snap.complaints,
                 complaintsIsDemo = snap.complaintsIsDemo,
+                billingState = billing,
             )
+        }
+    }
+
+    fun refreshProviderBilling() {
+        val tenant = tenantOnboardingState.value.existingTenant ?: return
+        val user = authRepository.currentUser.value
+        val activeCountry = uiState.value.availableCountries.firstOrNull {
+            it.countryCode.equals(tenant.countryCode, ignoreCase = true)
+        } ?: uiState.value.activeCountry
+        val ownerId = tenant.userId.ifBlank { user?.effectiveProfileId ?: user?.userId.orEmpty() }
+        viewModelScope.launch {
+            val billing = subscriptionRepository.loadProviderBillingState(
+                ownerId = ownerId,
+                tenantId = tenant.id,
+                country = activeCountry,
+                userAccessToken = user?.accessToken,
+            )
+            providerDashboardState.value = providerDashboardState.value.copy(billingState = billing)
         }
     }
 
@@ -984,6 +1036,20 @@ class MudeefViewModel(
     fun submitTenantOnboarding(payload: TenantOnboardingPayload) {
         val user = authRepository.currentUser.value
         val arabic = isArabic.value
+        val existing = tenantOnboardingState.value.existingTenant
+        val selectedCountry = uiState.value.availableCountries.firstOrNull {
+            it.countryCode.equals(payload.countryCode, ignoreCase = true)
+        } ?: uiState.value.activeCountry
+        val quote = SubscriptionCalculator.computeBillingCycleQuote(
+            country = selectedCountry,
+            planTier = payload.planTier,
+            cycle = payload.billingCycle,
+        )
+        val isEditingAlreadyActive = existing != null &&
+            existing.isActive &&
+            existing.planTier == payload.planTier
+        val isFreeImmediate = quote.totalWithVat <= 0.0 || isEditingAlreadyActive
+
         tenantOnboardingState.value = tenantOnboardingState.value.copy(
             isSavingTenant = true,
             saveError = null,
@@ -991,22 +1057,65 @@ class MudeefViewModel(
         )
         viewModelScope.launch {
             val result = tenantRepository.submitTenantOnboarding(
-                payload = payload,
+                payload = payload.copy(activateImmediately = isFreeImmediate),
                 user = user,
                 preferArabic = arabic,
             )
             result.onSuccess { saved ->
-                tenantOnboardingState.value = tenantOnboardingState.value.copy(
-                    existingTenant = saved,
-                    isSavingTenant = false,
-                    saveError = null,
-                    saveSuccess = if (arabic) {
-                        "تم حفظ وتفعيل منشأة (${saved.businessName}) والانتقال إلى لوحة التحكم ✓"
+                if (isEditingAlreadyActive) {
+                    tenantOnboardingState.value = tenantOnboardingState.value.copy(
+                        existingTenant = saved,
+                        isSavingTenant = false,
+                        pendingSubscriptionCheckout = null,
+                        saveError = null,
+                        saveSuccess = if (arabic) {
+                            "تم تحديث ملف المنشأة (${saved.businessName}) والانتقال إلى لوحة التحكم ✓"
+                        } else {
+                            "Establishment (${saved.businessName}) updated — dashboard ready ✓"
+                        },
+                    )
+                    loadProviderDashboard(saved)
+                } else {
+                    val ownerId = saved.userId.ifBlank { user?.effectiveProfileId ?: user?.userId.orEmpty() }
+                    val subRes = subscriptionRepository.createSubscriptionRequest(
+                        ownerId = ownerId,
+                        tenantId = saved.id,
+                        businessName = saved.businessName,
+                        planTier = payload.planTier,
+                        billingCycle = payload.billingCycle,
+                        paymentMethod = payload.paymentMethod,
+                        paymentReference = payload.paymentReference,
+                        amountDue = quote.totalWithVat,
+                        vatAmount = quote.vatAmount,
+                        country = selectedCountry,
+                        actionType = "initial",
+                        userAccessToken = user?.accessToken,
+                    )
+                    val createdSub = subRes.getOrNull()
+                    if (isFreeImmediate) {
+                        tenantOnboardingState.value = tenantOnboardingState.value.copy(
+                            existingTenant = saved.copy(isActive = true, status = "active", paymentVerified = true),
+                            isSavingTenant = false,
+                            pendingSubscriptionCheckout = null,
+                            saveError = null,
+                            saveSuccess = if (arabic) {
+                                "تم حفظ وتفعيل منشأة (${saved.businessName}) بالباقة المجانية والانتقال إلى لوحة التحكم ✓"
+                            } else {
+                                "Establishment (${saved.businessName}) activated — dashboard ready ✓"
+                            },
+                        )
+                        loadProviderDashboard(saved)
                     } else {
-                        "Establishment (${saved.businessName}) activated — dashboard ready ✓"
-                    },
-                )
-                loadProviderDashboard(saved)
+                        tenantOnboardingState.value = tenantOnboardingState.value.copy(
+                            existingTenant = saved.copy(isActive = false, status = "pending_payment", paymentVerified = false),
+                            isSavingTenant = false,
+                            pendingSubscriptionCheckout = createdSub,
+                            saveError = null,
+                            saveSuccess = null,
+                        )
+                        loadProviderDashboard(saved)
+                    }
+                }
             }.onFailure { err ->
                 tenantOnboardingState.value = tenantOnboardingState.value.copy(
                     isSavingTenant = false,
@@ -1018,6 +1127,305 @@ class MudeefViewModel(
                 )
             }
         }
+    }
+
+    fun confirmPendingSubscriptionPayment(
+        paymentMethod: SubscriptionPaymentMethod? = null,
+        paymentReference: String = "",
+        settledNoteIds: List<String> = emptyList(),
+        walletDeductionAmount: Double = 0.0,
+        openDashboardOnComplete: Boolean = true,
+    ) {
+        val user = authRepository.currentUser.value
+        val arabic = isArabic.value
+        val tenant = tenantOnboardingState.value.existingTenant
+        val pendingSub = tenantOnboardingState.value.pendingSubscriptionCheckout
+            ?: providerDashboardState.value.billingState.pendingSub
+            ?: return
+        val country = uiState.value.availableCountries.firstOrNull {
+            it.countryCode.equals(pendingSub.countryCode, ignoreCase = true)
+        } ?: uiState.value.activeCountry
+        val ownerId = tenant?.userId?.ifBlank { user?.effectiveProfileId.orEmpty() }
+            ?: user?.effectiveProfileId.orEmpty()
+        val resolvedMethod = paymentMethod ?: SubscriptionPaymentMethod.fromCode(pendingSub.paymentMethod)
+
+        tenantOnboardingState.value = tenantOnboardingState.value.copy(
+            isConfirmingSubscriptionPayment = true,
+            saveError = null,
+        )
+        providerDashboardState.value = providerDashboardState.value.copy(isSubmittingSubscription = true)
+
+        viewModelScope.launch {
+            val res = subscriptionRepository.recognizeSubscriptionRevenue(
+                sub = pendingSub,
+                ownerId = ownerId,
+                tenantId = tenant?.id.orEmpty(),
+                businessName = tenant?.businessName.orEmpty(),
+                country = country,
+                paymentMethod = resolvedMethod,
+                paymentReference = paymentReference.ifBlank { "MF-${System.currentTimeMillis().toString().takeLast(6)}" },
+                settledNoteIds = settledNoteIds,
+                walletDeductionAmount = walletDeductionAmount,
+                userAccessToken = user?.accessToken,
+            )
+            res.onSuccess { activated ->
+                val updatedTenant = tenant?.copy(
+                    planTier = activated.planTier,
+                    isActive = true,
+                    status = "active",
+                    paymentVerified = true,
+                )
+                tenantOnboardingState.value = tenantOnboardingState.value.copy(
+                    existingTenant = updatedTenant,
+                    isConfirmingSubscriptionPayment = false,
+                    pendingSubscriptionCheckout = null,
+                    saveSuccess = if (openDashboardOnComplete) {
+                        if (arabic) {
+                            "تم تأكيد السداد وتفعيل باقة (${activated.planTier.labelAr}) وإصدار الفاتورة ✓"
+                        } else {
+                            "Payment verified — (${activated.planTier.labelEn}) activated ✓"
+                        }
+                    } else {
+                        null
+                    },
+                )
+                providerDashboardState.value = providerDashboardState.value.copy(
+                    isSubmittingSubscription = false,
+                    subscriptionNotice = true to if (arabic) {
+                        "تم سداد الاشتراك وتفعيل الباقة (${activated.planTier.labelAr}) وإثبات الفاتورة ✓"
+                    } else {
+                        "Payment recognized and ${activated.planTier.labelEn} activated ✓"
+                    },
+                )
+                if (updatedTenant != null) loadProviderDashboard(updatedTenant)
+            }.onFailure { err ->
+                val msg = err.message ?: if (arabic) "تعذر إثبات السداد حالياً." else "Unable to verify payment."
+                tenantOnboardingState.value = tenantOnboardingState.value.copy(
+                    isConfirmingSubscriptionPayment = false,
+                    saveError = msg,
+                )
+                providerDashboardState.value = providerDashboardState.value.copy(
+                    isSubmittingSubscription = false,
+                    subscriptionNotice = false to msg,
+                )
+            }
+        }
+    }
+
+    fun saveDashboardTenantSetup(payload: TenantOnboardingPayload) {
+        val user = authRepository.currentUser.value
+        val arabic = isArabic.value
+        val existing = tenantOnboardingState.value.existingTenant
+        providerDashboardState.value = providerDashboardState.value.copy(isSavingTenantSetup = true)
+        viewModelScope.launch {
+            val res = tenantRepository.submitTenantOnboarding(
+                payload = payload.copy(
+                    planTier = existing?.planTier ?: payload.planTier,
+                    activateImmediately = existing?.isActive ?: true,
+                ),
+                user = user,
+                preferArabic = arabic,
+            )
+            res.onSuccess { saved ->
+                tenantOnboardingState.value = tenantOnboardingState.value.copy(existingTenant = saved)
+                providerDashboardState.value = providerDashboardState.value.copy(
+                    isSavingTenantSetup = false,
+                    actionMessage = if (arabic) {
+                        "تم حفظ إعدادات المنشأة والربط بنجاح ✓"
+                    } else {
+                        "Establishment, POS & AI settings saved ✓"
+                    },
+                )
+            }.onFailure { err ->
+                providerDashboardState.value = providerDashboardState.value.copy(
+                    isSavingTenantSetup = false,
+                    actionMessage = err.message ?: if (arabic) "تعذر حفظ الإعدادات." else "Unable to save settings.",
+                )
+            }
+        }
+    }
+
+    fun submitSubscriptionUpgrade(
+        targetPlan: PlanTierId,
+        billingCycle: BillingCycle,
+        paymentMethod: SubscriptionPaymentMethod,
+        paymentReference: String,
+        applyWalletBalance: Boolean,
+    ) {
+        val user = authRepository.currentUser.value
+        val tenant = tenantOnboardingState.value.existingTenant ?: return
+        val arabic = isArabic.value
+        val billing = providerDashboardState.value.billingState
+        val country = uiState.value.availableCountries.firstOrNull {
+            it.countryCode.equals(tenant.countryCode, ignoreCase = true)
+        } ?: uiState.value.activeCountry
+        val ownerId = tenant.userId.ifBlank { user?.effectiveProfileId ?: user?.userId.orEmpty() }
+        val quote = SubscriptionCalculator.computeUpgradeQuote(
+            country = country,
+            targetPlan = targetPlan,
+            billingCycle = billingCycle,
+            activeSub = billing.activeSub,
+            openPlatformNotes = billing.openPlatformNotes,
+        )
+        val walletApplied = if (applyWalletBalance && billing.walletBalance > 0.0) {
+            SubscriptionCalculator.roundDecimals(
+                minOf(billing.walletBalance, quote.netPayable),
+                quote.decimals,
+            )
+        } else {
+            0.0
+        }
+        val finalAmount = SubscriptionCalculator.roundDecimals(
+            maxOf(0.0, quote.netPayable - walletApplied),
+            quote.decimals,
+        )
+
+        providerDashboardState.value = providerDashboardState.value.copy(
+            isSubmittingSubscription = true,
+            subscriptionNotice = null,
+        )
+        viewModelScope.launch {
+            val reqRes = subscriptionRepository.createSubscriptionRequest(
+                ownerId = ownerId,
+                tenantId = tenant.id,
+                businessName = tenant.businessName,
+                planTier = targetPlan,
+                billingCycle = billingCycle,
+                paymentMethod = paymentMethod,
+                paymentReference = paymentReference.trim(),
+                amountDue = finalAmount + walletApplied,
+                vatAmount = quote.vatAmount,
+                country = country,
+                actionType = "upgrade",
+                notes = "Upgrade from ${tenant.planTier.code} to ${targetPlan.code}",
+                userAccessToken = user?.accessToken,
+            )
+            reqRes.onSuccess { createdSub ->
+                val canInstantActivate = finalAmount <= 0.0 || paymentMethod.isInstantOnline
+                if (canInstantActivate) {
+                    subscriptionRepository.recognizeSubscriptionRevenue(
+                        sub = createdSub,
+                        ownerId = ownerId,
+                        tenantId = tenant.id,
+                        businessName = tenant.businessName,
+                        country = country,
+                        paymentMethod = paymentMethod,
+                        paymentReference = paymentReference.ifBlank { "MF-UPG-${System.currentTimeMillis().toString().takeLast(6)}" },
+                        settledNoteIds = quote.settledNoteIds,
+                        walletDeductionAmount = walletApplied,
+                        userAccessToken = user?.accessToken,
+                    )
+                    val updatedTenant = tenant.copy(
+                        planTier = targetPlan,
+                        isActive = true,
+                        status = "active",
+                        walletBalance = maxOf(0.0, billing.walletBalance - walletApplied),
+                        paymentVerified = true,
+                    )
+                    tenantOnboardingState.value = tenantOnboardingState.value.copy(existingTenant = updatedTenant)
+                    providerDashboardState.value = providerDashboardState.value.copy(
+                        isSubmittingSubscription = false,
+                        subscriptionNotice = true to if (arabic) {
+                            "تمت الترقية إلى (${targetPlan.labelAr}) وتسوية المتبقي وإصدار الفاتورة بنجاح ✓"
+                        } else {
+                            "Upgraded to ${targetPlan.labelEn} and posted settlement invoice ✓"
+                        },
+                    )
+                    loadProviderDashboard(updatedTenant)
+                } else {
+                    providerDashboardState.value = providerDashboardState.value.copy(
+                        isSubmittingSubscription = false,
+                        subscriptionNotice = true to if (arabic) {
+                            "تم تسجيل طلب الترقية بانتظار تأكيد الإيراد من الإدارة (تحويل بنكي / كاش)."
+                        } else {
+                            "Upgrade request logged as Pending Payment awaiting verification."
+                        },
+                    )
+                    refreshProviderBilling()
+                }
+            }.onFailure { err ->
+                providerDashboardState.value = providerDashboardState.value.copy(
+                    isSubmittingSubscription = false,
+                    subscriptionNotice = false to (err.message ?: if (arabic) "تعذر تنفيذ الترقية." else "Upgrade failed."),
+                )
+            }
+        }
+    }
+
+    fun submitSubscriptionDowngrade(
+        targetPlan: PlanTierId,
+        billingCycle: BillingCycle,
+    ) {
+        val user = authRepository.currentUser.value
+        val tenant = tenantOnboardingState.value.existingTenant ?: return
+        val activeSub = providerDashboardState.value.billingState.activeSub ?: return
+        val arabic = isArabic.value
+        val country = uiState.value.availableCountries.firstOrNull {
+            it.countryCode.equals(tenant.countryCode, ignoreCase = true)
+        } ?: uiState.value.activeCountry
+        val ownerId = tenant.userId.ifBlank { user?.effectiveProfileId ?: user?.userId.orEmpty() }
+
+        providerDashboardState.value = providerDashboardState.value.copy(
+            isSubmittingSubscription = true,
+            subscriptionNotice = null,
+        )
+        viewModelScope.launch {
+            val res = subscriptionRepository.executePlanDowngradeWithDebitNote(
+                activeSub = activeSub,
+                targetPlan = targetPlan,
+                billingCycle = billingCycle,
+                ownerId = ownerId,
+                tenantId = tenant.id,
+                businessName = tenant.businessName,
+                country = country,
+                userAccessToken = user?.accessToken,
+            )
+            res.onSuccess { outcome ->
+                val updatedTenant = if (outcome.quote.netPayable <= 0.0) {
+                    tenant.copy(planTier = targetPlan, isActive = true)
+                } else {
+                    tenant
+                }
+                tenantOnboardingState.value = tenantOnboardingState.value.copy(existingTenant = updatedTenant)
+                val formattedCredit = formatCurrencyAmount(
+                    outcome.quote.walletCreditAfterSettlement,
+                    outcome.quote.decimals,
+                    outcome.quote.currencyCode,
+                )
+                providerDashboardState.value = providerDashboardState.value.copy(
+                    isSubmittingSubscription = false,
+                    subscriptionNotice = true to if (outcome.quote.walletCreditAfterSettlement > 0.0) {
+                        if (arabic) {
+                            "تم تخفيض الباقة إلى (${targetPlan.labelAr}) وإصدار إشعار مدين بقيمة $formattedCredit، وسيُحوّل الرصيد لمحفظة المنشأة بعد اعتماد التسوية."
+                        } else {
+                            "Downgraded to ${targetPlan.labelEn} with Debit Note for $formattedCredit pending wallet settlement."
+                        }
+                    } else {
+                        if (arabic) {
+                            "تم تخفيض الباقة إلى (${targetPlan.labelAr}) وتسوية الفترة المتبقية بنجاح ✓"
+                        } else {
+                            "Downgraded to ${targetPlan.labelEn} and settled remaining period ✓"
+                        }
+                    },
+                )
+                loadProviderDashboard(updatedTenant)
+            }.onFailure { err ->
+                providerDashboardState.value = providerDashboardState.value.copy(
+                    isSubmittingSubscription = false,
+                    subscriptionNotice = false to (err.message ?: if (arabic) "فشل تنفيذ تخفيض الباقة." else "Downgrade failed."),
+                )
+            }
+        }
+    }
+
+    fun clearSubscriptionNotice() {
+        if (providerDashboardState.value.subscriptionNotice != null) {
+            providerDashboardState.value = providerDashboardState.value.copy(subscriptionNotice = null)
+        }
+    }
+
+    fun dismissPendingCheckoutToDashboard() {
+        tenantOnboardingState.value = tenantOnboardingState.value.copy(pendingSubscriptionCheckout = null)
     }
 
     fun clearTenantMessages() {
@@ -1514,10 +1922,18 @@ class MudeefViewModel(
             repository: MudeefRepository,
             aiRepository: AiRepository,
             authRepository: AuthRepository,
+            appContext: Context? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                return MudeefViewModel(repository, aiRepository, authRepository) as T
+                return MudeefViewModel(
+                    repository = repository,
+                    aiRepository = aiRepository,
+                    authRepository = authRepository,
+                    subscriptionRepository = SubscriptionRepository(
+                        localStore = SubscriptionLocalStore(appContext),
+                    ),
+                ) as T
             }
         }
     }

@@ -297,6 +297,24 @@ internal fun ProviderEntitySection(
                 }
             }
         }
+
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = semanticColors.syncContainer.copy(alpha = 0.25f),
+            border = BorderStroke(1.dp, semanticColors.hairline),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = if (preferArabic) {
+                    "ملاحظة: يتم ضبط إعدادات الفروع ونظام نقاط البيع (POS) وصلاحيات الكتالوج والوكيل الذكي من داخل لوحة تحكم المنشأة فور التفعيل."
+                } else {
+                    "Note: Branch, POS integration, catalog permissions, and AI agent credentials are configured inside your Provider Dashboard after activation."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(10.dp),
+            )
+        }
     }
 }
 

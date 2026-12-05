@@ -57,11 +57,14 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.intl.LocaleList
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.BillingCycle
 import com.example.data.model.CatalogItem
 import com.example.data.model.CountrySetting
 import com.example.data.model.FinancialDocumentDraft
 import com.example.data.model.LegalDocumentType
+import com.example.data.model.PlanTierId
 import com.example.data.model.SavedAddress
+import com.example.data.model.SubscriptionPaymentMethod
 import com.example.data.model.TenantComplaintReturn
 import com.example.data.model.TenantOnboardingPayload
 import com.example.data.model.TenantOrderRow
@@ -106,6 +109,13 @@ fun AccountSheet(
     onSaveComplaintReturn: (TenantComplaintReturn, Boolean, Boolean) -> Unit = { _, _, _ -> },
     onClearDashboardMessage: () -> Unit = {},
     onRequireAuthForEstablishment: () -> Unit = {},
+    onSaveTenantSetup: (TenantOnboardingPayload) -> Unit = {},
+    onConfirmPendingSubscriptionPayment: (SubscriptionPaymentMethod, String) -> Unit = { _, _ -> },
+    onDismissPendingCheckout: () -> Unit = {},
+    onSubmitUpgrade: (PlanTierId, BillingCycle, SubscriptionPaymentMethod, String, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onSubmitDowngrade: (PlanTierId, BillingCycle) -> Unit = { _, _ -> },
+    onClearSubscriptionNotice: () -> Unit = {},
+    onRefreshBilling: () -> Unit = {},
 ) {
     val semanticColors = LocalMudeefColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -626,6 +636,13 @@ fun AccountSheet(
         onSaveComplaintReturn = onSaveComplaintReturn,
         onClearDashboardMessage = onClearDashboardMessage,
         onRequireAuth = onRequireAuthForEstablishment,
+        onSaveTenantSetup = onSaveTenantSetup,
+        onConfirmPendingSubscriptionPayment = onConfirmPendingSubscriptionPayment,
+        onDismissPendingCheckout = onDismissPendingCheckout,
+        onSubmitUpgrade = onSubmitUpgrade,
+        onSubmitDowngrade = onSubmitDowngrade,
+        onClearSubscriptionNotice = onClearSubscriptionNotice,
+        onRefreshBilling = onRefreshBilling,
     )
 }
 
@@ -691,7 +708,7 @@ private fun ProviderStoreProfileSection(
                 val storeTitle = linkedStore.businessName.ifBlank {
                     if (preferArabic) "المتجر المرتبط" else "Linked Store"
                 }
-                val isActive = linkedStore.status.equals("active", ignoreCase = true)
+                val isActive = linkedStore.isActive && !linkedStore.status.equals("pending_payment", ignoreCase = true)
                 val subtitle = buildString {
                     append(activeCountry.flagEmoji)
                     append(" ")

@@ -1,0 +1,2365 @@
+/**
+ * subscriptionService.ts
+ * Manages Tenant Subscriptions, Revenue-Gated Service Activation,
+ * Remaining Period Circular Metrics, Prorated Upgrades with Debit/Credit Note Settlements,
+ * Downgrade-to-Bronze Refunds, and Platform Admin Financial Cycle Invoices.
+ */
+
+import {
+  type Language,
+  type PlanTierId,
+} from '../content/translations';
+import {
+  type BillingCycle,
+  type CountrySettings,
+  type SettlementRow,
+  type SubscriptionPaymentMethod,
+  type TenantSubscriptionRow,
+} from './adminService';
+import { DEFAULT_COUNTRY_SETTINGS, normalizeCountryCode } from './geoService';
+import { getActivePaymentMethodsForCountry } from './paymentMethods';
+import { supabase } from './supabase';
+import {
+  type FinancialDocumentRow,
+  generateDocNumber,
+} from './tenantFinancialService';
+
+export type { SubscriptionPaymentMethod };
+
+export interface SubscriptionPaymentMethodOption {
+  id: SubscriptionPaymentMethod;
+  labelAr: string;
+  labelEn: string;
+  descAr: string;
+  descEn: string;
+  instantSandbox: boolean;
+}
+
+export const SUBSCRIPTION_PAYMENT_METHODS: SubscriptionPaymentMethodOption[] = [
+  {
+    id: 'payment_link',
+    labelAr: 'رابط الدفع الإلكتروني (Payment Link)',
+    labelEn: 'Online Payment Link',
+    descAr: 'الافتراضي — رابط سداد إلكتروني فوري عبر بوابة الدفع المعتمدة للدولة مع تفعيل فوري بعد السداد',
+    descEn: 'Default — Instant online payment link via the active country gateway with immediate activation',
+    instantSandbox: true,
+  },
+  {
+    id: 'knet',
+    labelAr: 'شبكة الدفع الوطنية / كي-نت (KNET)',
+    labelEn: 'Direct Debit Network (KNET)',
+    descAr: 'سداد مباشر عبر شبكة الدفع الوطنية المعتمدة في الدولة وبوابة السداد الإلكتروني',
+    descEn: 'Direct local debit network checkout via country payment gateway',
+    instantSandbox: true,
+  },
+  {
+    id: 'bank_transfer',
+    labelAr: 'تحويل بنكي (Bank Transfer)',
+    labelEn: 'Bank Transfer',
+    descAr: 'تحويل لحساب شركة وركس للتقنية والحلول الذكية — يُفعّل بعد تأكيد مدير المنصة استلام المبلغ',
+    descEn: 'Wire transfer — activated once Platform Admin verifies funds receipt',
+    instantSandbox: false,
+  },
+  {
+    id: 'cash',
+    labelAr: 'نقداً (Cash)',
+    labelEn: 'Cash',
+    descAr: 'سداد نقدي معتمد — يُفعّل الاشتراك فور تأكيد الاستلام وإصدار الفاتورة بحساب المنصة',
+    descEn: 'Authorized cash receipt — activated upon Admin revenue verification',
+    instantSandbox: false,
+  },
+];
+
+/**
+ * Returns subscription payment methods tailored dynamically to the selected country's
+ * `country_settings` gateway and local payment networks (KW, SA, AE, EG, JO, BH, QA, OM, or custom).
+ */
+export function getSubscriptionPaymentMethodsForCountry(
+  country: Pick<
+    CountrySettings,
+    | 'country_code'
+    | 'country_name_ar'
+    | 'country_name_en'
+    | 'payment_gateway'
+    | 'payment_gateway_label_ar'
+    | 'payment_gateway_label_en'
+  >,
+): SubscriptionPaymentMethodOption[] {
+  const cc = normalizeCountryCode(country.country_code, 'KW');
+  const gwLabelAr = country.payment_gateway_label_ar || 'بوابة الدفع الإلكتروني';
+  const gwLabelEn = country.payment_gateway_label_en || 'Online Payment Gateway';
+  const activeLocalMethods = getActivePaymentMethodsForCountry({
+    country_code: cc,
+    payment_gateway: country.payment_gateway,
+  }).filter((m) => m.isOnline && m.id !== 'payment_link');
+
+  const localSummaryAr = activeLocalMethods.map((m) => m.labelAr).join(' / ');
+  const localSummaryEn = activeLocalMethods.map((m) => m.labelEn).join(' / ');
+
+  const options: SubscriptionPaymentMethodOption[] = [
+    {
+      id: 'payment_link',
+      labelAr: `رابط دفع إلكتروني — ${gwLabelAr}`,
+      labelEn: `Payment Link — ${gwLabelEn}`,
+      descAr: `الافتراضي في ${country.country_name_ar || cc} — سداد فوري عبر ${gwLabelAr}${localSummaryAr ? ` (${localSummaryAr})` : ''} وتفعيل مباشر`,
+      descEn: `Default in ${country.country_name_en || cc} — instant checkout via ${gwLabelEn}${localSummaryEn ? ` (${localSummaryEn})` : ''}`,
+      instantSandbox: true,
+    },
+  ];
+
+  // Show direct KNET only when country uses MyFatoorah in Kuwait (avoid Kuwait-only KNET appearing in EG/SA/JO/AE/etc.)
+  if (cc === 'KW' && country.payment_gateway === 'myfatoorah') {
+    options.push({
+      id: 'knet',
+      labelAr: 'كي-نت (KNET)',
+      labelEn: 'KNET',
+      descAr: 'سداد مباشر عبر شبكة كي-نت الكويتية وبوابة ماي فاتورة',
+      descEn: 'Direct Kuwaiti KNET debit checkout via MyFatoorah',
+      instantSandbox: true,
+    });
+  }
+
+  options.push(
+    {
+      id: 'bank_transfer',
+      labelAr: 'تحويل بنكي (Bank Transfer)',
+      labelEn: 'Bank Transfer',
+      descAr: 'تحويل لحساب شركة وركس للتقنية والحلول الذكية — يُفعّل بعد تأكيد مدير المنصة استلام المبلغ',
+      descEn: 'Wire transfer — activated once Platform Admin verifies funds receipt',
+      instantSandbox: false,
+    },
+    {
+      id: 'cash',
+      labelAr: 'نقداً (Cash)',
+      labelEn: 'Cash',
+      descAr: 'سداد نقدي معتمد — يُفعّل الاشتراك فور تأكيد الاستلام وإصدار الفاتورة بحساب المنصة',
+      descEn: 'Authorized cash receipt — activated upon Admin revenue verification',
+      instantSandbox: false,
+    },
+  );
+
+  return options;
+}
+
+export function getSubscriptionPaymentMethodLabel(
+  methodId: string | null | undefined,
+  country: Pick<
+    CountrySettings,
+    | 'country_code'
+    | 'country_name_ar'
+    | 'country_name_en'
+    | 'payment_gateway'
+    | 'payment_gateway_label_ar'
+    | 'payment_gateway_label_en'
+  >,
+  lang: Language,
+): string {
+  const isAr = lang === 'ar';
+  const id = (methodId || 'payment_link') as SubscriptionPaymentMethod;
+  const list = getSubscriptionPaymentMethodsForCountry(country);
+  const found = list.find((m) => m.id === id) ?? SUBSCRIPTION_PAYMENT_METHODS.find((m) => m.id === id);
+  if (found) return isAr ? found.labelAr : found.labelEn;
+  if (id === ('wallet_credit' as any)) return isAr ? 'رصيد محفظة المنشأة' : 'Provider Wallet Credit';
+  if (id === ('settlement_note' as any)) return isAr ? 'إشعار تسوية' : 'Settlement Note';
+  return id;
+}
+
+export const BILLING_CYCLE_OPTIONS: Array<{
+  id: BillingCycle;
+  months: number;
+  discountPct: number;
+  labelAr: string;
+  labelEn: string;
+}> = [
+  { id: 'monthly', months: 1, discountPct: 0, labelAr: 'شهري (1 شهر)', labelEn: 'Monthly (1 mo)' },
+  { id: '3_months', months: 3, discountPct: 5, labelAr: '3 شهور (خصم 5%)', labelEn: '3 Months (-5%)' },
+  { id: '6_months', months: 6, discountPct: 10, labelAr: '6 شهور (خصم 10%)', labelEn: '6 Months (-10%)' },
+  { id: 'yearly', months: 12, discountPct: 15, labelAr: 'سنوي (خصم 15%)', labelEn: 'Yearly (-15%)' },
+];
+
+export const PLAN_RANK: Record<PlanTierId, number> = {
+  bronze: 0,
+  silver: 1,
+  gold: 2,
+  platinum: 3,
+};
+
+export interface CyclePriceQuote {
+  monthlyPrice: number;
+  months: number;
+  grossSubtotal: number;
+  cycleDiscountPct: number;
+  cycleDiscountAmount: number;
+  discountedSubtotal: number;
+  vatPct: number;
+  vatAmount: number;
+  totalWithVat: number;
+  currencyCode: string;
+  decimals: number;
+}
+
+export interface SubscriptionProgressMetrics {
+  percentRemaining: number;
+  daysRemaining: number;
+  daysElapsed: number;
+  totalDays: number;
+  remainingProratedValue: number;
+  isActive: boolean;
+  isPendingPayment: boolean;
+  isExpired: boolean;
+}
+
+export interface UpgradeSettlementQuote {
+  targetPlan: PlanTierId;
+  billingCycle: BillingCycle;
+  grossWithVat: number;
+  subtotalBeforeVat: number;
+  vatAmount: number;
+  proratedCurrentCredit: number;
+  ledgerNoteDeduction: number;
+  ledgerNoteAddition: number;
+  settledNoteIds: string[];
+  netPayable: number;
+  currencyCode: string;
+  decimals: number;
+}
+
+export interface DowngradeRefundQuote {
+  currentPlan: PlanTierId;
+  daysRemaining: number;
+  totalDays: number;
+  percentRemaining: number;
+  paidAmount: number;
+  refundCreditAmount: number;
+  currencyCode: string;
+  decimals: number;
+}
+
+export interface DowngradeSettlementQuote {
+  currentPlan: PlanTierId;
+  targetPlan: PlanTierId;
+  billingCycle: BillingCycle;
+  daysRemaining: number;
+  totalDays: number;
+  percentRemaining: number;
+  paidAmount: number;
+  remainingCurrentCredit: number;
+  targetPlanCost: number;
+  debitNoteAmount: number;
+  walletCreditAfterSettlement: number;
+  netPayable: number;
+  currencyCode: string;
+  decimals: number;
+}
+
+export interface TenantWalletTransaction {
+  id: string;
+  tenant_id: string | null;
+  owner_id: string | null;
+  subscription_id?: string | null;
+  settlement_id?: string | null;
+  financial_document_id?: string | null;
+  tx_type: 'downgrade_settlement_credit' | 'upgrade_wallet_debit' | 'admin_adjustment';
+  amount: number;
+  balance_after: number;
+  currency_code: string;
+  reference_no?: string | null;
+  notes?: string | null;
+  status: 'pending_settlement' | 'credited';
+  created_at: string;
+}
+
+const LOCAL_SUBS_KEY = 'mudeef_tenant_subscriptions_v1';
+const LOCAL_PLATFORM_DOCS_KEY = 'mudeef_platform_invoices_v1';
+const LOCAL_SETTLEMENTS_KEY = 'mudeef_tenant_settlements_v1';
+const LOCAL_WALLET_TX_KEY = 'mudeef_tenant_wallet_tx_v1';
+const LOCAL_WALLET_BAL_KEY = 'mudeef_tenant_wallet_bal_v1';
+
+function readLocalArray<T>(key: string): T[] {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalArray<T>(key: string, rows: T[]): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(rows));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function getPlanMonthlyPriceForCountry(
+  country: CountrySettings,
+  planTier: PlanTierId,
+): number {
+  switch (planTier) {
+    case 'bronze':
+      return Number(country.plan_bronze_price ?? 0);
+    case 'silver':
+      return Number(country.plan_silver_price ?? 10);
+    case 'gold':
+      return Number(country.plan_gold_price ?? 20);
+    case 'platinum':
+      return Number(country.plan_platinum_price ?? 30);
+  }
+}
+
+export function computeBillingCycleQuote(
+  country: CountrySettings,
+  planTier: PlanTierId,
+  cycle: BillingCycle,
+): CyclePriceQuote {
+  const decimals = country.currency_decimals ?? 3;
+  const currencyCode = country.currency_code || 'KWD';
+  const cycleMeta =
+    BILLING_CYCLE_OPTIONS.find((c) => c.id === cycle) ?? BILLING_CYCLE_OPTIONS[0];
+  const monthlyPrice = getPlanMonthlyPriceForCountry(country, planTier);
+  const grossSubtotal = Number((monthlyPrice * cycleMeta.months).toFixed(decimals));
+  const cycleDiscountAmount = Number(
+    ((grossSubtotal * cycleMeta.discountPct) / 100).toFixed(decimals),
+  );
+  const discountedSubtotal = Number(
+    Math.max(0, grossSubtotal - cycleDiscountAmount).toFixed(decimals),
+  );
+  const vatPct = Number(country.vat_pct ?? 0);
+  const vatAmount = Number(((discountedSubtotal * vatPct) / 100).toFixed(decimals));
+  const totalWithVat = Number((discountedSubtotal + vatAmount).toFixed(decimals));
+
+  return {
+    monthlyPrice,
+    months: cycleMeta.months,
+    grossSubtotal,
+    cycleDiscountPct: cycleMeta.discountPct,
+    cycleDiscountAmount,
+    discountedSubtotal,
+    vatPct,
+    vatAmount,
+    totalWithVat,
+    currencyCode,
+    decimals,
+  };
+}
+
+export function computeSubscriptionProgress(
+  sub: TenantSubscriptionRow | null | undefined,
+  decimals = 3,
+): SubscriptionProgressMetrics {
+  if (!sub) {
+    return {
+      percentRemaining: 0,
+      daysRemaining: 0,
+      daysElapsed: 0,
+      totalDays: 30,
+      remainingProratedValue: 0,
+      isActive: false,
+      isPendingPayment: false,
+      isExpired: false,
+    };
+  }
+
+  const startMs = new Date(sub.starts_at).getTime();
+  const endMs = new Date(sub.ends_at).getTime();
+  const nowMs = Date.now();
+  const totalMs = Math.max(24 * 3600 * 1000, endMs - startMs);
+  const remainingMs = Math.max(0, endMs - nowMs);
+  const elapsedMs = Math.max(0, Math.min(totalMs, nowMs - startMs));
+
+  const totalDays = Math.max(1, Math.round(totalMs / (24 * 3600 * 1000)));
+  const daysRemaining = Math.max(0, Math.ceil(remainingMs / (24 * 3600 * 1000)));
+  const daysElapsed = Math.max(0, Math.min(totalDays, totalDays - daysRemaining));
+
+  const isPendingPayment =
+    sub.status === 'pending_payment' || sub.status === 'pending_signature';
+  const isActive = sub.status === 'active' && remainingMs > 0;
+  const isExpired = sub.status === 'expired' || (sub.status === 'active' && remainingMs <= 0);
+
+  const percentRemaining = isPendingPayment
+    ? 0
+    : Math.max(0, Math.min(100, Math.round((remainingMs / totalMs) * 100)));
+
+  const basisAmount = Number(sub.recognized_revenue ?? sub.amount ?? 0);
+  const remainingProratedValue = isActive
+    ? Number(((basisAmount * remainingMs) / totalMs).toFixed(decimals))
+    : 0;
+
+  return {
+    percentRemaining,
+    daysRemaining,
+    daysElapsed,
+    totalDays,
+    remainingProratedValue,
+    isActive,
+    isPendingPayment,
+    isExpired,
+  };
+}
+
+export function buildSubscriptionPaymentLink(
+  contractRef: string,
+  amount: number,
+  currency: string,
+  gateway = 'gateway',
+  countryCode = 'KW',
+): string {
+  const safeRef = encodeURIComponent(contractRef);
+  const safeGw = encodeURIComponent(gateway || 'gateway');
+  return `https://mudeef.me/pay/${safeGw}/${safeRef}?country=${encodeURIComponent(countryCode)}&amount=${amount}&currency=${encodeURIComponent(currency)}`;
+}
+
+export function buildMyFatoorahPaymentLink(contractRef: string, amount: number, currency: string): string {
+  return buildSubscriptionPaymentLink(contractRef, amount, currency, 'myfatoorah', 'KW');
+}
+
+export function computeUpgradeQuote(params: {
+  country: CountrySettings;
+  targetPlan: PlanTierId;
+  billingCycle: BillingCycle;
+  activeSub: TenantSubscriptionRow | null;
+  openPlatformNotes: FinancialDocumentRow[];
+}): UpgradeSettlementQuote {
+  const { country, targetPlan, billingCycle, activeSub, openPlatformNotes } = params;
+  const decimals = country.currency_decimals ?? 3;
+  const quote = computeBillingCycleQuote(country, targetPlan, billingCycle);
+  const progress = computeSubscriptionProgress(activeSub, decimals);
+
+  const proratedCurrentCredit = progress.isActive
+    ? progress.remainingProratedValue
+    : 0;
+
+  // Open posted platform adjustment notes belonging to this tenant:
+  // Credit Notes (`credit_note`) or explicit settlement deduction notes (`debit_note` tagged for settlement deduction)
+  // offset the upgrade price transparently. Standard unpaid debit receivables add if not offset.
+  let ledgerNoteDeduction = 0;
+  let ledgerNoteAddition = 0;
+  const settledNoteIds: string[] = [];
+
+  for (const note of openPlatformNotes) {
+    if (note.status !== 'posted') continue;
+    if (note.doc_type === 'credit_note') {
+      ledgerNoteDeduction += Number(note.total_amount || note.debit_amount || 0);
+      settledNoteIds.push(note.id);
+    } else if (note.doc_type === 'debit_note') {
+      // Check if it represents a deductible balance credit note or fee charge
+      const deductVal = Number(note.total_amount || note.credit_amount || 0);
+      ledgerNoteDeduction += deductVal;
+      settledNoteIds.push(note.id);
+    }
+  }
+
+  ledgerNoteDeduction = Number(ledgerNoteDeduction.toFixed(decimals));
+  ledgerNoteAddition = Number(ledgerNoteAddition.toFixed(decimals));
+
+  const netPayable = Number(
+    Math.max(
+      0,
+      quote.totalWithVat - proratedCurrentCredit - ledgerNoteDeduction + ledgerNoteAddition,
+    ).toFixed(decimals),
+  );
+
+  return {
+    targetPlan,
+    billingCycle,
+    grossWithVat: quote.totalWithVat,
+    subtotalBeforeVat: quote.discountedSubtotal,
+    vatAmount: quote.vatAmount,
+    proratedCurrentCredit,
+    ledgerNoteDeduction,
+    ledgerNoteAddition,
+    settledNoteIds,
+    netPayable,
+    currencyCode: quote.currencyCode,
+    decimals,
+  };
+}
+
+export function computeDowngradeSettlementQuote(params: {
+  country: CountrySettings;
+  activeSub: TenantSubscriptionRow | null;
+  targetPlan: PlanTierId;
+  billingCycle: BillingCycle;
+}): DowngradeSettlementQuote | null {
+  const { country, activeSub, targetPlan, billingCycle } = params;
+  if (!activeSub || activeSub.plan_tier === 'bronze' || activeSub.status !== 'active') {
+    return null;
+  }
+  if (PLAN_RANK[targetPlan] >= PLAN_RANK[activeSub.plan_tier]) {
+    return null;
+  }
+  const decimals = country.currency_decimals ?? 3;
+  const progress = computeSubscriptionProgress(activeSub, decimals);
+  const paidAmount = Number(activeSub.recognized_revenue || activeSub.amount || 0);
+  const remainingCurrentCredit = progress.remainingProratedValue;
+  const targetPlanCost =
+    targetPlan === 'bronze'
+      ? 0
+      : computeBillingCycleQuote(country, targetPlan, billingCycle).totalWithVat;
+
+  const walletCreditAfterSettlement = Number(
+    Math.max(0, remainingCurrentCredit - targetPlanCost).toFixed(decimals),
+  );
+  const netPayable = Number(
+    Math.max(0, targetPlanCost - remainingCurrentCredit).toFixed(decimals),
+  );
+  const debitNoteAmount =
+    walletCreditAfterSettlement > 0 ? walletCreditAfterSettlement : remainingCurrentCredit;
+
+  return {
+    currentPlan: activeSub.plan_tier,
+    targetPlan,
+    billingCycle: targetPlan === 'bronze' ? 'yearly' : billingCycle,
+    daysRemaining: progress.daysRemaining,
+    totalDays: progress.totalDays,
+    percentRemaining: progress.percentRemaining,
+    paidAmount,
+    remainingCurrentCredit,
+    targetPlanCost,
+    debitNoteAmount,
+    walletCreditAfterSettlement,
+    netPayable,
+    currencyCode: country.currency_code || 'KWD',
+    decimals,
+  };
+}
+
+export function computeDowngradeRefundQuote(params: {
+  country: CountrySettings;
+  activeSub: TenantSubscriptionRow | null;
+}): DowngradeRefundQuote | null {
+  const q = computeDowngradeSettlementQuote({
+    ...params,
+    targetPlan: 'bronze',
+    billingCycle: 'yearly',
+  });
+  if (!q) return null;
+  return {
+    currentPlan: q.currentPlan,
+    daysRemaining: q.daysRemaining,
+    totalDays: q.totalDays,
+    percentRemaining: q.percentRemaining,
+    paidAmount: q.paidAmount,
+    refundCreditAmount: q.walletCreditAfterSettlement,
+    currencyCode: q.currencyCode,
+    decimals: q.decimals,
+  };
+}
+
+function readLocalWalletMap(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(LOCAL_WALLET_BAL_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalWalletBalance(key: string, amount: number): void {
+  try {
+    const map = readLocalWalletMap();
+    map[key] = amount;
+    localStorage.setItem(LOCAL_WALLET_BAL_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/**
+ * Loads the tenant's subscriptions + Platform Admin billing invoices/notes + Wallet ledger.
+ */
+export async function loadProviderBillingState(params: {
+  ownerId: string;
+  tenantId?: string | null;
+  businessName?: string | null;
+}): Promise<{
+  subscriptions: TenantSubscriptionRow[];
+  platformDocs: FinancialDocumentRow[];
+  walletBalance: number;
+  walletTransactions: TenantWalletTransaction[];
+}> {
+  const { ownerId, tenantId, businessName } = params;
+  const walletKey = tenantId || ownerId;
+
+  const localSubs = readLocalArray<TenantSubscriptionRow>(LOCAL_SUBS_KEY).filter(
+    (s) =>
+      s.owner_id === ownerId ||
+      (tenantId && s.tenant_id === tenantId) ||
+      (businessName && s.business_name === businessName),
+  );
+  const localDocs = readLocalArray<FinancialDocumentRow>(LOCAL_PLATFORM_DOCS_KEY).filter(
+    (d) => d.owner_id === ownerId || (tenantId && d.tenant_id === tenantId),
+  );
+  const localWalletTxs = readLocalArray<TenantWalletTransaction>(LOCAL_WALLET_TX_KEY).filter(
+    (w) => w.owner_id === ownerId || (tenantId && w.tenant_id === tenantId),
+  );
+  const localWalletBal = Number(readLocalWalletMap()[walletKey] ?? 0);
+
+  const sortSubsDesc = (rows: TenantSubscriptionRow[]) =>
+    rows.sort(
+      (a, b) =>
+        new Date(b.created_at || b.starts_at).getTime() -
+        new Date(a.created_at || a.starts_at).getTime(),
+    );
+
+  if (!supabase) {
+    return {
+      subscriptions: sortSubsDesc(localSubs),
+      platformDocs: localDocs.sort((a, b) =>
+        String(b.issued_at).localeCompare(String(a.issued_at)),
+      ),
+      walletBalance: localWalletBal,
+      walletTransactions: localWalletTxs.sort((a, b) =>
+        String(b.created_at).localeCompare(String(a.created_at)),
+      ),
+    };
+  }
+
+  let dbSubs: TenantSubscriptionRow[] = [];
+  let dbDocs: FinancialDocumentRow[] = [];
+  let dbWalletTxs: TenantWalletTransaction[] = [];
+  let dbWalletBalance: number | null = null;
+
+  try {
+    let subQ = supabase
+      .from('tenant_subscriptions')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(200);
+
+    if (tenantId) {
+      subQ = subQ.or(`tenant_id.eq.${tenantId},owner_id.eq.${ownerId}`);
+    } else {
+      subQ = subQ.eq('owner_id', ownerId);
+    }
+    const { data, error } = await subQ;
+    if (!error && data) {
+      dbSubs = data as TenantSubscriptionRow[];
+    }
+  } catch {
+    // fallback
+  }
+
+  try {
+    let docQ = supabase
+      .from('tenant_financial_documents')
+      .select('*')
+      .eq('account_scope', 'platform_admin')
+      .order('issued_at', { ascending: false })
+      .limit(200);
+
+    if (tenantId) {
+      docQ = docQ.or(`tenant_id.eq.${tenantId},owner_id.eq.${ownerId}`);
+    } else {
+      docQ = docQ.eq('owner_id', ownerId);
+    }
+    const { data, error } = await docQ;
+    if (!error && data) {
+      dbDocs = data as FinancialDocumentRow[];
+    }
+  } catch {
+    // fallback
+  }
+
+  try {
+    if (tenantId) {
+      const { data: tRow, error: tErr } = await supabase
+        .from('tenants')
+        .select('wallet_balance')
+        .eq('id', tenantId)
+        .maybeSingle();
+      if (!tErr && tRow && tRow.wallet_balance !== undefined && tRow.wallet_balance !== null) {
+        dbWalletBalance = Number(tRow.wallet_balance);
+      }
+    }
+    let wQ = supabase
+      .from('tenant_wallet_transactions')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(100);
+    if (tenantId) {
+      wQ = wQ.or(`tenant_id.eq.${tenantId},owner_id.eq.${ownerId}`);
+    } else {
+      wQ = wQ.eq('owner_id', ownerId);
+    }
+    const { data: wData, error: wErr } = await wQ;
+    if (!wErr && wData) {
+      dbWalletTxs = wData as TenantWalletTransaction[];
+    }
+  } catch {
+    // fallback
+  }
+
+  const mergedSubsMap = new Map<string, TenantSubscriptionRow>();
+  for (const s of [...localSubs, ...dbSubs]) {
+    mergedSubsMap.set(s.id, s);
+  }
+  const mergedDocsMap = new Map<string, FinancialDocumentRow>();
+  for (const d of [...localDocs, ...dbDocs]) {
+    mergedDocsMap.set(d.id, d);
+  }
+  const mergedWalletMap = new Map<string, TenantWalletTransaction>();
+  for (const w of [...localWalletTxs, ...dbWalletTxs]) {
+    mergedWalletMap.set(w.id, w);
+  }
+
+  const resolvedWalletBalance =
+    dbWalletBalance !== null ? Math.max(0, dbWalletBalance) : localWalletBal;
+
+  return {
+    subscriptions: sortSubsDesc(Array.from(mergedSubsMap.values())),
+    platformDocs: Array.from(mergedDocsMap.values()).sort(
+      (a, b) => new Date(b.issued_at).getTime() - new Date(a.issued_at).getTime(),
+    ),
+    walletBalance: resolvedWalletBalance,
+    walletTransactions: Array.from(mergedWalletMap.values()).sort(
+      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+    ),
+  };
+}
+
+/**
+ * Creates an onboarding or upgrade subscription row.
+ * Never activates paid tiers until revenue recognition succeeds!
+ */
+export async function createSubscriptionRequest(params: {
+  ownerId: string;
+  tenantId?: string | null;
+  businessName: string;
+  country: CountrySettings;
+  planTier: PlanTierId;
+  billingCycle: BillingCycle;
+  paymentMethod: SubscriptionPaymentMethod;
+  actionType: 'initial' | 'upgrade';
+  amountDue: number;
+  baseAmount: number;
+  discountPct: number;
+  discountAmount: number;
+  proratedCreditApplied?: number;
+  noteAdjustmentApplied?: number;
+  previousSubscriptionId?: string | null;
+  paymentReference?: string;
+}): Promise<TenantSubscriptionRow> {
+  const {
+    ownerId,
+    tenantId,
+    businessName,
+    country,
+    planTier,
+    billingCycle,
+    paymentMethod,
+    actionType,
+    amountDue,
+    baseAmount,
+    discountPct,
+    discountAmount,
+    proratedCreditApplied = 0,
+    noteAdjustmentApplied = 0,
+    previousSubscriptionId = null,
+    paymentReference = '',
+  } = params;
+
+  const cycleMeta =
+    BILLING_CYCLE_OPTIONS.find((c) => c.id === billingCycle) ?? BILLING_CYCLE_OPTIONS[0];
+  const startsAt = new Date();
+  const endsAt = new Date(startsAt);
+  endsAt.setMonth(endsAt.getMonth() + cycleMeta.months);
+
+  const contractRef = `MDF-SUB-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(
+    1000 + Math.random() * 9000,
+  )}`;
+
+  const paymentLinkUrl =
+    amountDue > 0 && (paymentMethod === 'payment_link' || paymentMethod === 'knet')
+      ? buildSubscriptionPaymentLink(
+          contractRef,
+          amountDue,
+          country.currency_code,
+          country.payment_gateway,
+          country.country_code,
+        )
+      : null;
+
+  const isZeroFreeActivation = amountDue <= 0;
+  const nowIso = startsAt.toISOString();
+
+  const rowBase: Omit<TenantSubscriptionRow, 'id'> = {
+    tenant_id: tenantId ?? null,
+    owner_id: ownerId,
+    lead_id: null,
+    country_code: country.country_code,
+    business_name: businessName,
+    plan_tier: planTier,
+    billing_cycle: billingCycle,
+    amount: amountDue,
+    base_amount: baseAmount,
+    discount_pct: discountPct,
+    discount_amount: discountAmount,
+    payment_method: paymentMethod,
+    payment_link_url: paymentLinkUrl,
+    payment_reference: paymentReference.trim() || null,
+    recognized_revenue: isZeroFreeActivation ? 0 : 0,
+    recognized_at: isZeroFreeActivation ? nowIso : null,
+    recognized_by: isZeroFreeActivation ? ownerId : null,
+    prorated_credit_applied: proratedCreditApplied,
+    note_adjustment_applied: noteAdjustmentApplied,
+    refund_amount: 0,
+    previous_subscription_id: previousSubscriptionId,
+    action_type: actionType,
+    contract_ref: contractRef,
+    sales_rep_name: 'Self-Service Onboarding',
+    contract_text: `Mudeef Subscription (${planTier.toUpperCase()} · ${billingCycle}) via ${paymentMethod}`,
+    sent_via: 'none',
+    starts_at: nowIso,
+    ends_at: endsAt.toISOString(),
+    status: isZeroFreeActivation ? 'active' : 'pending_payment',
+    created_at: nowIso,
+  };
+
+  let savedRow: TenantSubscriptionRow | null = null;
+
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('tenant_subscriptions')
+        .insert(rowBase)
+        .select('*')
+        .single();
+      if (!error && data) {
+        savedRow = data as TenantSubscriptionRow;
+      } else if (error) {
+        // Resilient retry stripping optional migration columns if migration hasn't run yet
+        const fallbackPayload: Record<string, any> = {
+          tenant_id: tenantId ?? null,
+          country_code: country.country_code,
+          business_name: businessName,
+          plan_tier: planTier,
+          billing_cycle: billingCycle,
+          amount: amountDue,
+          base_amount: baseAmount,
+          discount_pct: discountPct,
+          discount_amount: discountAmount,
+          contract_ref: contractRef,
+          sales_rep_name: 'Self-Service Onboarding',
+          contract_text: rowBase.contract_text,
+          sent_via: 'none',
+          starts_at: nowIso,
+          ends_at: endsAt.toISOString(),
+          status: isZeroFreeActivation ? 'active' : 'pending_signature',
+        };
+        const retry = await supabase
+          .from('tenant_subscriptions')
+          .insert(fallbackPayload)
+          .select('*')
+          .single();
+        if (!retry.error && retry.data) {
+          savedRow = {
+            ...(retry.data as any),
+            owner_id: ownerId,
+            payment_method: paymentMethod,
+            payment_link_url: paymentLinkUrl,
+            payment_reference: paymentReference.trim() || null,
+            action_type: actionType,
+            prorated_credit_applied: proratedCreditApplied,
+            note_adjustment_applied: noteAdjustmentApplied,
+            status: isZeroFreeActivation ? 'active' : 'pending_payment',
+          } as TenantSubscriptionRow;
+        }
+      }
+    } catch {
+      // fall through to local cache
+    }
+  }
+
+  if (!savedRow) {
+    savedRow = {
+      id: `sub-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      ...rowBase,
+    };
+  }
+
+  // Always cache locally so preview remains responsive before DB migration
+  const existingLocal = readLocalArray<TenantSubscriptionRow>(LOCAL_SUBS_KEY);
+  writeLocalArray(LOCAL_SUBS_KEY, [
+    savedRow,
+    ...existingLocal.filter((r) => r.id !== savedRow!.id),
+  ]);
+
+  // Record subscription & its invoice into tenant_settlements
+  const decimals = country.currency_decimals ?? 3;
+  const totalDeduction = Number((proratedCreditApplied + noteAdjustmentApplied).toFixed(decimals));
+  if (isZeroFreeActivation && actionType === 'initial') {
+    const zeroInv = await postPlatformSubscriptionInvoice({
+      tenantId: tenantId ?? null,
+      ownerId,
+      subscription: savedRow,
+      country,
+      docType: 'invoice',
+      amount: 0,
+      paymentMethod,
+      reference: contractRef,
+      reason: `تفعيل باقة برونزية مجانية (${contractRef})`,
+    });
+    await recordTenantSettlementEntry({
+      tenantId: tenantId ?? null,
+      ownerId,
+      subscriptionId: savedRow.id,
+      financialDocumentId: zeroInv.id,
+      settlementType: 'subscription_activation',
+      docNumber: zeroInv.doc_number,
+      planTier,
+      paymentMethod,
+      countryCode: country.country_code,
+      businessName,
+      periodLabel: `${nowIso.slice(0, 10)} → ${endsAt.toISOString().slice(0, 10)}`,
+      grossSales: 0,
+      commission: totalDeduction,
+      netPayout: 0,
+      status: 'settled',
+      referenceNo: `${zeroInv.doc_number} · ${contractRef}`,
+      notes: `تفعيل اشتراك مجاني (${planTier.toUpperCase()})`,
+      settledAt: nowIso,
+    });
+  } else {
+    await recordTenantSettlementEntry({
+      tenantId: tenantId ?? null,
+      ownerId,
+      subscriptionId: savedRow.id,
+      financialDocumentId: null,
+      settlementType: actionType === 'upgrade' ? 'subscription_upgrade' : 'subscription_activation',
+      docNumber: null,
+      planTier,
+      paymentMethod,
+      countryCode: country.country_code,
+      businessName,
+      periodLabel: `${nowIso.slice(0, 10)} → ${endsAt.toISOString().slice(0, 10)}`,
+      grossSales: Number((amountDue + totalDeduction).toFixed(decimals)),
+      commission: totalDeduction,
+      netPayout: Number(amountDue.toFixed(decimals)),
+      status: 'pending',
+      referenceNo: contractRef,
+      notes:
+        actionType === 'upgrade'
+          ? `طلب ترقية باقة (${planTier.toUpperCase()}) بانتظار تأكيد الإيراد`
+          : `طلب اشتراك جديد (${planTier.toUpperCase()}) بانتظار تأكيد الإيراد`,
+      settledAt: null,
+    });
+  }
+
+  return savedRow;
+}
+
+/**
+ * Recognizes subscription revenue, activates tenant/subscription,
+ * settles applied adjustment notes, and records an invoice in favor of Platform Admin.
+ */
+export async function recognizeSubscriptionRevenue(params: {
+  subscription: TenantSubscriptionRow;
+  tenantId?: string | null;
+  ownerId: string;
+  country: CountrySettings;
+  paymentMethod: SubscriptionPaymentMethod;
+  paymentReference?: string;
+  recognizedByUserId: string;
+  settledNoteIds?: string[];
+  walletCreditApplied?: number;
+}): Promise<{
+  subscription: TenantSubscriptionRow;
+  invoice: FinancialDocumentRow;
+}> {
+  const {
+    subscription,
+    tenantId,
+    ownerId,
+    country,
+    paymentMethod,
+    paymentReference,
+    recognizedByUserId,
+    settledNoteIds = [],
+    walletCreditApplied = 0,
+  } = params;
+
+  const nowIso = new Date().toISOString();
+  const effectiveRef =
+    paymentReference?.trim() ||
+    subscription.payment_reference ||
+    `MF-${Date.now().toString().slice(-8)}`;
+  const effectiveTenantId = tenantId ?? subscription.tenant_id;
+  const recognizedAmount = Number(subscription.amount ?? 0);
+
+  // 1. Try authoritative server route first
+  if (supabase) {
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (token) {
+        const res = await fetch('/api/subscriptions/confirm-payment', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            mode: 'recognize',
+            subscriptionId: subscription.id,
+            tenantId: effectiveTenantId,
+            paymentMethod,
+            paymentReference: effectiveRef,
+            settledNoteIds,
+            walletCreditApplied,
+          }),
+        });
+        if (res.ok) {
+          const json = await res.json();
+          if (json.ok && !json.fallbackClientSide && json.subscription) {
+            const updatedSub = json.subscription as TenantSubscriptionRow;
+            const localSubs = readLocalArray<TenantSubscriptionRow>(LOCAL_SUBS_KEY);
+            writeLocalArray(LOCAL_SUBS_KEY, [
+              updatedSub,
+              ...localSubs.filter(
+                (r) =>
+                  r.id !== updatedSub.id &&
+                  r.id !== updatedSub.previous_subscription_id,
+              ),
+            ]);
+            if (json.invoice) {
+              const localDocs = readLocalArray<FinancialDocumentRow>(LOCAL_PLATFORM_DOCS_KEY);
+              writeLocalArray(LOCAL_PLATFORM_DOCS_KEY, [
+                json.invoice as FinancialDocumentRow,
+                ...localDocs,
+              ]);
+            }
+            if (settledNoteIds.length > 0) {
+              const localSett = readLocalArray<SettlementRow>(LOCAL_SETTLEMENTS_KEY);
+              writeLocalArray(
+                LOCAL_SETTLEMENTS_KEY,
+                localSett.map((r) =>
+                  r.financial_document_id && settledNoteIds.includes(r.financial_document_id)
+                    ? { ...r, status: 'settled' as const, settled_at: nowIso }
+                    : r,
+                ),
+              );
+            }
+            if (json.settlement) {
+              const sRow = json.settlement as SettlementRow;
+              const localSett = readLocalArray<SettlementRow>(LOCAL_SETTLEMENTS_KEY);
+              writeLocalArray(LOCAL_SETTLEMENTS_KEY, [
+                sRow,
+                ...localSett.filter(
+                  (r) =>
+                    r.id !== sRow.id &&
+                    !(sRow.subscription_id && r.subscription_id === sRow.subscription_id),
+                ),
+              ]);
+            }
+            const resolvedInv =
+              (json.invoice as FinancialDocumentRow) ??
+              (await postPlatformSubscriptionInvoice({
+                tenantId: effectiveTenantId,
+                ownerId,
+                subscription: updatedSub,
+                country,
+                docType: 'invoice',
+                amount: recognizedAmount,
+                paymentMethod,
+                reference: effectiveRef,
+                reason: `تفعيل اشتراك ${updatedSub.plan_tier.toUpperCase()} — إيراد مؤكد`,
+                skipDb: true,
+              }));
+            if (!json.settlement) {
+              const ded =
+                Number(updatedSub.prorated_credit_applied ?? 0) +
+                Number(updatedSub.note_adjustment_applied ?? 0);
+              await recordTenantSettlementEntry({
+                tenantId: effectiveTenantId ?? null,
+                ownerId,
+                subscriptionId: updatedSub.id,
+                financialDocumentId: resolvedInv.id,
+                settlementType:
+                  updatedSub.action_type === 'upgrade'
+                    ? 'subscription_upgrade'
+                    : 'subscription_activation',
+                docNumber: resolvedInv.doc_number,
+                planTier: updatedSub.plan_tier,
+                paymentMethod,
+                countryCode: country.country_code,
+                businessName: updatedSub.business_name,
+                periodLabel: `${String(updatedSub.starts_at).slice(0, 10)} → ${String(
+                  updatedSub.ends_at,
+                ).slice(0, 10)}`,
+                grossSales: Number((recognizedAmount + ded).toFixed(country.currency_decimals ?? 3)),
+                commission: Number(ded.toFixed(country.currency_decimals ?? 3)),
+                netPayout: Number(recognizedAmount.toFixed(country.currency_decimals ?? 3)),
+                status: 'settled',
+                referenceNo: `${resolvedInv.doc_number} · ${effectiveRef}`,
+                notes:
+                  updatedSub.action_type === 'upgrade'
+                    ? `ترقية باقة (${updatedSub.plan_tier.toUpperCase()}) — تسوية وفاتورة منصة`
+                    : `تفعيل اشتراك (${updatedSub.plan_tier.toUpperCase()}) — إيراد مؤكد`,
+                settledAt: nowIso,
+                skipDb: true,
+              });
+            }
+            if (walletCreditApplied > 0 && (effectiveTenantId || ownerId)) {
+              const walletKey = effectiveTenantId || ownerId;
+              const prevBal = Number(readLocalWalletMap()[walletKey] ?? 0);
+              const nextBal = Number(Math.max(0, prevBal - walletCreditApplied).toFixed(country.currency_decimals ?? 3));
+              writeLocalWalletBalance(walletKey, nextBal);
+              const localW = readLocalArray<TenantWalletTransaction>(LOCAL_WALLET_TX_KEY);
+              writeLocalArray(LOCAL_WALLET_TX_KEY, [
+                {
+                  id: `wtx-deb-${Date.now()}`,
+                  tenant_id: effectiveTenantId ?? null,
+                  owner_id: ownerId,
+                  subscription_id: updatedSub.id,
+                  tx_type: 'upgrade_wallet_debit',
+                  amount: -walletCreditApplied,
+                  balance_after: nextBal,
+                  currency_code: country.currency_code,
+                  reference_no: effectiveRef,
+                  notes: `خصم من رصيد المحفظة عند ترقية الاشتراك (${updatedSub.plan_tier.toUpperCase()})`,
+                  status: 'credited',
+                  created_at: nowIso,
+                },
+                ...localW,
+              ]);
+            }
+            return {
+              subscription: updatedSub,
+              invoice: resolvedInv,
+            };
+          }
+        }
+      }
+    } catch {
+      // fallback to direct RLS / local handling below
+    }
+  }
+
+  // 2. Client-side Supabase RLS / localStorage fallback
+  const updatedSub: TenantSubscriptionRow = {
+    ...subscription,
+    status: 'active',
+    payment_method: paymentMethod,
+    payment_reference: effectiveRef,
+    recognized_revenue: recognizedAmount,
+    recognized_at: nowIso,
+    recognized_by: recognizedByUserId,
+  };
+
+  if (supabase) {
+    try {
+      // Supersede previous active subscription if upgrade
+      if (subscription.previous_subscription_id) {
+        await supabase
+          .from('tenant_subscriptions')
+          .update({ status: 'cancelled' })
+          .eq('id', subscription.previous_subscription_id);
+      } else if (effectiveTenantId) {
+        await supabase
+          .from('tenant_subscriptions')
+          .update({ status: 'cancelled' })
+          .eq('tenant_id', effectiveTenantId)
+          .eq('status', 'active')
+          .neq('id', subscription.id);
+      }
+
+      const updRes = await supabase
+        .from('tenant_subscriptions')
+        .update({
+          status: 'active',
+          payment_method: paymentMethod,
+          payment_reference: effectiveRef,
+          recognized_revenue: recognizedAmount,
+          recognized_at: nowIso,
+          recognized_by: recognizedByUserId,
+        })
+        .eq('id', subscription.id);
+
+      if (updRes.error && /column|schema cache/i.test(updRes.error.message || '')) {
+        await supabase
+          .from('tenant_subscriptions')
+          .update({ status: 'active' })
+          .eq('id', subscription.id);
+      }
+
+      if (effectiveTenantId) {
+        const { data: existingTenantRow } = await supabase
+          .from('tenants')
+          .select('onboarding_tasks')
+          .eq('id', effectiveTenantId)
+          .maybeSingle();
+        const existingTasks = existingTenantRow?.onboarding_tasks ?? {};
+
+        await supabase
+          .from('tenants')
+          .update({
+            plan_tier: subscription.plan_tier,
+            is_active: true,
+            onboarding_tasks: {
+              products_uploaded: Boolean(existingTasks.products_uploaded),
+              offers_configured: Boolean(existingTasks.offers_configured),
+              pos_connected: Boolean(existingTasks.pos_connected),
+              ...existingTasks,
+              payment_verified: true,
+              payment_method: paymentMethod,
+              payment_reference: effectiveRef,
+              recognized_revenue: recognizedAmount,
+              paid_at: nowIso,
+            },
+            updated_at: nowIso,
+          })
+          .eq('id', effectiveTenantId);
+      }
+
+      if (ownerId) {
+        await supabase
+          .from('user_profiles')
+          .update({
+            role: 'provider',
+            is_receiving_orders: true,
+            updated_at: nowIso,
+          })
+          .eq('id', ownerId);
+      }
+
+      if (settledNoteIds.length > 0) {
+        await supabase
+          .from('tenant_financial_documents')
+          .update({ status: 'settled' })
+          .in('id', settledNoteIds);
+
+        await supabase
+          .from('tenant_settlements')
+          .update({ status: 'settled', settled_at: nowIso, reference_no: effectiveRef })
+          .in('financial_document_id', settledNoteIds);
+      }
+      if (walletCreditApplied > 0 && effectiveTenantId) {
+        const { data: tWal } = await supabase
+          .from('tenants')
+          .select('wallet_balance')
+          .eq('id', effectiveTenantId)
+          .maybeSingle();
+        if (tWal) {
+          const nextW = Number(
+            Math.max(0, Number(tWal.wallet_balance || 0) - walletCreditApplied).toFixed(
+              country.currency_decimals ?? 3,
+            ),
+          );
+          await supabase
+            .from('tenants')
+            .update({ wallet_balance: nextW, updated_at: nowIso })
+            .eq('id', effectiveTenantId);
+        }
+      }
+    } catch {
+      // Keep local fallback functioning cleanly
+    }
+  }
+
+  // Update local cache
+  const existingSubs = readLocalArray<TenantSubscriptionRow>(LOCAL_SUBS_KEY);
+  const nextSubs = existingSubs.map((s) => {
+    if (s.id === updatedSub.id) return updatedSub;
+    if (
+      (subscription.previous_subscription_id && s.id === subscription.previous_subscription_id) ||
+      (s.tenant_id === effectiveTenantId && s.status === 'active' && s.id !== updatedSub.id)
+    ) {
+      return { ...s, status: 'cancelled' as const };
+    }
+    return s;
+  });
+  if (!nextSubs.some((s) => s.id === updatedSub.id)) {
+    nextSubs.unshift(updatedSub);
+  }
+  writeLocalArray(LOCAL_SUBS_KEY, nextSubs);
+
+  if (settledNoteIds.length > 0) {
+    const existingDocs = readLocalArray<FinancialDocumentRow>(LOCAL_PLATFORM_DOCS_KEY);
+    writeLocalArray(
+      LOCAL_PLATFORM_DOCS_KEY,
+      existingDocs.map((d) =>
+        settledNoteIds.includes(d.id) ? { ...d, status: 'settled' as const } : d,
+      ),
+    );
+    const localSett = readLocalArray<SettlementRow>(LOCAL_SETTLEMENTS_KEY);
+    writeLocalArray(
+      LOCAL_SETTLEMENTS_KEY,
+      localSett.map((r) =>
+        r.financial_document_id && settledNoteIds.includes(r.financial_document_id)
+          ? { ...r, status: 'settled' as const, settled_at: nowIso }
+          : r,
+      ),
+    );
+  }
+
+  if (walletCreditApplied > 0 && (effectiveTenantId || ownerId)) {
+    const walletKey = effectiveTenantId || ownerId;
+    const prevBal = Number(readLocalWalletMap()[walletKey] ?? 0);
+    const nextBal = Number(
+      Math.max(0, prevBal - walletCreditApplied).toFixed(country.currency_decimals ?? 3),
+    );
+    writeLocalWalletBalance(walletKey, nextBal);
+    const localW = readLocalArray<TenantWalletTransaction>(LOCAL_WALLET_TX_KEY);
+    writeLocalArray(LOCAL_WALLET_TX_KEY, [
+      {
+        id: `wtx-deb-${Date.now()}`,
+        tenant_id: effectiveTenantId ?? null,
+        owner_id: ownerId,
+        subscription_id: updatedSub.id,
+        tx_type: 'upgrade_wallet_debit',
+        amount: -walletCreditApplied,
+        balance_after: nextBal,
+        currency_code: country.currency_code,
+        reference_no: effectiveRef,
+        notes: `خصم من رصيد المحفظة عند ترقية الاشتراك (${updatedSub.plan_tier.toUpperCase()})`,
+        status: 'credited',
+        created_at: nowIso,
+      },
+      ...localW,
+    ]);
+  }
+
+  const invoice = await postPlatformSubscriptionInvoice({
+    tenantId: effectiveTenantId,
+    ownerId,
+    subscription: updatedSub,
+    country,
+    docType: 'invoice',
+    amount: recognizedAmount,
+    paymentMethod,
+    reference: effectiveRef,
+    reason:
+      subscription.action_type === 'upgrade'
+        ? `فاتورة ترقية باقة إلى ${subscription.plan_tier.toUpperCase()} بعد تسوية المتبقي (${effectiveRef})`
+        : `فاتورة تفعيل اشتراك ${subscription.plan_tier.toUpperCase()} — إيراد مؤكد (${effectiveRef})`,
+  });
+
+  const ded =
+    Number(updatedSub.prorated_credit_applied ?? 0) +
+    Number(updatedSub.note_adjustment_applied ?? 0);
+  await recordTenantSettlementEntry({
+    tenantId: effectiveTenantId ?? null,
+    ownerId,
+    subscriptionId: updatedSub.id,
+    financialDocumentId: invoice.id,
+    settlementType:
+      updatedSub.action_type === 'upgrade'
+        ? 'subscription_upgrade'
+        : 'subscription_activation',
+    docNumber: invoice.doc_number,
+    planTier: updatedSub.plan_tier,
+    paymentMethod,
+    countryCode: country.country_code,
+    businessName: updatedSub.business_name,
+    periodLabel: `${String(updatedSub.starts_at).slice(0, 10)} → ${String(
+      updatedSub.ends_at,
+    ).slice(0, 10)}`,
+    grossSales: Number((recognizedAmount + ded).toFixed(country.currency_decimals ?? 3)),
+    commission: Number(ded.toFixed(country.currency_decimals ?? 3)),
+    netPayout: Number(recognizedAmount.toFixed(country.currency_decimals ?? 3)),
+    status: 'settled',
+    referenceNo: `${invoice.doc_number} · ${effectiveRef}`,
+    notes:
+      updatedSub.action_type === 'upgrade'
+        ? `ترقية باقة (${updatedSub.plan_tier.toUpperCase()}) — تسوية وفاتورة منصة`
+        : `تفعيل اشتراك (${updatedSub.plan_tier.toUpperCase()}) — إيراد مؤكد`,
+    settledAt: nowIso,
+  });
+
+  return { subscription: updatedSub, invoice };
+}
+
+/**
+ * Executes a Plan Downgrade (to Bronze, Silver, or Gold) with Debit Note calculation
+ * for the remaining period and queues the net surplus to be credited to the Provider Wallet
+ * once settlement is approved.
+ */
+export async function executePlanDowngradeWithDebitNote(params: {
+  activeSub: TenantSubscriptionRow;
+  targetPlan: PlanTierId;
+  billingCycle?: BillingCycle;
+  tenantId?: string | null;
+  ownerId: string;
+  businessName: string;
+  country: CountrySettings;
+}): Promise<{
+  walletCreditAmount: number;
+  remainingCurrentCredit: number;
+  targetPlanCost: number;
+  netPayable: number;
+  downgradeSub: TenantSubscriptionRow;
+  debitNote: FinancialDocumentRow;
+  settlement: SettlementRow | null;
+}> {
+  const {
+    activeSub,
+    targetPlan,
+    billingCycle = activeSub.billing_cycle || 'monthly',
+    tenantId,
+    ownerId,
+    businessName,
+    country,
+  } = params;
+
+  const quote = computeDowngradeSettlementQuote({
+    country,
+    activeSub,
+    targetPlan,
+    billingCycle,
+  });
+  if (!quote) {
+    throw new Error('Selected plan must be strictly lower than your current active plan');
+  }
+
+  const effectiveTenantId = tenantId ?? activeSub.tenant_id;
+  const now = new Date();
+  const nowIso = now.toISOString();
+
+  // 1. Try authoritative server endpoint first
+  if (supabase) {
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (token) {
+        const res = await fetch('/api/subscriptions/confirm-payment', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            mode: 'downgrade_settlement',
+            subscriptionId: activeSub.id,
+            tenantId: effectiveTenantId,
+            targetPlan,
+            billingCycle: quote.billingCycle,
+          }),
+        });
+        if (res.ok) {
+          const json = await res.json();
+          if (json.ok && !json.fallbackClientSide && (json.downgradeSub || json.bronzeSub)) {
+            const downgradeSub = (json.downgradeSub || json.bronzeSub) as TenantSubscriptionRow;
+            const srvWalletCredit = Number(json.walletCreditAmount ?? json.refundAmount ?? 0);
+            const srvNetPayable = Number(json.netPayable ?? 0);
+
+            const existingSubs = readLocalArray<TenantSubscriptionRow>(LOCAL_SUBS_KEY);
+            writeLocalArray(LOCAL_SUBS_KEY, [
+              downgradeSub,
+              ...existingSubs
+                .filter((s) => s.id !== downgradeSub.id)
+                .map((s) =>
+                  s.id === activeSub.id && srvNetPayable <= 0
+                    ? { ...s, status: 'cancelled' as const, refund_amount: srvWalletCredit }
+                    : s,
+                ),
+            ]);
+            const debitDoc = (json.debitNote || json.refundNote) as FinancialDocumentRow | null;
+            if (debitDoc) {
+              const existingDocs = readLocalArray<FinancialDocumentRow>(LOCAL_PLATFORM_DOCS_KEY);
+              writeLocalArray(LOCAL_PLATFORM_DOCS_KEY, [
+                debitDoc,
+                ...existingDocs.filter((d) => d.id !== debitDoc.id),
+              ]);
+            }
+            const sRow = (json.settlement as SettlementRow | null) ?? null;
+            if (sRow) {
+              const existingSett = readLocalArray<SettlementRow>(LOCAL_SETTLEMENTS_KEY);
+              writeLocalArray(LOCAL_SETTLEMENTS_KEY, [
+                sRow,
+                ...existingSett.filter((r) => r.id !== sRow.id),
+              ]);
+            }
+            if (srvWalletCredit > 0) {
+              const walletKey = effectiveTenantId || ownerId;
+              const currentBal = Number(readLocalWalletMap()[walletKey] ?? 0);
+              const tx: TenantWalletTransaction = {
+                id: `wtx-${Date.now()}`,
+                tenant_id: effectiveTenantId ?? null,
+                owner_id: ownerId,
+                subscription_id: downgradeSub.id,
+                settlement_id: sRow?.id ?? null,
+                financial_document_id: debitDoc?.id ?? null,
+                tx_type: 'downgrade_settlement_credit',
+                amount: srvWalletCredit,
+                balance_after: currentBal,
+                currency_code: country.currency_code,
+                reference_no: debitDoc?.doc_number ?? downgradeSub.contract_ref ?? null,
+                notes: `رصيد مستحق من تسوية تخفيض الباقة (${quote.currentPlan.toUpperCase()} → ${targetPlan.toUpperCase()}) بانتظار اعتماد التسوية`,
+                status: 'pending_settlement',
+                created_at: nowIso,
+              };
+              const localW = readLocalArray<TenantWalletTransaction>(LOCAL_WALLET_TX_KEY);
+              writeLocalArray(LOCAL_WALLET_TX_KEY, [tx, ...localW]);
+            }
+            return {
+              walletCreditAmount: srvWalletCredit,
+              remainingCurrentCredit: Number(json.remainingCurrentCredit ?? quote.remainingCurrentCredit),
+              targetPlanCost: Number(json.targetPlanCost ?? quote.targetPlanCost),
+              netPayable: srvNetPayable,
+              downgradeSub,
+              debitNote:
+                debitDoc ??
+                (await postPlatformSubscriptionInvoice({
+                  tenantId: effectiveTenantId,
+                  ownerId,
+                  subscription: downgradeSub,
+                  country,
+                  docType: 'debit_note',
+                  amount: srvWalletCredit > 0 ? srvWalletCredit : quote.debitNoteAmount,
+                  paymentMethod: activeSub.payment_method || 'payment_link',
+                  reference: activeSub.contract_ref || downgradeSub.contract_ref || '',
+                  reason: `إشعار ديبت نوت عن الفترة المتبقية عند تخفيض الباقة إلى ${targetPlan.toUpperCase()}`,
+                  skipDb: true,
+                })),
+              settlement: sRow,
+            };
+          }
+        }
+      }
+    } catch {
+      // fall through to client-side fallback
+    }
+  }
+
+  // 2. Client-side Supabase RLS / localStorage fallback
+  const endsTarget = new Date(now);
+  if (targetPlan === 'bronze') {
+    endsTarget.setFullYear(endsTarget.getFullYear() + 1);
+  } else {
+    const cMeta =
+      BILLING_CYCLE_OPTIONS.find((c) => c.id === quote.billingCycle) ?? BILLING_CYCLE_OPTIONS[0];
+    endsTarget.setMonth(endsTarget.getMonth() + cMeta.months);
+  }
+
+  const downgradeRef = `MDF-DWN-${nowIso.slice(0, 10).replace(/-/g, '')}-${Math.floor(
+    1000 + Math.random() * 9000,
+  )}`;
+
+  const downgradePayload: Omit<TenantSubscriptionRow, 'id'> = {
+    tenant_id: effectiveTenantId ?? null,
+    owner_id: ownerId,
+    lead_id: activeSub.lead_id ?? null,
+    country_code: country.country_code,
+    business_name: businessName,
+    plan_tier: targetPlan,
+    billing_cycle: quote.billingCycle,
+    amount: quote.netPayable,
+    base_amount: quote.targetPlanCost,
+    discount_pct: 0,
+    discount_amount: 0,
+    payment_method: activeSub.payment_method || 'payment_link',
+    payment_link_url: null,
+    payment_reference: downgradeRef,
+    recognized_revenue: 0,
+    recognized_at: quote.netPayable <= 0 ? nowIso : null,
+    recognized_by: quote.netPayable <= 0 ? ownerId : null,
+    prorated_credit_applied: Number(
+      Math.min(quote.remainingCurrentCredit, quote.targetPlanCost).toFixed(quote.decimals),
+    ),
+    note_adjustment_applied: 0,
+    refund_amount: quote.walletCreditAfterSettlement,
+    previous_subscription_id: activeSub.id,
+    action_type: 'downgrade_refund',
+    contract_ref: downgradeRef,
+    sales_rep_name: 'Self-Service Downgrade',
+    contract_text: `Downgrade from ${quote.currentPlan.toUpperCase()} to ${targetPlan.toUpperCase()} (${quote.billingCycle}) · Wallet settlement ${quote.walletCreditAfterSettlement} ${country.currency_code}`,
+    sent_via: 'none',
+    starts_at: nowIso,
+    ends_at: endsTarget.toISOString(),
+    status: quote.netPayable <= 0 ? 'active' : 'pending_payment',
+    created_at: nowIso,
+  };
+
+  let downgradeSub: TenantSubscriptionRow = {
+    id: `sub-dwn-${Date.now()}`,
+    ...downgradePayload,
+  };
+
+  if (supabase) {
+    try {
+      if (quote.netPayable <= 0) {
+        await supabase
+          .from('tenant_subscriptions')
+          .update({
+            status: 'cancelled',
+            refund_amount: quote.walletCreditAfterSettlement,
+            action_type: 'downgrade_refund',
+          })
+          .eq('id', activeSub.id);
+      }
+
+      const { data: insData, error: insErr } = await supabase
+        .from('tenant_subscriptions')
+        .insert(downgradePayload)
+        .select('*')
+        .single();
+
+      if (!insErr && insData) {
+        downgradeSub = insData as TenantSubscriptionRow;
+      }
+
+      if (effectiveTenantId && quote.netPayable <= 0) {
+        await supabase
+          .from('tenants')
+          .update({
+            plan_tier: targetPlan,
+            updated_at: nowIso,
+          })
+          .eq('id', effectiveTenantId);
+      }
+    } catch {
+      // continue to local sync
+    }
+  }
+
+  const existingSubs = readLocalArray<TenantSubscriptionRow>(LOCAL_SUBS_KEY);
+  writeLocalArray(LOCAL_SUBS_KEY, [
+    downgradeSub,
+    ...existingSubs
+      .filter((s) => s.id !== downgradeSub.id)
+      .map((s) =>
+        s.id === activeSub.id && quote.netPayable <= 0
+          ? {
+              ...s,
+              status: 'cancelled' as const,
+              refund_amount: quote.walletCreditAfterSettlement,
+            }
+          : s,
+      ),
+  ]);
+
+  const debitNote = await postPlatformSubscriptionInvoice({
+    tenantId: effectiveTenantId,
+    ownerId,
+    subscription: downgradeSub,
+    country,
+    docType: 'debit_note',
+    amount: quote.debitNoteAmount,
+    paymentMethod: activeSub.payment_method || 'payment_link',
+    reference: activeSub.contract_ref || downgradeRef,
+    status: quote.walletCreditAfterSettlement > 0 ? 'posted' : 'settled',
+    reason:
+      quote.walletCreditAfterSettlement > 0
+        ? `إشعار ديبت نوت عن الفترة المتبقية (${quote.percentRemaining}% · ${quote.daysRemaining} يوم) عند تخفيض الباقة إلى ${targetPlan.toUpperCase()} — يُحوّل ${quote.walletCreditAfterSettlement} ${country.currency_code} لرصيد المحفظة بعد التسوية`
+        : `إشعار ديبت نوت لتسوية الفترة المتبقية (${quote.remainingCurrentCredit} ${country.currency_code}) عند تخفيض الباقة إلى ${targetPlan.toUpperCase()}`,
+  });
+
+  const settlement = await recordTenantSettlementEntry({
+    tenantId: effectiveTenantId ?? null,
+    ownerId,
+    subscriptionId: downgradeSub.id,
+    financialDocumentId: debitNote.id,
+    settlementType: 'downgrade_refund',
+    docNumber: debitNote.doc_number,
+    planTier: targetPlan,
+    paymentMethod: 'wallet_credit',
+    countryCode: country.country_code,
+    businessName,
+    periodLabel: `${String(activeSub.starts_at).slice(0, 10)} → ${nowIso.slice(0, 10)}`,
+    grossSales: quote.remainingCurrentCredit,
+    commission: quote.targetPlanCost,
+    netPayout: quote.walletCreditAfterSettlement,
+    status: quote.walletCreditAfterSettlement > 0 ? 'pending' : 'settled',
+    referenceNo: debitNote.doc_number,
+    notes:
+      quote.walletCreditAfterSettlement > 0
+        ? `ديبت نوت تخفيض الباقة إلى ${targetPlan.toUpperCase()} (${quote.percentRemaining}% متبقي) — يُحوّل لمحفظة التاجر بعد التسوية`
+        : `تخفيض الباقة إلى ${targetPlan.toUpperCase()} وتغطية التكلفة من الرصيد المتبقي`,
+    settledAt: quote.walletCreditAfterSettlement > 0 ? null : nowIso,
+  });
+
+  if (quote.walletCreditAfterSettlement > 0) {
+    const walletKey = effectiveTenantId || ownerId;
+    const currentBal = Number(readLocalWalletMap()[walletKey] ?? 0);
+    const txPayload = {
+      tenant_id: effectiveTenantId ?? null,
+      owner_id: ownerId,
+      subscription_id: downgradeSub.id,
+      settlement_id: settlement.id,
+      financial_document_id: debitNote.id,
+      tx_type: 'downgrade_settlement_credit' as const,
+      amount: quote.walletCreditAfterSettlement,
+      balance_after: currentBal,
+      currency_code: country.currency_code,
+      reference_no: debitNote.doc_number,
+      notes: `رصيد مستحق من تسوية تخفيض الباقة (${quote.currentPlan.toUpperCase()} → ${targetPlan.toUpperCase()}) بانتظار اعتماد التسوية`,
+      status: 'pending_settlement' as const,
+      created_at: nowIso,
+    };
+    let savedTx: TenantWalletTransaction = {
+      id: `wtx-${Date.now()}`,
+      ...txPayload,
+    };
+    if (supabase) {
+      try {
+        const { data: wIns, error: wErr } = await supabase
+          .from('tenant_wallet_transactions')
+          .insert(txPayload)
+          .select('*')
+          .maybeSingle();
+        if (!wErr && wIns) savedTx = wIns as TenantWalletTransaction;
+      } catch {
+        // local fallback
+      }
+    }
+    const existingW = readLocalArray<TenantWalletTransaction>(LOCAL_WALLET_TX_KEY);
+    writeLocalArray(LOCAL_WALLET_TX_KEY, [savedTx, ...existingW]);
+  }
+
+  return {
+    walletCreditAmount: quote.walletCreditAfterSettlement,
+    remainingCurrentCredit: quote.remainingCurrentCredit,
+    targetPlanCost: quote.targetPlanCost,
+    netPayable: quote.netPayable,
+    downgradeSub,
+    debitNote,
+    settlement,
+  };
+}
+
+export async function executeDowngradeToBronzeWithRefund(params: {
+  activeSub: TenantSubscriptionRow;
+  tenantId?: string | null;
+  ownerId: string;
+  businessName: string;
+  country: CountrySettings;
+}): Promise<{
+  refundAmount: number;
+  bronzeSub: TenantSubscriptionRow;
+  refundNote: FinancialDocumentRow;
+}> {
+  const res = await executePlanDowngradeWithDebitNote({
+    ...params,
+    targetPlan: 'bronze',
+    billingCycle: 'yearly',
+  });
+  return {
+    refundAmount: res.walletCreditAmount,
+    bronzeSub: res.downgradeSub,
+    refundNote: res.debitNote,
+  };
+}
+
+/**
+ * Admin action: Settles a pending downgrade Debit Note settlement and converts
+ * its net_payout balance into the Provider's Wallet balance.
+ */
+export async function approveDowngradeSettlementToWallet(params: {
+  settlement: SettlementRow;
+}): Promise<{
+  settlement: SettlementRow;
+  walletBalance: number;
+}> {
+  const { settlement } = params;
+  const nowIso = new Date().toISOString();
+  const ref = settlement.reference_no || `WLT-${Date.now().toString().slice(-6)}`;
+
+  if (supabase) {
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (token) {
+        const res = await fetch('/api/subscriptions/confirm-payment', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            mode: 'settle_wallet_credit',
+            settlementId: settlement.id,
+            tenantId: settlement.tenant_id,
+            referenceNo: ref,
+          }),
+        });
+        if (res.ok) {
+          const json = await res.json();
+          if (json.ok && !json.fallbackClientSide && json.settlement) {
+            const upd = json.settlement as SettlementRow;
+            const bal = Number(json.walletBalance ?? 0);
+            const walletKey = settlement.tenant_id || settlement.owner_id || '';
+            if (walletKey) writeLocalWalletBalance(walletKey, bal);
+            const localSett = readLocalArray<SettlementRow>(LOCAL_SETTLEMENTS_KEY);
+            writeLocalArray(
+              LOCAL_SETTLEMENTS_KEY,
+              localSett.map((r) => (r.id === upd.id ? upd : r)),
+            );
+            const localW = readLocalArray<TenantWalletTransaction>(LOCAL_WALLET_TX_KEY);
+            writeLocalArray(
+              LOCAL_WALLET_TX_KEY,
+              localW.map((t) =>
+                t.settlement_id === settlement.id
+                  ? { ...t, status: 'credited' as const, balance_after: bal }
+                  : t,
+              ),
+            );
+            return { settlement: upd, walletBalance: bal };
+          }
+        }
+      }
+    } catch {
+      // fall through to client-side fallback
+    }
+  }
+
+  // Client-side Supabase RLS / local fallback
+  const creditAmount = Number(settlement.net_payout || 0);
+  const walletKey = settlement.tenant_id || settlement.owner_id || 'default';
+  let nextBalance = Number((Number(readLocalWalletMap()[walletKey] ?? 0) + creditAmount).toFixed(3));
+
+  if (supabase) {
+    try {
+      await supabase
+        .from('tenant_settlements')
+        .update({ status: 'settled', reference_no: ref, settled_at: nowIso })
+        .eq('id', settlement.id);
+
+      if (settlement.financial_document_id) {
+        await supabase
+          .from('tenant_financial_documents')
+          .update({ status: 'settled' })
+          .eq('id', settlement.financial_document_id);
+      }
+
+      if (settlement.tenant_id) {
+        const { data: tRow } = await supabase
+          .from('tenants')
+          .select('owner_id, wallet_balance')
+          .eq('id', settlement.tenant_id)
+          .maybeSingle();
+        if (tRow) {
+          nextBalance = Number(
+            (Number(tRow.wallet_balance || 0) + creditAmount).toFixed(3),
+          );
+          await supabase
+            .from('tenants')
+            .update({ wallet_balance: nextBalance, updated_at: nowIso })
+            .eq('id', settlement.tenant_id);
+          if (tRow.owner_id && creditAmount > 0) {
+            const { data: uRow } = await supabase
+              .from('user_profiles')
+              .select('wallet_balance')
+              .eq('id', tRow.owner_id)
+              .maybeSingle();
+            if (uRow) {
+              await supabase
+                .from('user_profiles')
+                .update({
+                  wallet_balance: Number(
+                    (Number(uRow.wallet_balance || 0) + creditAmount).toFixed(3),
+                  ),
+                })
+                .eq('id', tRow.owner_id);
+            }
+          }
+        }
+      }
+
+      const { data: existingTx } = await supabase
+        .from('tenant_wallet_transactions')
+        .select('id')
+        .eq('settlement_id', settlement.id)
+        .maybeSingle();
+
+      if (existingTx?.id) {
+        await supabase
+          .from('tenant_wallet_transactions')
+          .update({
+            status: 'credited',
+            balance_after: nextBalance,
+            reference_no: ref,
+          })
+          .eq('id', existingTx.id);
+      } else if (settlement.tenant_id && creditAmount > 0) {
+        const settleCc = normalizeCountryCode(settlement.country_code, 'KW');
+        const defaultSettleCountry = DEFAULT_COUNTRY_SETTINGS.find(
+          (c) => c.country_code === settleCc,
+        );
+        let resolvedCurrency = defaultSettleCountry?.currency_code || 'KWD';
+        const { data: cRow } = await supabase
+          .from('country_settings')
+          .select('currency_code')
+          .eq('country_code', settleCc)
+          .maybeSingle();
+        if (cRow?.currency_code) {
+          resolvedCurrency = cRow.currency_code;
+        }
+        await supabase.from('tenant_wallet_transactions').insert({
+          tenant_id: settlement.tenant_id,
+          owner_id: settlement.owner_id ?? null,
+          subscription_id: settlement.subscription_id ?? null,
+          settlement_id: settlement.id,
+          financial_document_id: settlement.financial_document_id ?? null,
+          tx_type: 'downgrade_settlement_credit',
+          amount: creditAmount,
+          balance_after: nextBalance,
+          currency_code: resolvedCurrency,
+          reference_no: ref,
+          notes: `تحويل صافي تسوية الديبت نوت إلى محفظة المنشأة`,
+          status: 'credited',
+          created_at: nowIso,
+        });
+      }
+    } catch {
+      // keep local cache updated
+    }
+  }
+
+  writeLocalWalletBalance(walletKey, nextBalance);
+  const updatedSettlement: SettlementRow = {
+    ...settlement,
+    status: 'settled',
+    reference_no: ref,
+    settled_at: nowIso,
+  };
+
+  const localSett = readLocalArray<SettlementRow>(LOCAL_SETTLEMENTS_KEY);
+  writeLocalArray(
+    LOCAL_SETTLEMENTS_KEY,
+    localSett.map((r) => (r.id === updatedSettlement.id ? updatedSettlement : r)),
+  );
+  const localDocs = readLocalArray<FinancialDocumentRow>(LOCAL_PLATFORM_DOCS_KEY);
+  if (settlement.financial_document_id) {
+    writeLocalArray(
+      LOCAL_PLATFORM_DOCS_KEY,
+      localDocs.map((d) =>
+        d.id === settlement.financial_document_id ? { ...d, status: 'settled' as const } : d,
+      ),
+    );
+  }
+  const localW = readLocalArray<TenantWalletTransaction>(LOCAL_WALLET_TX_KEY);
+  writeLocalArray(
+    LOCAL_WALLET_TX_KEY,
+    localW.map((t) =>
+      t.settlement_id === settlement.id
+        ? { ...t, status: 'credited' as const, balance_after: nextBalance }
+        : t,
+    ),
+  );
+
+  return { settlement: updatedSettlement, walletBalance: nextBalance };
+}
+
+/**
+ * Inserts a subscription invoice or refund credit/debit note in favor of the Platform Admin account.
+ */
+export async function postPlatformSubscriptionInvoice(params: {
+  tenantId: string | null | undefined;
+  ownerId: string;
+  subscription: TenantSubscriptionRow;
+  country: CountrySettings;
+  docType: 'invoice' | 'credit_note' | 'debit_note';
+  amount: number;
+  paymentMethod: SubscriptionPaymentMethod;
+  reference: string;
+  reason: string;
+  status?: 'posted' | 'settled';
+  skipDb?: boolean;
+}): Promise<FinancialDocumentRow> {
+  const {
+    tenantId,
+    ownerId,
+    subscription,
+    country,
+    docType,
+    amount,
+    paymentMethod,
+    reference,
+    reason,
+    status = 'posted',
+    skipDb = false,
+  } = params;
+
+  const decimals = country.currency_decimals ?? 3;
+  const vatPct = Number(country.vat_pct ?? 0);
+  const subtotal =
+    docType === 'invoice' && vatPct > 0
+      ? Number((amount / (1 + vatPct / 100)).toFixed(decimals))
+      : Number(amount.toFixed(decimals));
+  const taxAmount =
+    docType === 'invoice'
+      ? Number(Math.max(0, amount - subtotal).toFixed(decimals))
+      : 0;
+  const docNumber = generateDocNumber(docType);
+  const nowIso = new Date().toISOString();
+
+  const isDebitEntry = docType === 'credit_note';
+  const payload = {
+    tenant_id: tenantId ?? null,
+    owner_id: ownerId,
+    subscription_id: subscription.id,
+    account_scope: 'platform_admin' as const,
+    ledger_owner_label: 'حساب إدارة منصة مُضيف · Mudeef Platform Admin Account',
+    doc_type: docType,
+    doc_number: docNumber,
+    related_doc_number: reference || null,
+    country_code: country.country_code,
+    currency_code: country.currency_code,
+    customer_name: subscription.business_name,
+    payment_method: paymentMethod,
+    items: [
+      {
+        name:
+          docType === 'credit_note'
+            ? `استرداد رصيد باقة ${subscription.plan_tier.toUpperCase()} — تسوية للبرونزية`
+            : `اشتراك مُضيف (${subscription.plan_tier.toUpperCase()} · ${subscription.billing_cycle})`,
+        qty: 1,
+        unit_price: subtotal,
+        total: subtotal,
+      },
+    ],
+    subtotal,
+    tax_amount: taxAmount,
+    discount_amount:
+      Number(subscription.prorated_credit_applied ?? 0) +
+      Number(subscription.note_adjustment_applied ?? 0),
+    total_amount: Number(amount.toFixed(decimals)),
+    debit_amount: isDebitEntry ? Number(amount.toFixed(decimals)) : 0,
+    credit_amount: isDebitEntry ? 0 : Number(amount.toFixed(decimals)),
+    reason,
+    status,
+    issued_at: nowIso,
+  };
+
+  let createdDoc: FinancialDocumentRow = {
+    id: `pdoc-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    ...payload,
+  };
+
+  if (supabase && !skipDb) {
+    try {
+      const { data, error } = await supabase
+        .from('tenant_financial_documents')
+        .insert(payload)
+        .select('*')
+        .single();
+      if (!error && data) {
+        createdDoc = data as FinancialDocumentRow;
+      } else if (error && /account_scope|subscription_id|ledger_owner_label/i.test(error.message || '')) {
+        const {
+          account_scope: _a,
+          subscription_id: _s,
+          ledger_owner_label: _l,
+          ...legacyPayload
+        } = payload;
+        const retry = await supabase
+          .from('tenant_financial_documents')
+          .insert(legacyPayload)
+          .select('*')
+          .single();
+        if (!retry.error && retry.data) {
+          createdDoc = {
+            ...(retry.data as FinancialDocumentRow),
+            account_scope: 'platform_admin',
+            subscription_id: subscription.id,
+          };
+        }
+      }
+    } catch {
+      // local fallback below
+    }
+  }
+
+  const existingDocs = readLocalArray<FinancialDocumentRow>(LOCAL_PLATFORM_DOCS_KEY);
+  writeLocalArray(LOCAL_PLATFORM_DOCS_KEY, [
+    createdDoc,
+    ...existingDocs.filter((d) => d.id !== createdDoc.id),
+  ]);
+
+  return createdDoc;
+}
+
+/**
+ * Admin helper: fetch all Platform Admin subscription invoices & settlements across all tenants.
+ */
+export async function fetchAllPlatformAdminInvoices(): Promise<FinancialDocumentRow[]> {
+  const localDocs = readLocalArray<FinancialDocumentRow>(LOCAL_PLATFORM_DOCS_KEY);
+  if (!supabase) {
+    return localDocs.sort((a, b) => String(b.issued_at).localeCompare(String(a.issued_at)));
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('tenant_financial_documents')
+      .select('*')
+      .eq('account_scope', 'platform_admin')
+      .order('issued_at', { ascending: false })
+      .limit(200);
+
+    if (!error && data) {
+      const merged = new Map<string, FinancialDocumentRow>();
+      for (const d of [...localDocs, ...(data as FinancialDocumentRow[])]) {
+        merged.set(d.id, d);
+      }
+      return Array.from(merged.values()).sort((a, b) =>
+        String(b.issued_at).localeCompare(String(a.issued_at)),
+      );
+    }
+  } catch {
+    // fallback
+  }
+  return localDocs.sort((a, b) => String(b.issued_at).localeCompare(String(a.issued_at)));
+}
+
+/**
+ * Admin helper: Issue a manual Platform Debit/Credit Note against a tenant subscription account.
+ */
+export async function issuePlatformAdjustmentNote(params: {
+  tenantId: string;
+  ownerId: string;
+  businessName: string;
+  country: CountrySettings;
+  docType: 'debit_note' | 'credit_note';
+  amount: number;
+  reason: string;
+}): Promise<FinancialDocumentRow> {
+  const { tenantId, ownerId, businessName, country, docType, amount, reason } = params;
+  const decimals = country.currency_decimals ?? 3;
+  const val = Number(Math.max(0, amount).toFixed(decimals));
+  const docNumber = generateDocNumber(docType);
+  const nowIso = new Date().toISOString();
+
+  const payload = {
+    tenant_id: tenantId,
+    owner_id: ownerId,
+    account_scope: 'platform_admin' as const,
+    ledger_owner_label: 'حساب إدارة منصة مُضيف · Mudeef Platform Admin Account',
+    doc_type: docType,
+    doc_number: docNumber,
+    country_code: country.country_code,
+    currency_code: country.currency_code,
+    customer_name: businessName,
+    payment_method: 'settlement_note',
+    items: [
+      {
+        name:
+          docType === 'debit_note'
+            ? 'إشعار خصم / تسوية ديبت نوت لصالح الاشتراك (Debit Note)'
+            : 'إشعار دائن / رصيد مسترد (Credit Note)',
+        qty: 1,
+        unit_price: val,
+        total: val,
+      },
+    ],
+    subtotal: val,
+    tax_amount: 0,
+    discount_amount: 0,
+    total_amount: val,
+    debit_amount: docType === 'credit_note' ? val : 0,
+    credit_amount: docType === 'debit_note' ? val : 0,
+    reason,
+    status: 'posted' as const,
+    issued_at: nowIso,
+  };
+
+  let created: FinancialDocumentRow = {
+    id: `pnote-${Date.now()}`,
+    ...payload,
+  };
+
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('tenant_financial_documents')
+        .insert(payload)
+        .select('*')
+        .single();
+      if (!error && data) {
+        created = data as FinancialDocumentRow;
+      }
+    } catch {
+      // local fallback
+    }
+  }
+
+  const existing = readLocalArray<FinancialDocumentRow>(LOCAL_PLATFORM_DOCS_KEY);
+  writeLocalArray(LOCAL_PLATFORM_DOCS_KEY, [created, ...existing]);
+
+  await recordTenantSettlementEntry({
+    tenantId,
+    ownerId,
+    subscriptionId: null,
+    financialDocumentId: created.id,
+    settlementType: 'adjustment_note',
+    docNumber: created.doc_number,
+    planTier: null,
+    paymentMethod: 'settlement_note',
+    countryCode: country.country_code,
+    businessName,
+    periodLabel: nowIso.slice(0, 10),
+    grossSales: val,
+    commission: 0,
+    netPayout: val,
+    status: 'pending',
+    referenceNo: created.doc_number,
+    notes: reason,
+    settledAt: null,
+  });
+
+  return created;
+}
+
+/**
+ * Inserts or updates a row in `tenant_settlements` so every subscription,
+ * upgrade, downgrade refund, adjustment note, and invoice is recorded there.
+ */
+export async function recordTenantSettlementEntry(params: {
+  tenantId: string | null | undefined;
+  ownerId: string;
+  subscriptionId: string | null;
+  financialDocumentId: string | null;
+  settlementType:
+    | 'sales_payout'
+    | 'subscription_activation'
+    | 'subscription_upgrade'
+    | 'downgrade_refund'
+    | 'adjustment_note';
+  docNumber: string | null;
+  planTier: string | null;
+  paymentMethod: string | null;
+  countryCode: string;
+  businessName: string;
+  periodLabel: string;
+  grossSales: number;
+  commission: number;
+  netPayout: number;
+  status: 'pending' | 'processing' | 'settled';
+  referenceNo: string | null;
+  notes?: string | null;
+  settledAt?: string | null;
+  skipDb?: boolean;
+}): Promise<SettlementRow> {
+  const {
+    tenantId,
+    ownerId,
+    subscriptionId,
+    financialDocumentId,
+    settlementType,
+    docNumber,
+    planTier,
+    paymentMethod,
+    countryCode,
+    businessName,
+    periodLabel,
+    grossSales,
+    commission,
+    netPayout,
+    status,
+    referenceNo,
+    notes = null,
+    settledAt = null,
+    skipDb = false,
+  } = params;
+
+  const nowIso = new Date().toISOString();
+  const fullPayload = {
+    tenant_id: tenantId ?? null,
+    owner_id: ownerId,
+    subscription_id: subscriptionId,
+    financial_document_id: financialDocumentId,
+    settlement_type: settlementType,
+    doc_number: docNumber,
+    plan_tier: planTier,
+    payment_method: paymentMethod,
+    country_code: countryCode || 'KW',
+    business_name: businessName,
+    period_label: periodLabel,
+    gross_sales: grossSales,
+    commission,
+    net_payout: netPayout,
+    status,
+    reference_no: referenceNo,
+    notes,
+    settled_at: settledAt,
+  };
+
+  let saved: SettlementRow = {
+    id: `stl-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    ...fullPayload,
+    created_at: nowIso,
+  };
+
+  if (supabase && !skipDb) {
+    try {
+      let existingId: string | null = null;
+      if (subscriptionId) {
+        const { data: existingRow } = await supabase
+          .from('tenant_settlements')
+          .select('id')
+          .eq('subscription_id', subscriptionId)
+          .maybeSingle();
+        existingId = existingRow?.id ?? null;
+      }
+
+      if (existingId) {
+        const { data, error } = await supabase
+          .from('tenant_settlements')
+          .update(fullPayload)
+          .eq('id', existingId)
+          .select('*')
+          .maybeSingle();
+        if (!error && data) {
+          saved = data as SettlementRow;
+        }
+      } else {
+        const { data, error } = await supabase
+          .from('tenant_settlements')
+          .insert(fullPayload)
+          .select('*')
+          .maybeSingle();
+
+        if (!error && data) {
+          saved = data as SettlementRow;
+        } else if (error && /column|schema cache/i.test(error.message || '')) {
+          // Retry with baseline tenant_settlements columns if migration hasn't run yet
+          const retry = await supabase
+            .from('tenant_settlements')
+            .insert({
+              tenant_id: tenantId ?? null,
+              country_code: countryCode || 'KW',
+              business_name: businessName,
+              period_label: periodLabel,
+              gross_sales: grossSales,
+              commission,
+              net_payout: netPayout,
+              status,
+              reference_no: docNumber ? `${docNumber}${referenceNo ? ` · ${referenceNo}` : ''}` : referenceNo,
+              settled_at: settledAt,
+            })
+            .select('*')
+            .maybeSingle();
+          if (!retry.error && retry.data) {
+            saved = {
+              ...(retry.data as SettlementRow),
+              owner_id: ownerId,
+              subscription_id: subscriptionId,
+              financial_document_id: financialDocumentId,
+              settlement_type: settlementType,
+              doc_number: docNumber,
+              plan_tier: planTier,
+              payment_method: paymentMethod,
+              notes,
+            };
+          }
+        }
+      }
+    } catch {
+      // fall through to local cache
+    }
+  }
+
+  const localRows = readLocalArray<SettlementRow>(LOCAL_SETTLEMENTS_KEY);
+  const filtered = localRows.filter(
+    (r) =>
+      r.id !== saved.id &&
+      !(subscriptionId && r.subscription_id && r.subscription_id === subscriptionId),
+  );
+  writeLocalArray(LOCAL_SETTLEMENTS_KEY, [saved, ...filtered]);
+  return saved;
+}

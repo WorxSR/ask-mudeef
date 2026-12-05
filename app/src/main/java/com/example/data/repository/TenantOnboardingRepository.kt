@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import com.example.data.model.BusinessType
+import com.example.data.model.PlanTierId
 import com.example.data.model.PosConnectionTestResult
 import com.example.data.model.PosProviderCatalog
 import com.example.data.model.TenantOnboardingPayload
@@ -277,7 +278,10 @@ class TenantOnboardingRepository(
                     put("cap_collect_payments", payload.capCollectPayments)
                     put("cap_resolve_complaints", payload.capResolveComplaints)
                     put("cap_notify_customer", payload.capNotifyCustomer)
-                    put("status", "active")
+                    put("plan_tier", payload.planTier.code)
+                    put("is_active", payload.activateImmediately)
+                    put("status", if (payload.activateImmediately) "active" else "pending_payment")
+                    put("onboarding_tasks", mapOf("payment_verified" to payload.activateImmediately))
                 }
 
                 var res = api.upsertRow(
@@ -338,6 +342,10 @@ class TenantOnboardingRepository(
                         capCollectPayments = payload.capCollectPayments,
                         capResolveComplaints = payload.capResolveComplaints,
                         capNotifyCustomer = payload.capNotifyCustomer,
+                        status = if (payload.activateImmediately) "active" else "pending_payment",
+                        planTier = payload.planTier,
+                        isActive = payload.activateImmediately,
+                        paymentVerified = payload.activateImmediately,
                     )
                 }
                 Result.success(record)
@@ -384,6 +392,11 @@ class TenantOnboardingRepository(
             capResolveComplaints = bool(row, "cap_resolve_complaints") ?: true,
             capNotifyCustomer = bool(row, "cap_notify_customer") ?: true,
             status = str(row, "status").ifBlank { "active" },
+            planTier = PlanTierId.fromCode(str(row, "plan_tier")),
+            isActive = bool(row, "is_active") ?: !str(row, "status").equals("pending_payment", ignoreCase = true),
+            walletBalance = num(row, "wallet_balance") ?: 0.0,
+            paymentVerified = extractPaymentVerified(row["onboarding_tasks"])
+                ?: (bool(row, "is_active") ?: true),
         )
     }
 
@@ -458,10 +471,36 @@ class TenantOnboardingRepository(
             capResolveComplaints = tenantOverlay?.capResolveComplaints ?: true,
             capNotifyCustomer = tenantOverlay?.capNotifyCustomer ?: true,
             status = normalizedStatus,
+            planTier = tenantOverlay?.planTier ?: PlanTierId.fromCode(str(storeRow, "plan_tier")),
+            isActive = tenantOverlay?.isActive ?: isActiveFlag,
+            walletBalance = tenantOverlay?.walletBalance ?: (num(storeRow, "wallet_balance") ?: 0.0),
+            paymentVerified = tenantOverlay?.paymentVerified ?: isActiveFlag,
             storeArea = str(storeRow, "area_ar", "area_en", "location", "city", "area"),
             storeLogoUrl = str(storeRow, "logo_url", "cover_url", "image_url", "image"),
             isStoreLinked = true,
         )
+    }
+
+    private fun extractPaymentVerified(raw: Any?): Boolean? {
+        val map = raw as? Map<*, *> ?: return null
+        val flag = map["payment_verified"] ?: return null
+        return when (flag) {
+            is Boolean -> flag
+            is String -> flag.equals("true", ignoreCase = true)
+            is Number -> flag.toInt() != 0
+            else -> null
+        }
+    }
+
+    private fun num(row: Map<String, Any?>, vararg keys: String): Double? {
+        for (k in keys) {
+            val raw = row[k] ?: continue
+            when (raw) {
+                is Number -> return raw.toDouble()
+                is String -> raw.toDoubleOrNull()?.let { return it }
+            }
+        }
+        return null
     }
 
     private fun maskSecret(secret: String): String {

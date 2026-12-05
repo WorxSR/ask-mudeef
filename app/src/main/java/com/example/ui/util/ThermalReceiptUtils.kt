@@ -280,6 +280,159 @@ object ThermalReceiptUtils {
         return sb.toString()
     }
 
+    fun formatDateOnly(epochMs: Long): String {
+        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        return sdf.format(Date(epochMs))
+    }
+
+    fun exportSubscriptionsCsvAndShare(
+        context: Context,
+        tenant: TenantRecord,
+        subscriptions: List<com.example.data.model.TenantSubscriptionRow>,
+        country: com.example.data.model.CountrySetting,
+        preferArabic: Boolean,
+    ): Boolean = runCatching {
+        val dir = File(context.cacheDir, "subscription_exports").apply { mkdirs() }
+        val safeName = tenant.businessName.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "Mudeef" }
+        val csvFile = File(dir, "${safeName}_Subscriptions.csv")
+        val content = buildSubscriptionsCsvContent(subscriptions, country, preferArabic)
+        csvFile.writeBytes(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + content.toByteArray(Charsets.UTF_8))
+
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", csvFile)
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/csv"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, "${tenant.businessName} Subscriptions (${country.currencyCode})")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(
+            Intent.createChooser(
+                shareIntent,
+                if (preferArabic) "تصدير سجل الاشتراكات (CSV)" else "Export Subscriptions History (CSV)",
+            ),
+        )
+        true
+    }.getOrDefault(false)
+
+    fun buildSubscriptionsCsvContent(
+        subscriptions: List<com.example.data.model.TenantSubscriptionRow>,
+        country: com.example.data.model.CountrySetting,
+        preferArabic: Boolean,
+    ): String {
+        val decimals = country.currencyDecimals.coerceIn(0, 3)
+        val sb = StringBuilder()
+        sb.appendLine(
+            "Contract Ref,Plan Tier,Cycle,Action,Status,Amount Due (${country.currencyCode}),Paid Revenue (${country.currencyCode}),Payment Method,Reference,Starts At,Ends At,Paid At",
+        )
+        subscriptions.forEach { sub ->
+            val methodLabel = com.example.data.model.SubscriptionCalculator.getPaymentMethodLabel(
+                sub.paymentMethod,
+                country,
+                preferArabic,
+            )
+            val cells = listOf(
+                sub.contractRef,
+                sub.planTier.label(preferArabic),
+                sub.billingCycle.label(preferArabic),
+                sub.actionType,
+                sub.status,
+                String.format(Locale.US, "%.${decimals}f", sub.amount),
+                String.format(Locale.US, "%.${decimals}f", sub.recognizedRevenue),
+                methodLabel,
+                sub.paymentReference,
+                formatDateOnly(sub.startsAtMs),
+                formatDateOnly(sub.endsAtMs),
+                sub.paidAtMs?.let { formatDateOnly(it) } ?: "-",
+            )
+            sb.appendLine(cells.joinToString(",") { "\"${it.replace("\"", "\"\"")}\"" })
+        }
+        return sb.toString()
+    }
+
+    fun printSubscriptionsHtml(
+        context: Context,
+        tenant: TenantRecord,
+        subscriptions: List<com.example.data.model.TenantSubscriptionRow>,
+        country: com.example.data.model.CountrySetting,
+        preferArabic: Boolean,
+    ) {
+        val html = buildSubscriptionsReportHtml(tenant, subscriptions, country, preferArabic)
+        val webView = WebView(context)
+        webView.settings.javaScriptEnabled = false
+        webView.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
+                val adapter = webView.createPrintDocumentAdapter("Mudeef_Subscriptions")
+                printManager.print("Mudeef Subscriptions", adapter, PrintAttributes.Builder().build())
+            }
+        }
+        webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+    }
+
+    fun buildSubscriptionsReportHtml(
+        tenant: TenantRecord,
+        subscriptions: List<com.example.data.model.TenantSubscriptionRow>,
+        country: com.example.data.model.CountrySetting,
+        preferArabic: Boolean,
+    ): String {
+        val dir = if (preferArabic) "rtl" else "ltr"
+        val decimals = country.currencyDecimals.coerceIn(0, 3)
+        val rows = subscriptions.joinToString("") { sub ->
+            val methodLabel = com.example.data.model.SubscriptionCalculator.getPaymentMethodLabel(
+                sub.paymentMethod,
+                country,
+                preferArabic,
+            )
+            """
+            <tr>
+                <td>${escapeHtml(sub.contractRef)}</td>
+                <td>${escapeHtml(sub.planTier.label(preferArabic))}</td>
+                <td>${escapeHtml(sub.billingCycle.label(preferArabic))}</td>
+                <td>${escapeHtml(sub.status)}</td>
+                <td>${formatCurrencyAmount(sub.amount, decimals, sub.currencyCode)}</td>
+                <td>${formatCurrencyAmount(sub.recognizedRevenue, decimals, sub.currencyCode)}</td>
+                <td>${escapeHtml(methodLabel)}</td>
+                <td>${formatDateOnly(sub.startsAtMs)} → ${formatDateOnly(sub.endsAtMs)}</td>
+            </tr>
+            """.trimIndent()
+        }
+        return """
+        <!DOCTYPE html>
+        <html dir="$dir">
+        <head>
+          <meta charset="utf-8" />
+          <style>
+            body { font-family: sans-serif; font-size: 12px; color: #111; padding: 20px; }
+            h2 { margin: 0 0 4px 0; }
+            .sub { color: #555; margin-bottom: 16px; }
+            table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+            th, td { border: 1px solid #ddd; padding: 6px 8px; text-align: start; font-size: 11px; }
+            th { background: #f3f6f4; }
+          </style>
+        </head>
+        <body>
+          <h2>${escapeHtml(tenant.businessName.ifBlank { "Mudeef Partner" })}</h2>
+          <div class="sub">${if (preferArabic) "سجل وتقرير الاشتراكات" else "Subscription History Report"} · ${escapeHtml(country.currencyCode)}</div>
+          <table>
+            <thead>
+              <tr>
+                <th>${if (preferArabic) "المرجع" else "Contract"}</th>
+                <th>${if (preferArabic) "الباقة" else "Plan"}</th>
+                <th>${if (preferArabic) "الدورة" else "Cycle"}</th>
+                <th>${if (preferArabic) "الحالة" else "Status"}</th>
+                <th>${if (preferArabic) "المستحق" else "Amount"}</th>
+                <th>${if (preferArabic) "المدفوع" else "Paid"}</th>
+                <th>${if (preferArabic) "السداد" else "Method"}</th>
+                <th>${if (preferArabic) "الفترة" else "Period"}</th>
+              </tr>
+            </thead>
+            <tbody>$rows</tbody>
+          </table>
+        </body>
+        </html>
+        """.trimIndent()
+    }
+
     private fun escapeHtml(raw: String): String =
         raw.replace("&", "&amp;")
             .replace("<", "&lt;")

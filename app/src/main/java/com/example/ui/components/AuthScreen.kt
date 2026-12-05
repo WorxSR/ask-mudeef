@@ -68,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.CountrySetting
 import com.example.data.model.LegalDocumentType
+import com.example.data.model.SubscriptionPaymentMethod
 import com.example.data.model.TenantOnboardingPayload
 import com.example.ui.TenantOnboardingUiState
 import com.example.ui.theme.LocalMudeefColors
@@ -95,6 +96,8 @@ fun AuthScreen(
     onTestPosConnection: (provider: String, endpointUrl: String, branchId: String, apiKey: String) -> Unit = { _, _, _, _ -> },
     onClearPosTestResult: () -> Unit = {},
     onSubmitOnboarding: (TenantOnboardingPayload) -> Unit = {},
+    onConfirmPendingSubscriptionPayment: (SubscriptionPaymentMethod, String) -> Unit = { _, _ -> },
+    onDismissPendingCheckout: () -> Unit = {},
 ) {
     BackHandler(enabled = true) { onBack() }
 
@@ -502,6 +505,8 @@ fun AuthScreen(
         onTestPosConnection = onTestPosConnection,
         onClearPosTestResult = onClearPosTestResult,
         onSubmitOnboarding = onSubmitOnboarding,
+        onConfirmPendingSubscriptionPayment = onConfirmPendingSubscriptionPayment,
+        onDismissPendingCheckout = onDismissPendingCheckout,
         onRequireAuth = {
             showJoinEstablishment = false
             onClearMessages()

@@ -50,7 +50,7 @@ class MainActivity : ComponentActivity() {
 
         mudeefViewModel = ViewModelProvider(
             this,
-            MudeefViewModel.factory(repository, aiRepository, authRepository),
+            MudeefViewModel.factory(repository, aiRepository, authRepository, applicationContext),
         )[MudeefViewModel::class.java]
 
         intent?.dataString?.let { mudeefViewModel.handleOAuthCallback(it) }

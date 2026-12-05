@@ -316,6 +316,15 @@ fun MudeefApp(viewModel: MudeefViewModel) {
                 onSaveComplaintReturn = viewModel::saveComplaintReturn,
                 onClearDashboardMessage = viewModel::clearProviderDashboardMessage,
                 onRequireAuthForEstablishment = viewModel::openAuthForEstablishment,
+                onSaveTenantSetup = viewModel::saveDashboardTenantSetup,
+                onConfirmPendingSubscriptionPayment = { method, ref ->
+                    viewModel.confirmPendingSubscriptionPayment(method, ref)
+                },
+                onDismissPendingCheckout = viewModel::dismissPendingCheckoutToDashboard,
+                onSubmitUpgrade = viewModel::submitSubscriptionUpgrade,
+                onSubmitDowngrade = viewModel::submitSubscriptionDowngrade,
+                onClearSubscriptionNotice = viewModel::clearSubscriptionNotice,
+                onRefreshBilling = { viewModel.refreshProviderBilling() },
             )
         }
     }
@@ -342,6 +351,10 @@ fun MudeefApp(viewModel: MudeefViewModel) {
             onTestPosConnection = viewModel::testPosConnection,
             onClearPosTestResult = viewModel::clearPosTestResult,
             onSubmitOnboarding = viewModel::submitTenantOnboarding,
+            onConfirmPendingSubscriptionPayment = { method, ref ->
+                viewModel.confirmPendingSubscriptionPayment(method, ref)
+            },
+            onDismissPendingCheckout = viewModel::dismissPendingCheckoutToDashboard,
         )
     }
 

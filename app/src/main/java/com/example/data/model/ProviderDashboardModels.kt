@@ -9,6 +9,7 @@ enum class ProviderDashboardTab(
     SALES_ORDERS("المبيعات والطلبات", "Sales & Orders"),
     FINANCIALS("المالية والفواتير", "Financials & Ledger"),
     COMPLAINTS_RETURNS("الشكاوى والمرتجعات", "Complaints & Returns"),
+    SUBSCRIPTIONS("الاشتراكات والمحفظة", "Subscriptions & Wallet"),
     ;
 
     fun label(preferArabic: Boolean): String = if (preferArabic) labelAr else labelEn
@@ -56,6 +57,9 @@ data class FinancialDocumentRow(
     val items: List<FinancialLineItem> = emptyList(),
     val amount: Double = 0.0,
     val reason: String = "",
+    val accountScope: String = "",
+    val subscriptionId: String = "",
+    val status: String = "posted",
     val issuedAtMs: Long = System.currentTimeMillis(),
 )
 

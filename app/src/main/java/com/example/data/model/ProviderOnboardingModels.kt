@@ -285,6 +285,94 @@ object PosProviderCatalog {
     }
 }
 
+enum class PlanTierId(
+    val code: String,
+    val rank: Int,
+    val labelAr: String,
+    val labelEn: String,
+    val highlightsAr: List<String>,
+    val highlightsEn: List<String>,
+) {
+    BRONZE(
+        code = "bronze",
+        rank = 0,
+        labelAr = "الباقة البرونزية",
+        labelEn = "Bronze Plan",
+        highlightsAr = listOf("حساب منشأة وتصنيف أساسي", "استقبال الطلبات من المنصة", "ربط قناة إشعارات واحدة"),
+        highlightsEn = listOf("Base store & catalog profile", "Platform order intake", "Single notification channel"),
+    ),
+    SILVER(
+        code = "silver",
+        rank = 1,
+        labelAr = "الباقة الفضية",
+        labelEn = "Silver Plan",
+        highlightsAr = listOf("ربط مباشر مع نظام الكاشير (POS)", "فواتير ودفتر مالي متكامل", "إدارة المنتجات والعروض"),
+        highlightsEn = listOf("Direct POS integration", "Full ledger & financial docs", "Products & offers management"),
+    ),
+    GOLD(
+        code = "gold",
+        rank = 2,
+        labelAr = "الباقة الذهبية",
+        labelEn = "Gold Plan",
+        highlightsAr = listOf("وكيل ذكي متكامل للمبيعات", "تقارير وتسويات آلية فورية", "إدارة الشكاوى والمرتجعات"),
+        highlightsEn = listOf("Full smart sales agent", "Automated settlements & reports", "Complaints & returns workflow"),
+    ),
+    PLATINUM(
+        code = "platinum",
+        rank = 3,
+        labelAr = "الباقة البلاتينية",
+        labelEn = "Platinum Plan",
+        highlightsAr = listOf("كامل الصلاحيات وربط متعدد الفروع", "أولوية قصوى في البحث والدعم", "تسويات وميزات تشغيلية متقدمة"),
+        highlightsEn = listOf("Full multi-branch permissions", "Top search & support priority", "Advanced settlement controls"),
+    ),
+    ;
+
+    fun label(preferArabic: Boolean): String = if (preferArabic) labelAr else labelEn
+    fun highlights(preferArabic: Boolean): List<String> = if (preferArabic) highlightsAr else highlightsEn
+
+    companion object {
+        fun fromCode(raw: String?): PlanTierId =
+            entries.firstOrNull { it.code.equals(raw?.trim(), ignoreCase = true) } ?: SILVER
+    }
+}
+
+enum class BillingCycle(
+    val code: String,
+    val months: Int,
+    val discountPct: Int,
+    val labelAr: String,
+    val labelEn: String,
+) {
+    MONTHLY("monthly", 1, 0, "شهري (1 شهر)", "Monthly (1 mo)"),
+    THREE_MONTHS("3_months", 3, 5, "3 شهور (خصم 5%)", "3 Months (-5%)"),
+    SIX_MONTHS("6_months", 6, 10, "6 شهور (خصم 10%)", "6 Months (-10%)"),
+    YEARLY("yearly", 12, 15, "سنوي (خصم 15%)", "Yearly (-15%)"),
+    ;
+
+    fun label(preferArabic: Boolean): String = if (preferArabic) labelAr else labelEn
+
+    companion object {
+        fun fromCode(raw: String?): BillingCycle =
+            entries.firstOrNull { it.code.equals(raw?.trim(), ignoreCase = true) } ?: MONTHLY
+    }
+}
+
+enum class SubscriptionPaymentMethod(val code: String) {
+    PAYMENT_LINK("payment_link"),
+    KNET("knet"),
+    BANK_TRANSFER("bank_transfer"),
+    CASH("cash"),
+    ;
+
+    val isInstantOnline: Boolean
+        get() = this == PAYMENT_LINK || this == KNET
+
+    companion object {
+        fun fromCode(raw: String?): SubscriptionPaymentMethod =
+            entries.firstOrNull { it.code.equals(raw?.trim(), ignoreCase = true) } ?: PAYMENT_LINK
+    }
+}
+
 data class TenantRecord(
     val id: String = "",
     val userId: String = "",
@@ -311,6 +399,10 @@ data class TenantRecord(
     val capResolveComplaints: Boolean = true,
     val capNotifyCustomer: Boolean = true,
     val status: String = "active",
+    val planTier: PlanTierId = PlanTierId.SILVER,
+    val isActive: Boolean = true,
+    val walletBalance: Double = 0.0,
+    val paymentVerified: Boolean = true,
     val storeArea: String = "",
     val storeLogoUrl: String = "",
     val isStoreLinked: Boolean = false,
@@ -323,22 +415,27 @@ data class TenantOnboardingPayload(
     val managerName: String,
     val managerCivilId: String,
     val commercialRegistration: String,
-    val posProvider: String,
-    val posEndpointUrl: String,
-    val posStoreId: String,
-    val posApiKey: String,
-    val allowReadProducts: Boolean,
-    val allowReadCategories: Boolean,
-    val allowReadOffers: Boolean,
-    val whatsappBusinessNumber: String,
-    val notificationEmail: String,
-    val paymentMerchantId: String,
-    val agentApiToken: String,
-    val capReceiveOrders: Boolean,
-    val capHandleReturns: Boolean,
-    val capCollectPayments: Boolean,
-    val capResolveComplaints: Boolean,
-    val capNotifyCustomer: Boolean,
+    val posProvider: String = "Foodics",
+    val posEndpointUrl: String = PosProviderCatalog.providers.first().defaultBaseUrl,
+    val posStoreId: String = "",
+    val posApiKey: String = "",
+    val allowReadProducts: Boolean = true,
+    val allowReadCategories: Boolean = true,
+    val allowReadOffers: Boolean = true,
+    val whatsappBusinessNumber: String = "",
+    val notificationEmail: String = "",
+    val paymentMerchantId: String = "",
+    val agentApiToken: String = "",
+    val capReceiveOrders: Boolean = true,
+    val capHandleReturns: Boolean = true,
+    val capCollectPayments: Boolean = true,
+    val capResolveComplaints: Boolean = true,
+    val capNotifyCustomer: Boolean = true,
+    val planTier: PlanTierId = PlanTierId.BRONZE,
+    val billingCycle: BillingCycle = BillingCycle.MONTHLY,
+    val paymentMethod: SubscriptionPaymentMethod = SubscriptionPaymentMethod.PAYMENT_LINK,
+    val paymentReference: String = "",
+    val activateImmediately: Boolean = true,
 )
 
 data class PosConnectionTestResult(

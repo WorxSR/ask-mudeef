@@ -39,9 +39,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.BillingCycle
 import com.example.data.model.CatalogItem
 import com.example.data.model.CountrySetting
 import com.example.data.model.FinancialDocumentDraft
+import com.example.data.model.PlanTierId
+import com.example.data.model.SubscriptionPaymentMethod
 import com.example.data.model.TenantComplaintReturn
 import com.example.data.model.TenantOnboardingPayload
 import com.example.data.model.TenantOrderRow
@@ -124,12 +127,20 @@ fun JoinEstablishmentFlow(
     onSaveComplaintReturn: (TenantComplaintReturn, Boolean, Boolean) -> Unit = { _, _, _ -> },
     onClearDashboardMessage: () -> Unit = {},
     onRequireAuth: () -> Unit = {},
+    onSaveTenantSetup: (TenantOnboardingPayload) -> Unit = {},
+    onConfirmPendingSubscriptionPayment: (SubscriptionPaymentMethod, String) -> Unit = { _, _ -> },
+    onDismissPendingCheckout: () -> Unit = {},
+    onSubmitUpgrade: (PlanTierId, BillingCycle, SubscriptionPaymentMethod, String, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onSubmitDowngrade: (PlanTierId, BillingCycle) -> Unit = { _, _ -> },
+    onClearSubscriptionNotice: () -> Unit = {},
+    onRefreshBilling: () -> Unit = {},
 ) {
     if (!isOpen) return
 
     val context = LocalContext.current
     val partnerUrl = remember(activeCountry) { activeCountry.resolvePartnerUrl() }
     var forceEditSetup by remember(isOpen) { mutableStateOf(false) }
+    var openedPausedDashboard by remember(isOpen) { mutableStateOf(false) }
     var requestedOnboarding by remember(isOpen, launchMode) {
         mutableStateOf(launchMode == EstablishmentLaunchMode.ONBOARDING)
     }
@@ -147,10 +158,12 @@ fun JoinEstablishmentFlow(
 
     val linkedTenant = tenantState.existingTenant
     val activeTenant = linkedTenant?.takeIf {
-        it.status.equals("active", ignoreCase = true)
+        it.isActive || it.status.equals("active", ignoreCase = true)
     }
     val dashboardTarget = when {
         forceEditSetup || requestedOnboarding -> null
+        openedPausedDashboard && linkedTenant != null -> linkedTenant
+        tenantState.pendingSubscriptionCheckout != null -> null
         launchMode == EstablishmentLaunchMode.DASHBOARD -> linkedTenant
         else -> activeTenant
     }
@@ -166,6 +179,7 @@ fun JoinEstablishmentFlow(
             tenantState = tenantState,
             dashboardState = dashboardState,
             showMobileWebsiteHint = showMobileWebsiteHint,
+            availableCountries = availableCountries,
             onToggleLanguage = onToggleLanguage,
             onOpenInBrowser = { openInExternalBrowser(context, partnerUrl) },
             onRefreshDashboard = onRefreshDashboard,
@@ -180,6 +194,12 @@ fun JoinEstablishmentFlow(
             onSaveComplaintReturn = onSaveComplaintReturn,
             onClearDashboardMessage = onClearDashboardMessage,
             onSwitchToSetup = { forceEditSetup = true },
+            onSaveTenantSetup = onSaveTenantSetup,
+            onConfirmPendingSubscriptionPayment = onConfirmPendingSubscriptionPayment,
+            onSubmitUpgrade = onSubmitUpgrade,
+            onSubmitDowngrade = onSubmitDowngrade,
+            onClearSubscriptionNotice = onClearSubscriptionNotice,
+            onRefreshBilling = onRefreshBilling,
             onDismiss = onDismiss,
         )
     } else {
@@ -195,6 +215,11 @@ fun JoinEstablishmentFlow(
             onTestPosConnection = onTestPosConnection,
             onClearPosTestResult = onClearPosTestResult,
             onSubmitOnboarding = onSubmitOnboarding,
+            onConfirmPendingPayment = onConfirmPendingSubscriptionPayment,
+            onOpenPausedDashboard = {
+                onDismissPendingCheckout()
+                openedPausedDashboard = true
+            },
             onRequireAuth = onRequireAuth,
             onDismiss = {
                 if (forceEditSetup && activeTenant != null) {

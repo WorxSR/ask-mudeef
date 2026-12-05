@@ -65,7 +65,9 @@ class TenantDashboardRepository(
                 }.getOrNull()
                 val financialsIsDemo: Boolean
                 val financialDocs: List<FinancialDocumentRow> = if (finRes != null && finRes.isSuccessful) {
-                    val rows = finRes.body().orEmpty().mapNotNull { mapFinancialDocRow(it, currencyCode) }
+                    val rows = finRes.body().orEmpty()
+                        .mapNotNull { mapFinancialDocRow(it, currencyCode) }
+                        .filterNot { it.accountScope.equals("platform_admin", ignoreCase = true) }
                     if (rows.isEmpty()) {
                         financialsIsDemo = false
                         emptyList()
@@ -426,6 +428,9 @@ class TenantDashboardRepository(
             items = items,
             amount = amount,
             reason = str(row, "reason", "notes"),
+            accountScope = str(row, "account_scope"),
+            subscriptionId = str(row, "subscription_id"),
+            status = str(row, "status").ifBlank { "posted" },
             issuedAtMs = parseIsoTimestamp(str(row, "issued_at", "created_at")) ?: System.currentTimeMillis(),
         )
     }
