@@ -57,6 +57,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -95,19 +96,24 @@ internal fun ProviderOverviewSection(
     onInspectLivePosCatalog: (() -> Unit)? = null,
     merchantItems: List<CatalogItem> = emptyList(),
     groupDescriptions: Map<String, String> = emptyMap(),
+    categoryCount: Int? = null,
 ) {
     val semanticColors = LocalMudeefColors.current
     val posMeta = remember(tenant.posProvider) { PosProviderCatalog.getMeta(tenant.posProvider) }
     val summary = remember(dashboardState.financialDocs) {
         FinancialLedgerCalculator.computeFinancialSummary(dashboardState.financialDocs)
     }
-    val categoryGroups = remember(merchantItems) {
-        merchantItems
-            .groupBy { it.category.trim().ifBlank { if (preferArabic) "عام" else "General" } }
-            .mapValues { it.value.size }
+    val resolvedCategoryCount = remember(merchantItems, groupDescriptions, posTestResult, categoryCount) {
+        val fromItems = merchantItems.mapNotNull {
+            it.category.trim().takeIf { c -> c.isNotBlank() }?.lowercase()
+        }.distinct().size
+        maxOf(
+            categoryCount ?: 0,
+            fromItems,
+            groupDescriptions.size,
+            posTestResult?.categoryCount ?: 0,
+        )
     }
-    val activeCount = remember(merchantItems) { merchantItems.count { it.isAvailable } }
-    val withImagesCount = remember(merchantItems) { merchantItems.count { !it.imageUrl.isNullOrBlank() } }
 
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val isCompact = maxWidth < 560.dp
@@ -117,22 +123,50 @@ internal fun ProviderOverviewSection(
                 .testTag("provider_overview_section"),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Quick KPI Grid
-            if (isCompact) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Single Unified Top KPI Grid (Products, Offers, Groups, Revenue, Orders, Tickets)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("provider_overview_kpi_grid"),
+                verticalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 10.dp),
+            ) {
+                if (isCompact) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         OverviewStatTile(
-                            label = if (preferArabic) "صافي المبيعات" else "Net Revenue",
-                            value = formatCurrencyAmount(summary.netBalance, activeCountry.currencyDecimals, activeCountry.currencyCode),
-                            modifier = Modifier.weight(1f),
+                            label = if (preferArabic) "الأصناف المسجلة" else "Products",
+                            value = productCount.toString(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("overview_kpi_products"),
                         )
                         OverviewStatTile(
-                            label = if (preferArabic) "المنتجات / العروض" else "Products / Offers",
-                            value = "$productCount / $offerCount",
-                            modifier = Modifier.weight(1f),
+                            label = if (preferArabic) "العروض الخاصة" else "Offers",
+                            value = offerCount.toString(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("overview_kpi_offers"),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OverviewStatTile(
+                            label = if (preferArabic) "المجموعات / التصنيفات" else "Groups / Categories",
+                            value = resolvedCategoryCount.toString(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("overview_kpi_groups"),
+                        )
+                        OverviewStatTile(
+                            label = if (preferArabic) "صافي المبيعات" else "Net Revenue",
+                            value = formatCurrencyAmount(summary.netBalance, activeCountry.currencyDecimals, activeCountry.currencyCode),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("overview_kpi_revenue"),
                         )
                     }
                     Row(
@@ -142,40 +176,71 @@ internal fun ProviderOverviewSection(
                         OverviewStatTile(
                             label = if (preferArabic) "الطلبات الواردة" else "Orders",
                             value = dashboardState.orders.size.toString(),
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("overview_kpi_orders"),
                         )
                         OverviewStatTile(
                             label = if (preferArabic) "شكاوى ومرتجعات" else "Tickets",
                             value = dashboardState.complaints.size.toString(),
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("overview_kpi_tickets"),
                         )
                     }
-                }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    OverviewStatTile(
-                        label = if (preferArabic) "صافي المبيعات" else "Net Revenue",
-                        value = formatCurrencyAmount(summary.netBalance, activeCountry.currencyDecimals, activeCountry.currencyCode),
-                        modifier = Modifier.weight(1f),
-                    )
-                    OverviewStatTile(
-                        label = if (preferArabic) "المنتجات / العروض" else "Products / Offers",
-                        value = "$productCount / $offerCount",
-                        modifier = Modifier.weight(1f),
-                    )
-                    OverviewStatTile(
-                        label = if (preferArabic) "الطلبات الواردة" else "Orders",
-                        value = dashboardState.orders.size.toString(),
-                        modifier = Modifier.weight(1f),
-                    )
-                    OverviewStatTile(
-                        label = if (preferArabic) "شكاوى ومرتجعات" else "Tickets",
-                        value = dashboardState.complaints.size.toString(),
-                        modifier = Modifier.weight(1f),
-                    )
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OverviewStatTile(
+                            label = if (preferArabic) "الأصناف المسجلة" else "Products",
+                            value = productCount.toString(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("overview_kpi_products"),
+                        )
+                        OverviewStatTile(
+                            label = if (preferArabic) "العروض الخاصة" else "Offers",
+                            value = offerCount.toString(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("overview_kpi_offers"),
+                        )
+                        OverviewStatTile(
+                            label = if (preferArabic) "المجموعات / التصنيفات" else "Groups / Categories",
+                            value = resolvedCategoryCount.toString(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("overview_kpi_groups"),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OverviewStatTile(
+                            label = if (preferArabic) "صافي المبيعات" else "Net Revenue",
+                            value = formatCurrencyAmount(summary.netBalance, activeCountry.currencyDecimals, activeCountry.currencyCode),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("overview_kpi_revenue"),
+                        )
+                        OverviewStatTile(
+                            label = if (preferArabic) "الطلبات الواردة" else "Orders",
+                            value = dashboardState.orders.size.toString(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("overview_kpi_orders"),
+                        )
+                        OverviewStatTile(
+                            label = if (preferArabic) "شكاوى ومرتجعات" else "Tickets",
+                            value = dashboardState.complaints.size.toString(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("overview_kpi_tickets"),
+                        )
+                    }
                 }
             }
 
@@ -371,73 +436,6 @@ internal fun ProviderOverviewSection(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                            }
-                        }
-                    }
-                }
-
-                // Catalog & Offers Sync Summary Box
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.background,
-                    border = BorderStroke(1.dp, semanticColors.hairline),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("provider_catalog_sync_summary_card"),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = if (preferArabic) "ملخص المنتجات والعروض والمجموعات المتزامنة" else "Synced Products, Offers & Groups Summary",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            TerminalInfoBadge(
-                                title = if (preferArabic) "الأصناف المسجلة" else "Items",
-                                value = "$productCount",
-                            )
-                            TerminalInfoBadge(
-                                title = if (preferArabic) "العروض الخاصة" else "Offers",
-                                value = "$offerCount",
-                            )
-                            TerminalInfoBadge(
-                                title = if (preferArabic) "المجموعات / التصنيفات" else "Groups / Categories",
-                                value = "${maxOf(categoryGroups.size, posTestResult?.categoryCount ?: 0)}",
-                            )
-                            if (merchantItems.isNotEmpty()) {
-                                TerminalInfoBadge(
-                                    title = if (preferArabic) "متاح / بصورة" else "Active / With Images",
-                                    value = "$activeCount / $withImagesCount",
-                                )
-                            }
-                        }
-                        if (categoryGroups.isNotEmpty()) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                categoryGroups.entries.take(6).forEach { (catName, count) ->
-                                    val gDesc = groupDescriptions[catName]
-                                    Surface(
-                                        shape = RoundedCornerShape(50),
-                                        color = MaterialTheme.colorScheme.surface,
-                                        border = BorderStroke(1.dp, semanticColors.hairline),
-                                    ) {
-                                        Text(
-                                            text = if (!gDesc.isNullOrBlank()) "$catName ($count) — $gDesc" else "$catName ($count)",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                        )
-                                    }
-                                }
                             }
                         }
                     }
@@ -1195,7 +1193,7 @@ private fun OverviewStatTile(label: String, value: String, modifier: Modifier = 
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, LocalMudeefColors.current.hairline),
-        modifier = modifier,
+        modifier = modifier.semantics(mergeDescendants = true) {},
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

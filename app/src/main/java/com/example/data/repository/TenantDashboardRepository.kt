@@ -21,6 +21,7 @@ import com.example.data.model.UserSession
 import com.example.data.remote.SupabaseApiService
 import com.example.data.remote.SupabaseConfig
 import com.example.data.remote.SupabaseCredentials
+import com.example.data.remote.SupabaseRecordMapper
 import com.example.data.remote.SupabaseServiceFactory
 import com.example.data.util.CatalogImportParser
 import kotlinx.coroutines.CancellationException
@@ -31,6 +32,11 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
+
+data class MerchantCatalogLoadResult(
+    val items: List<CatalogItem> = emptyList(),
+    val groupDescriptions: Map<String, String> = emptyMap(),
+)
 
 class TenantDashboardRepository(
     private val credentialsProvider: () -> SupabaseCredentials = { SupabaseConfig.current() },
@@ -157,6 +163,90 @@ class TenantDashboardRepository(
                 financialDocs = buildSampleFinancialDocuments(ownerId, tenant, currencyCode),
                 financialsIsDemo = true,
             )
+        }
+    }
+
+    suspend fun fetchMerchantCatalogItems(
+        tenant: TenantRecord,
+        user: UserSession?,
+    ): MerchantCatalogLoadResult {
+        val creds = credentialsProvider()
+        if (!creds.isConfigured) return MerchantCatalogLoadResult()
+        val scopeIds = listOf(tenant.posStoreId, tenant.id)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        if (scopeIds.isEmpty()) return MerchantCatalogLoadResult()
+
+        return try {
+            withContext(Dispatchers.IO) {
+                val api = apiServiceFactory(creds)
+                val bearer = user?.accessToken?.takeIf { it.isNotBlank() }?.let { "Bearer $it" }
+
+                val categoryRows = mutableListOf<Map<String, Any?>>()
+                for (scopeId in scopeIds) {
+                    val catRes = runCatching {
+                        api.queryTable(
+                            tableName = "categories",
+                            filters = mapOf("store_id" to "eq.$scopeId"),
+                            limit = 100,
+                            authorization = bearer,
+                        )
+                    }.getOrNull()
+                    if (catRes != null && catRes.isSuccessful && !catRes.body().isNullOrEmpty()) {
+                        categoryRows += catRes.body().orEmpty()
+                        break
+                    }
+                }
+
+                val categoryNameById = linkedMapOf<String, String>()
+                val groupDescriptions = linkedMapOf<String, String>()
+                categoryRows.forEach { row ->
+                    val cid = str(row, "id", "uuid")
+                    val cName = str(row, "name_ar", "name_en", "name", "title")
+                    if (cid.isNotBlank() && cName.isNotBlank()) {
+                        categoryNameById[cid] = cName
+                    }
+                    val cDesc = str(row, "description_ar", "description_en", "description", "details")
+                    if (cName.isNotBlank() && cDesc.isNotBlank()) {
+                        groupDescriptions[cName] = cDesc
+                    }
+                }
+
+                val itemRows = mutableListOf<Map<String, Any?>>()
+                for (scopeId in scopeIds) {
+                    val itemsRes = runCatching {
+                        api.queryTable(
+                            tableName = "items",
+                            filters = mapOf("store_id" to "eq.$scopeId"),
+                            limit = 200,
+                            authorization = bearer,
+                        )
+                    }.getOrNull()
+                    if (itemsRes != null && itemsRes.isSuccessful && !itemsRes.body().isNullOrEmpty()) {
+                        itemRows += itemsRes.body().orEmpty()
+                        break
+                    }
+                }
+
+                val storeNameById = scopeIds.associateWith { tenant.businessName }
+                val mappedItems = itemRows.mapNotNull { row ->
+                    SupabaseRecordMapper.mapItemRow(
+                        row = row,
+                        storeNameById = storeNameById,
+                        categoryNameById = categoryNameById,
+                    )
+                }.distinctBy { it.id }
+
+                MerchantCatalogLoadResult(
+                    items = mappedItems,
+                    groupDescriptions = groupDescriptions,
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            MerchantCatalogLoadResult()
         }
     }
 

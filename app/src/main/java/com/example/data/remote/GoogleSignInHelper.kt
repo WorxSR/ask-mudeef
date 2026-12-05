@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.MutableContextWrapper
 import android.net.Uri
 import android.os.Bundle
 import android.util.Base64
@@ -11,10 +12,17 @@ import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
+import androidx.credentials.GetCredentialResponse
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialInterruptedException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
 import androidx.credentials.exceptions.NoCredentialException
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import java.security.MessageDigest
 import java.security.SecureRandom
 
@@ -26,7 +34,10 @@ data class GoogleIdCredentialResult(
 )
 
 class GoogleCredentialCancelledException(val elapsedMs: Long) : Exception("Cancelled")
-class GoogleCredentialUnavailableException(message: String) : Exception(message)
+class GoogleCredentialUnavailableException(
+    message: String,
+    val noAccountsOnDevice: Boolean = false,
+) : Exception(message)
 
 object GoogleSignInHelper {
     private val secureRandom = SecureRandom()
@@ -48,34 +59,15 @@ object GoogleSignInHelper {
         return digest.joinToString("") { "%02x".format(it) }
     }
 
-    suspend fun requestGoogleIdToken(
-        activityContext: Context,
-        webClientId: String,
+    private fun extractGoogleCredentialResult(
+        response: GetCredentialResponse,
+        rawNonce: String,
     ): Result<GoogleIdCredentialResult> {
-        val startedAt = System.currentTimeMillis()
-        val hostActivity = activityContext.findActivity()
-            ?: return Result.failure(GoogleCredentialUnavailableException("No Activity host for Credential Manager"))
-        return try {
-            val rawNonce = generateRawNonce()
-            val hashedNonce = sha256Hex(rawNonce)
-            val signInWithGoogleOption = GetSignInWithGoogleOption.Builder(serverClientId = webClientId)
-                .setNonce(hashedNonce)
-                .build()
-            val request = GetCredentialRequest.Builder()
-                .addCredentialOption(signInWithGoogleOption)
-                .build()
-
-            val credentialManager = CredentialManager.create(hostActivity)
-            val response = kotlinx.coroutines.withTimeoutOrNull(30_000L) {
-                credentialManager.getCredential(
-                    context = hostActivity,
-                    request = request,
-                )
-            } ?: return Result.failure(GoogleCredentialUnavailableException("Credential Manager timed out"))
-            val credential = response.credential
-            if (credential is CustomCredential &&
-                credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
-            ) {
+        val credential = response.credential
+        if (credential is CustomCredential &&
+            credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+        ) {
+            return try {
                 val googleCred = GoogleIdTokenCredential.createFrom(credential.data)
                 Result.success(
                     GoogleIdCredentialResult(
@@ -85,16 +77,119 @@ object GoogleSignInHelper {
                         displayName = googleCred.displayName,
                     ),
                 )
-            } else {
-                Result.failure(GoogleCredentialUnavailableException("Unsupported credential type"))
+            } catch (e: GoogleIdTokenParsingException) {
+                Result.failure(
+                    GoogleCredentialUnavailableException(
+                        message = e.message ?: "Invalid Google ID token credential",
+                        noAccountsOnDevice = false,
+                    ),
+                )
             }
-        } catch (_: GetCredentialCancellationException) {
-            Result.failure(GoogleCredentialCancelledException(System.currentTimeMillis() - startedAt))
-        } catch (e: NoCredentialException) {
-            Result.failure(GoogleCredentialUnavailableException(e.message ?: "No Google account on device"))
-        } catch (e: Exception) {
-            Result.failure(GoogleCredentialUnavailableException(e.message ?: "Credential Manager unavailable"))
         }
+        return Result.failure(
+            GoogleCredentialUnavailableException(
+                message = "Unsupported credential type",
+                noAccountsOnDevice = false,
+            ),
+        )
+    }
+
+    suspend fun requestGoogleIdToken(
+        activityContext: Context,
+        webClientId: String,
+    ): Result<GoogleIdCredentialResult> {
+        val startedAt = System.currentTimeMillis()
+        val cleanClientId = webClientId.trim()
+        val hostActivity = activityContext.findActivity()
+            ?: return Result.failure(
+                GoogleCredentialUnavailableException(
+                    message = "No Activity host for Credential Manager",
+                    noAccountsOnDevice = true,
+                ),
+            )
+        val mutableContext = MutableContextWrapper(hostActivity)
+        val credentialManager = CredentialManager.create(mutableContext)
+        val rawNonce = generateRawNonce()
+        val hashedNonce = sha256Hex(rawNonce)
+
+        val googleAuthorizedOption = GetGoogleIdOption.Builder()
+            .setFilterByAuthorizedAccounts(true)
+            .setServerClientId(cleanClientId)
+            .setAutoSelectEnabled(true)
+            .setNonce(hashedNonce)
+            .build()
+
+        val googleAllAccountsOption = GetGoogleIdOption.Builder()
+            .setFilterByAuthorizedAccounts(false)
+            .setServerClientId(cleanClientId)
+            .setAutoSelectEnabled(false)
+            .setNonce(hashedNonce)
+            .build()
+
+        val signInWithGoogleButtonOption = GetSignInWithGoogleOption.Builder(serverClientId = cleanClientId)
+            .setNonce(hashedNonce)
+            .build()
+
+        val attempts = listOf(
+            GetCredentialRequest.Builder().addCredentialOption(googleAuthorizedOption).build(),
+            GetCredentialRequest.Builder().addCredentialOption(googleAllAccountsOption).build(),
+            GetCredentialRequest.Builder().addCredentialOption(signInWithGoogleButtonOption).build(),
+        )
+
+        var allAttemptsMissingCredentials = true
+        var lastError: Throwable? = null
+
+        for (request in attempts) {
+            try {
+                val response = kotlinx.coroutines.withTimeoutOrNull(90_000L) {
+                    credentialManager.getCredential(
+                        context = mutableContext,
+                        request = request,
+                    )
+                } ?: return Result.failure(
+                    GoogleCredentialUnavailableException(
+                        message = "Credential Manager timed out",
+                        noAccountsOnDevice = false,
+                    ),
+                )
+                return extractGoogleCredentialResult(response, rawNonce)
+            } catch (_: GetCredentialCancellationException) {
+                return Result.failure(
+                    GoogleCredentialCancelledException(System.currentTimeMillis() - startedAt),
+                )
+            } catch (_: GetCredentialInterruptedException) {
+                return Result.failure(
+                    GoogleCredentialCancelledException(System.currentTimeMillis() - startedAt),
+                )
+            } catch (e: NoCredentialException) {
+                lastError = e
+                // Continue trying the next native Credential Manager option
+            } catch (e: GetCredentialUnsupportedException) {
+                lastError = e
+                // Device lacks native Credential Manager support -> can fall back if all attempts unavailable
+            } catch (e: GetCredentialProviderConfigurationException) {
+                lastError = e
+            } catch (e: GetCredentialException) {
+                allAttemptsMissingCredentials = false
+                lastError = e
+                break
+            } catch (e: Exception) {
+                allAttemptsMissingCredentials = false
+                lastError = e
+                break
+            }
+        }
+
+        return Result.failure(
+            GoogleCredentialUnavailableException(
+                message = lastError?.message ?: if (allAttemptsMissingCredentials) {
+                    "No Google account available on device"
+                } else {
+                    "Google Credential Manager failed"
+                },
+                noAccountsOnDevice = allAttemptsMissingCredentials,
+            ),
+        )
     }
 
     fun launchOAuthBrowser(context: Context, authUrl: String): Result<Unit> {

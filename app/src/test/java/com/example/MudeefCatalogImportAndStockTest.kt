@@ -21,13 +21,17 @@ import com.example.data.model.CountrySetting
 import com.example.data.model.DuplicateResolution
 import com.example.data.model.TenantRecord
 import com.example.data.model.UserSession
+import com.example.data.remote.GoogleCredentialCancelledException
+import com.example.data.remote.GoogleCredentialUnavailableException
 import com.example.data.remote.SupabaseApiService
 import com.example.data.remote.SupabaseCredentials
 import com.example.data.repository.PlaceholderSmartChatRepository
 import com.example.data.repository.TenantDashboardRepository
 import com.example.data.repository.TenantOnboardingRepository
 import com.example.data.util.CatalogImportParser
+import com.example.ui.GoogleCredentialFallbackAction
 import com.example.ui.ProviderDashboardUiState
+import com.example.ui.resolveGoogleCredentialFailure
 import com.example.ui.components.CatalogImportReviewDialog
 import com.example.ui.components.ProviderOverviewSection
 import com.example.ui.components.ProviderProductsOffersSection
@@ -625,12 +629,118 @@ class MudeefCatalogImportAndStockTest {
             }
         }
 
-        composeRule.onNodeWithTag("provider_catalog_sync_summary_card").performScrollTo().assertIsDisplayed()
+        // Single top KPI cards display items, offers, and groups without duplicate bottom card
+        composeRule.onNodeWithTag("provider_overview_kpi_grid").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("overview_kpi_products").assertTextContains("1", substring = true)
+        composeRule.onNodeWithTag("overview_kpi_offers").assertTextContains("1", substring = true)
+        composeRule.onNodeWithTag("overview_kpi_groups").assertTextContains("1", substring = true)
+        composeRule.onNodeWithTag("provider_catalog_sync_summary_card").assertDoesNotExist()
+
         composeRule.onNodeWithText("العروض الخاصة (1)").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("merchant_item_image_item:stn-1").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("منتج").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("مستلزمات المكتب والدراسة").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("وجبة").assertDoesNotExist()
+    }
+
+    @Test
+    fun `google credential fallback policy only launches browser when device has no native credentials`() {
+        assertEquals(
+            GoogleCredentialFallbackAction.IGNORE_CANCELLATION,
+            resolveGoogleCredentialFailure(GoogleCredentialCancelledException(1200L)),
+        )
+        assertEquals(
+            GoogleCredentialFallbackAction.SHOW_ERROR,
+            resolveGoogleCredentialFailure(
+                GoogleCredentialUnavailableException("Token parse failed after selection", noAccountsOnDevice = false),
+            ),
+        )
+        assertEquals(
+            GoogleCredentialFallbackAction.SHOW_ERROR,
+            resolveGoogleCredentialFailure(IllegalStateException("Unexpected error")),
+        )
+        assertEquals(
+            GoogleCredentialFallbackAction.LAUNCH_BROWSER,
+            resolveGoogleCredentialFailure(
+                GoogleCredentialUnavailableException("No Google account on device", noAccountsOnDevice = true),
+            ),
+        )
+    }
+
+    @Test
+    fun `fetchMerchantCatalogItems auto-loads store items offers and category group descriptions`() = runBlocking {
+        val fakeApi = object : SupabaseApiService {
+            override suspend fun fetchTable(tableName: String, select: String, limit: Int) =
+                Response.success(emptyList<Map<String, Any?>>())
+            override suspend fun callRpc(functionName: String, payload: Map<String, Any?>, authorization: String?) =
+                Response.success<Any?>(null)
+            override suspend fun createOrder(payload: Map<String, Any?>, authorization: String?) =
+                Response.success(emptyList<Map<String, Any?>>())
+            override suspend fun upsertRow(tableName: String, payload: Map<String, Any?>, authorization: String?, onConflict: String?) =
+                Response.success(emptyList<Map<String, Any?>>())
+
+            override suspend fun queryTable(
+                tableName: String,
+                select: String,
+                limit: Int,
+                filters: Map<String, String>,
+                authorization: String?,
+            ): Response<List<Map<String, Any?>>> = when (tableName) {
+                "categories" -> Response.success(
+                    listOf(
+                        mapOf(
+                            "id" to "cat-stationery",
+                            "name_ar" to "أدوات مكتبية",
+                            "description_ar" to "دفاتر وأقلام ومستلزمات مدرسية",
+                        ),
+                    ),
+                )
+                "items" -> Response.success(
+                    listOf(
+                        mapOf(
+                            "id" to "itm-1",
+                            "store_id" to "store-auto-1",
+                            "category_id" to "cat-stationery",
+                            "type" to "product",
+                            "name_ar" to "حقيبة ظهر جامعية",
+                            "price" to 12.0,
+                            "discounted_price" to 9.5,
+                            "image_url" to "https://cdn.example.com/bag.jpg",
+                        ),
+                        mapOf(
+                            "id" to "itm-2",
+                            "store_id" to "store-auto-1",
+                            "category_id" to "cat-stationery",
+                            "type" to "product",
+                            "name_ar" to "دفتر ملاحظات",
+                            "price" to 2.5,
+                        ),
+                    ),
+                )
+                else -> Response.success(emptyList())
+            }
+        }
+
+        val repo = TenantDashboardRepository(
+            credentialsProvider = { SupabaseCredentials("https://example.supabase.co", "anon") },
+            apiServiceFactory = { fakeApi },
+        )
+        val tenant = TenantRecord(
+            id = "tenant-auto-1",
+            posStoreId = "store-auto-1",
+            businessType = BusinessType.STORE,
+            businessName = "مكتبة المستقبل",
+            countryCode = "KW",
+        )
+        val result = repo.fetchMerchantCatalogItems(
+            tenant = tenant,
+            user = UserSession(userId = "u1", email = "owner@mudeef.kw", accessToken = "jwt"),
+        )
+        assertEquals(2, result.items.size)
+        assertEquals(1, result.items.count { it.hasDiscount })
+        assertTrue(result.items.all { it.type == CatalogType.PRODUCT })
+        assertEquals("أدوات مكتبية", result.items[0].category)
+        assertEquals("دفاتر وأقلام ومستلزمات مدرسية", result.groupDescriptions["أدوات مكتبية"])
     }
 
     private fun buildMinimalXlsx(

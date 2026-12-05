@@ -162,6 +162,28 @@ fun ProviderDashboardDialog(
         }
     }
     val offerCount = remember(merchantItems) { merchantItems.count { it.hasDiscount } }
+    val mergedGroupDescriptions = remember(
+        dashboardState.groupDescriptions,
+        dashboardState.livePosCatalogPreview,
+        tenantState.posCatalogPreview,
+    ) {
+        dashboardState.groupDescriptions +
+            (dashboardState.livePosCatalogPreview ?: tenantState.posCatalogPreview)?.groupDescriptions.orEmpty()
+    }
+    val categoryCount = remember(
+        merchantItems,
+        mergedGroupDescriptions,
+        tenantState.posTestResult,
+    ) {
+        val itemCategories = merchantItems.mapNotNull {
+            it.category.trim().takeIf { cat -> cat.isNotBlank() }?.lowercase()
+        }.distinct().size
+        maxOf(
+            itemCategories,
+            mergedGroupDescriptions.size,
+            tenantState.posTestResult?.categoryCount ?: 0,
+        )
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -414,6 +436,7 @@ fun ProviderDashboardDialog(
                                 dashboardState = dashboardState,
                                 productCount = merchantItems.size,
                                 offerCount = offerCount,
+                                categoryCount = categoryCount,
                                 isTestingPos = tenantState.isTestingPos,
                                 posTestResult = tenantState.posTestResult,
                                 onTestPosConnection = {
@@ -426,8 +449,7 @@ fun ProviderDashboardDialog(
                                     onInspectPosCatalog(tenant.posProvider, tenant.posEndpointUrl, tenant.posStoreId, "")
                                 },
                                 merchantItems = merchantItems,
-                                groupDescriptions = (dashboardState.livePosCatalogPreview ?: tenantState.posCatalogPreview)
-                                    ?.groupDescriptions.orEmpty(),
+                                groupDescriptions = mergedGroupDescriptions,
                             )
 
                             ProviderDashboardTab.PRODUCTS_OFFERS -> ProviderProductsOffersSection(

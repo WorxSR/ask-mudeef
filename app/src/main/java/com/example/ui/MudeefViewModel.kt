@@ -44,6 +44,8 @@ import com.example.data.model.UserSession
 import com.example.data.model.formatCurrencyAmount
 import com.example.data.remote.AuthConfig
 import com.example.data.remote.GeminiConfig
+import com.example.data.remote.GoogleCredentialCancelledException
+import com.example.data.remote.GoogleCredentialUnavailableException
 import com.example.data.remote.GoogleSignInHelper
 import com.example.data.remote.SupabaseConfig
 import com.example.data.repository.AiRepository
@@ -107,12 +109,29 @@ data class ProviderDashboardUiState(
     val complaints: List<TenantComplaintReturn> = emptyList(),
     val complaintsIsDemo: Boolean = false,
     val localProducts: List<CatalogItem> = emptyList(),
+    val groupDescriptions: Map<String, String> = emptyMap(),
     val livePosCatalogPreview: CatalogImportParseResult? = null,
     val lastCreatedDoc: FinancialDocumentRow? = null,
     val billingState: ProviderBillingState = ProviderBillingState(),
     val subscriptionNotice: Pair<Boolean, String>? = null,
     val actionMessage: String? = null,
 )
+
+internal enum class GoogleCredentialFallbackAction {
+    IGNORE_CANCELLATION,
+    SHOW_ERROR,
+    LAUNCH_BROWSER,
+}
+
+internal fun resolveGoogleCredentialFailure(err: Throwable?): GoogleCredentialFallbackAction = when (err) {
+    is GoogleCredentialCancelledException -> GoogleCredentialFallbackAction.IGNORE_CANCELLATION
+    is GoogleCredentialUnavailableException -> if (err.noAccountsOnDevice) {
+        GoogleCredentialFallbackAction.LAUNCH_BROWSER
+    } else {
+        GoogleCredentialFallbackAction.SHOW_ERROR
+    }
+    else -> GoogleCredentialFallbackAction.SHOW_ERROR
+}
 
 data class MudeefUiState(
     val selectedTab: MudeefTab = MudeefTab.CHAT,
@@ -675,9 +694,8 @@ class MudeefViewModel(
                 )
                 authRepository.setLoading(false)
 
-                var handled = false
-                credResult.onSuccess { res ->
-                    handled = true
+                if (credResult.isSuccess) {
+                    val res = credResult.getOrNull() ?: return@launch
                     val ok = authRepository.signInWithGoogleIdToken(
                         idToken = res.idToken,
                         rawNonce = res.rawNonce,
@@ -685,10 +703,28 @@ class MudeefViewModel(
                         preferArabic = arabic,
                     )
                     if (ok) onAuthSucceeded()
+                    return@launch
                 }
-                // If native Credential Manager was unavailable, timed out, or dismissed by OS/emulator
-                // (e.g. no signed-in Google account on emulator), seamlessly fall back to browser OAuth.
-                if (handled) return@launch
+
+                when (resolveGoogleCredentialFailure(credResult.exceptionOrNull())) {
+                    GoogleCredentialFallbackAction.IGNORE_CANCELLATION -> {
+                        // User dismissed or cancelled native picker — never bounce to browser again.
+                        return@launch
+                    }
+                    GoogleCredentialFallbackAction.SHOW_ERROR -> {
+                        authRepository.reportError(
+                            if (arabic) {
+                                "تعذر إتمام الدخول المباشر بحساب جوجل على هذا الجهاز. حاول مرة أخرى أو استخدم خيار المتصفح أدناه."
+                            } else {
+                                "Unable to complete direct Google Sign-In. Please retry or use the Browser sign-in option below."
+                            },
+                        )
+                        return@launch
+                    }
+                    GoogleCredentialFallbackAction.LAUNCH_BROWSER -> {
+                        // Only auto-fallback when the device has no native Google credentials / provider.
+                    }
+                }
             }
 
             authRepository.setLoading(true)
@@ -834,7 +870,27 @@ class MudeefViewModel(
         }
     }
 
-    fun loadProviderDashboard(tenantOverride: TenantRecord? = null) {
+    private var lastLoadedDashboardTenantKey: String? = null
+
+    private fun shouldPullPosUrl(tenant: TenantRecord?): Boolean {
+        val endpointUrl = tenant?.posEndpointUrl?.trim().orEmpty()
+        if (endpointUrl.isBlank()) return false
+        val isDefaultPlaceholderUrl = endpointUrl.contains("your-pos.com", ignoreCase = true) ||
+            endpointUrl.contains("your-store.com", ignoreCase = true) ||
+            endpointUrl.contains("api.foodics.dev", ignoreCase = true) ||
+            endpointUrl.contains("connect.squareup.com", ignoreCase = true) ||
+            endpointUrl.contains("api.lightspeedapp.com", ignoreCase = true) ||
+            endpointUrl.contains("api.odoo.com", ignoreCase = true) ||
+            endpointUrl.contains("shopify.com/admin", ignoreCase = true)
+        return (endpointUrl.startsWith("http://", ignoreCase = true) ||
+            endpointUrl.startsWith("https://", ignoreCase = true)) &&
+            !isDefaultPlaceholderUrl
+    }
+
+    fun loadProviderDashboard(
+        tenantOverride: TenantRecord? = null,
+        autoSyncCatalog: Boolean = true,
+    ) {
         val tenant = tenantOverride ?: tenantOnboardingState.value.existingTenant ?: return
         val user = authRepository.currentUser.value
         val activeCountry = uiState.value.availableCountries.firstOrNull {
@@ -842,6 +898,22 @@ class MudeefViewModel(
         } ?: uiState.value.activeCountry
         val currency = activeCountry.currencyCode
         val ownerId = tenant.userId.ifBlank { user?.effectiveProfileId ?: user?.userId.orEmpty() }
+        val tenantKey = tenant.id.ifBlank { tenant.posStoreId.ifBlank { tenant.businessName.lowercase() } }
+        val switchedStore = lastLoadedDashboardTenantKey != null && lastLoadedDashboardTenantKey != tenantKey
+        lastLoadedDashboardTenantKey = tenantKey
+
+        if (switchedStore) {
+            tenantOnboardingState.value = tenantOnboardingState.value.copy(
+                posTestResult = null,
+                posCatalogPreview = null,
+            )
+            providerDashboardState.value = providerDashboardState.value.copy(
+                localProducts = emptyList(),
+                groupDescriptions = emptyMap(),
+                livePosCatalogPreview = null,
+            )
+        }
+
         viewModelScope.launch {
             providerDashboardState.value = providerDashboardState.value.copy(isLoading = true)
             val snap = dashboardRepository.loadDashboardSnapshot(tenant, user, currency)
@@ -851,6 +923,16 @@ class MudeefViewModel(
                 country = activeCountry,
                 userAccessToken = user?.accessToken,
             )
+            val remoteCatalog = dashboardRepository.fetchMerchantCatalogItems(tenant, user)
+            if (remoteCatalog.items.isNotEmpty()) {
+                repository.upsertExternalCatalogItems(remoteCatalog.items)
+            }
+            val fetchedIds = remoteCatalog.items.map { it.id }.toSet()
+            val mergedLocalProducts = (
+                remoteCatalog.items +
+                    providerDashboardState.value.localProducts.filterNot { it.id in fetchedIds }
+                ).distinctBy { it.id }
+
             val syncedTenant = tenant.copy(
                 planTier = billing.activeSub?.planTier ?: tenant.planTier,
                 walletBalance = billing.walletBalance.takeIf { it > 0.0 } ?: tenant.walletBalance,
@@ -869,8 +951,17 @@ class MudeefViewModel(
                 orders = snap.orders,
                 complaints = snap.complaints,
                 complaintsIsDemo = snap.complaintsIsDemo,
+                localProducts = mergedLocalProducts,
+                groupDescriptions = (providerDashboardState.value.groupDescriptions + remoteCatalog.groupDescriptions),
                 billingState = billing,
             )
+
+            if (autoSyncCatalog && shouldPullPosUrl(syncedTenant)) {
+                performProviderCatalogSync(
+                    tenant = syncedTenant,
+                    showActionMessage = false,
+                )
+            }
         }
     }
 
@@ -893,103 +984,120 @@ class MudeefViewModel(
     }
 
     fun syncProviderCatalog() {
-        val arabic = isArabic.value
         val tenant = tenantOnboardingState.value.existingTenant
-        val user = authRepository.currentUser.value
         viewModelScope.launch {
-            providerDashboardState.value = providerDashboardState.value.copy(
-                isSyncingCatalog = true,
-                actionMessage = null,
-            )
-            val res = repository.syncFromSupabase()
-
-            val endpointUrl = tenant?.posEndpointUrl?.trim().orEmpty()
-            val isDefaultPlaceholderUrl = endpointUrl.contains("your-pos.com", ignoreCase = true) ||
-                endpointUrl.contains("your-store.com", ignoreCase = true) ||
-                endpointUrl.contains("api.foodics.dev", ignoreCase = true) ||
-                endpointUrl.contains("connect.squareup.com", ignoreCase = true) ||
-                endpointUrl.contains("api.lightspeedapp.com", ignoreCase = true) ||
-                endpointUrl.contains("api.odoo.com", ignoreCase = true) ||
-                endpointUrl.contains("shopify.com/admin", ignoreCase = true)
-            val shouldPullPosUrl = tenant != null &&
-                (endpointUrl.startsWith("http://", ignoreCase = true) ||
-                    endpointUrl.startsWith("https://", ignoreCase = true)) &&
-                !isDefaultPlaceholderUrl
-
-            var finalActionMessage: String? = null
-            if (shouldPullPosUrl && tenant != null) {
-                val existingItems = currentMerchantCatalogItems(tenant)
-                val (testRes, parseRes) = tenantRepository.inspectPosLibraryCatalog(
-                    provider = tenant.posProvider,
-                    baseUrl = endpointUrl,
-                    branchId = tenant.posStoreId,
-                    apiKey = null,
-                    existingItems = existingItems,
-                    duplicateResolution = DuplicateResolution.UPDATE_EXISTING,
-                    preferArabic = arabic,
-                )
-                tenantOnboardingState.value = tenantOnboardingState.value.copy(
-                    posTestResult = testRes,
-                    posCatalogPreview = parseRes,
-                )
-                if (parseRes.candidates.isNotEmpty()) {
-                    val publishCandidates = parseRes.candidates.map { cand ->
-                        if (cand.duplicateWithinBatch) cand else cand.copy(selected = true)
-                    }
-                    val batchSummary = dashboardRepository.upsertMerchantItemsBatch(
-                        tenant = tenant,
-                        candidates = publishCandidates,
-                        duplicateResolution = DuplicateResolution.UPDATE_EXISTING,
-                        user = user,
-                        existingItems = existingItems,
-                        preferArabic = arabic,
-                    )
-                    if (batchSummary.publishedItems.isNotEmpty()) {
-                        repository.upsertExternalCatalogItems(batchSummary.publishedItems)
-                    }
-                    val publishedIds = batchSummary.publishedItems.map { it.id }.toSet()
-                    val nextLocal = batchSummary.publishedItems +
-                        providerDashboardState.value.localProducts.filterNot { it.id in publishedIds }
-                    val syncedOffers = batchSummary.publishedItems.count { it.hasDiscount }
-                    val syncedCategories = batchSummary.publishedItems.mapNotNull {
-                        it.category.trim().takeIf { c -> c.isNotBlank() }?.lowercase()
-                    }.distinct().size
-                    providerDashboardState.value = providerDashboardState.value.copy(
-                        localProducts = nextLocal,
-                        livePosCatalogPreview = parseRes,
-                    )
-                    finalActionMessage = if (arabic) {
-                        "تمت مزامنة رابط المكتبة ✓ · ${batchSummary.publishedItems.size} صنف ($syncedOffers عرض، $syncedCategories تصنيف)"
-                    } else {
-                        "Library URL synced ✓ · ${batchSummary.publishedItems.size} items ($syncedOffers offers, $syncedCategories categories)"
-                    }
-                } else {
-                    providerDashboardState.value = providerDashboardState.value.copy(
-                        livePosCatalogPreview = parseRes,
-                    )
-                    finalActionMessage = testRes.message
-                }
-            }
-
-            if (finalActionMessage == null) {
-                finalActionMessage = if (res.isSuccess) {
-                    val currentCount = currentMerchantCatalogItems(tenant).size
-                    val offerCount = currentMerchantCatalogItems(tenant).count { it.hasDiscount }
-                    if (arabic) {
-                        "تمت مزامنة المنتجات والعروض والبيانات الحية ✓ ($currentCount صنف · $offerCount عرض)"
-                    } else {
-                        "Products, offers & catalog synced ✓ ($currentCount items · $offerCount offers)"
-                    }
-                } else {
-                    if (arabic) "تعذر إتمام المزامنة حالياً" else "Unable to complete sync right now"
-                }
-            }
-
-            providerDashboardState.value = providerDashboardState.value.copy(
-                isSyncingCatalog = false,
-                actionMessage = finalActionMessage,
+            performProviderCatalogSync(
+                tenant = tenant,
+                showActionMessage = true,
             )
         }
+    }
+
+    private suspend fun performProviderCatalogSync(
+        tenant: TenantRecord?,
+        showActionMessage: Boolean,
+    ) {
+        val arabic = isArabic.value
+        val user = authRepository.currentUser.value
+        providerDashboardState.value = providerDashboardState.value.copy(
+            isSyncingCatalog = true,
+            actionMessage = if (showActionMessage) null else providerDashboardState.value.actionMessage,
+        )
+        val res = repository.syncFromSupabase()
+        if (tenant != null) {
+            val remoteCatalog = dashboardRepository.fetchMerchantCatalogItems(tenant, user)
+            if (remoteCatalog.items.isNotEmpty()) {
+                repository.upsertExternalCatalogItems(remoteCatalog.items)
+                val remoteIds = remoteCatalog.items.map { it.id }.toSet()
+                providerDashboardState.value = providerDashboardState.value.copy(
+                    localProducts = remoteCatalog.items +
+                        providerDashboardState.value.localProducts.filterNot { it.id in remoteIds },
+                    groupDescriptions = providerDashboardState.value.groupDescriptions + remoteCatalog.groupDescriptions,
+                )
+            }
+        }
+
+        val endpointUrl = tenant?.posEndpointUrl?.trim().orEmpty()
+        val shouldPull = shouldPullPosUrl(tenant)
+
+        var finalActionMessage: String? = null
+        if (shouldPull && tenant != null) {
+            val existingItems = currentMerchantCatalogItems(tenant)
+            val (testRes, parseRes) = tenantRepository.inspectPosLibraryCatalog(
+                provider = tenant.posProvider,
+                baseUrl = endpointUrl,
+                branchId = tenant.posStoreId,
+                apiKey = null,
+                existingItems = existingItems,
+                duplicateResolution = DuplicateResolution.UPDATE_EXISTING,
+                preferArabic = arabic,
+            )
+            tenantOnboardingState.value = tenantOnboardingState.value.copy(
+                posTestResult = testRes,
+                posCatalogPreview = parseRes,
+            )
+            if (parseRes.candidates.isNotEmpty()) {
+                val publishCandidates = parseRes.candidates.map { cand ->
+                    if (cand.duplicateWithinBatch) cand else cand.copy(selected = true)
+                }
+                val batchSummary = dashboardRepository.upsertMerchantItemsBatch(
+                    tenant = tenant,
+                    candidates = publishCandidates,
+                    duplicateResolution = DuplicateResolution.UPDATE_EXISTING,
+                    user = user,
+                    existingItems = existingItems,
+                    preferArabic = arabic,
+                )
+                if (batchSummary.publishedItems.isNotEmpty()) {
+                    repository.upsertExternalCatalogItems(batchSummary.publishedItems)
+                }
+                val publishedIds = batchSummary.publishedItems.map { it.id }.toSet()
+                val nextLocal = batchSummary.publishedItems +
+                    providerDashboardState.value.localProducts.filterNot { it.id in publishedIds }
+                val syncedOffers = batchSummary.publishedItems.count { it.hasDiscount }
+                val syncedCategories = maxOf(
+                    batchSummary.publishedItems.mapNotNull {
+                        it.category.trim().takeIf { c -> c.isNotBlank() }?.lowercase()
+                    }.distinct().size,
+                    parseRes.groupDescriptions.size,
+                )
+                providerDashboardState.value = providerDashboardState.value.copy(
+                    localProducts = nextLocal,
+                    groupDescriptions = providerDashboardState.value.groupDescriptions + parseRes.groupDescriptions,
+                    livePosCatalogPreview = parseRes,
+                )
+                finalActionMessage = if (arabic) {
+                    "تمت مزامنة رابط المكتبة ✓ · ${batchSummary.publishedItems.size} صنف ($syncedOffers عرض، $syncedCategories تصنيف)"
+                } else {
+                    "Library URL synced ✓ · ${batchSummary.publishedItems.size} items ($syncedOffers offers, $syncedCategories categories)"
+                }
+            } else {
+                providerDashboardState.value = providerDashboardState.value.copy(
+                    groupDescriptions = providerDashboardState.value.groupDescriptions + parseRes.groupDescriptions,
+                    livePosCatalogPreview = parseRes,
+                )
+                finalActionMessage = testRes.message
+            }
+        }
+
+        if (finalActionMessage == null) {
+            finalActionMessage = if (res.isSuccess) {
+                val currentCount = currentMerchantCatalogItems(tenant).size
+                val offerCount = currentMerchantCatalogItems(tenant).count { it.hasDiscount }
+                if (arabic) {
+                    "تمت مزامنة المنتجات والعروض والبيانات الحية ✓ ($currentCount صنف · $offerCount عرض)"
+                } else {
+                    "Products, offers & catalog synced ✓ ($currentCount items · $offerCount offers)"
+                }
+            } else {
+                if (arabic) "تعذر إتمام المزامنة حالياً" else "Unable to complete sync right now"
+            }
+        }
+
+        providerDashboardState.value = providerDashboardState.value.copy(
+            isSyncingCatalog = false,
+            actionMessage = if (showActionMessage) finalActionMessage else providerDashboardState.value.actionMessage,
+        )
     }
 
     fun createFinancialDocument(draft: FinancialDocumentDraft, autoPrintPrompt: Boolean) {
@@ -1564,6 +1672,7 @@ class MudeefViewModel(
                         "Establishment, POS & AI settings saved ✓"
                     },
                 )
+                loadProviderDashboard(saved, autoSyncCatalog = true)
             }.onFailure { err ->
                 providerDashboardState.value = providerDashboardState.value.copy(
                     isSavingTenantSetup = false,
