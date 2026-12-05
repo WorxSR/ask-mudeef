@@ -70,12 +70,14 @@ object SupabaseServiceFactory {
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .addInterceptor { chain ->
-                val request = chain.request().newBuilder()
+                val original = chain.request()
+                val builder = original.newBuilder()
                     .header("apikey", credentials.anonKey)
-                    .header("Authorization", "Bearer ${credentials.anonKey}")
                     .header("Accept", "application/json")
-                    .build()
-                chain.proceed(request)
+                if (original.header("Authorization").isNullOrBlank()) {
+                    builder.header("Authorization", "Bearer ${credentials.anonKey}")
+                }
+                chain.proceed(builder.build())
             }
             .addInterceptor(logging)
             .build()
