@@ -11,13 +11,27 @@ import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 enum class CatalogType(val code: String) {
     RESTAURANT("restaurant"),
     STORE("store"),
+    PRODUCT("product"),
     MEAL("meal"),
     SERVICE("service"),
     ;
 
     companion object {
-        fun fromCode(code: String): CatalogType =
-            entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: SERVICE
+        fun fromCode(code: String): CatalogType {
+            val clean = code.trim().lowercase()
+            return entries.firstOrNull { it.code.equals(clean, ignoreCase = true) }
+                ?: when (clean) {
+                    "product", "products", "item", "items", "goods", "merchandise",
+                    "retail", "stationery", "book", "books", "library", "supplies",
+                    "office", "school", "electronics", "cosmetics", "gift", "gifts",
+                    "منتج", "منتجات", "ادوات مكتبية", "أدوات مكتبية", "قرطاسية", "سلعة" -> PRODUCT
+                    "meal", "meals", "food", "dish", "drink", "drinks", "beverage",
+                    "وجبة", "طعام" -> MEAL
+                    "restaurant", "cafe", "مطعم", "كافيه" -> RESTAURANT
+                    "store", "shop", "market", "bookstore", "متجر", "مكتبة" -> STORE
+                    else -> SERVICE
+                }
+        }
     }
 }
 

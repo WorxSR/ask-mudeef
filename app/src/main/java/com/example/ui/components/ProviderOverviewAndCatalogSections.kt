@@ -1,7 +1,9 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -28,6 +30,8 @@ import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.LocalOffer
 import androidx.compose.material.icons.outlined.PointOfSale
 import androidx.compose.material.icons.outlined.Power
+import androidx.compose.material.icons.outlined.Restaurant
+import androidx.compose.material.icons.outlined.RoomService
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.UploadFile
@@ -50,6 +54,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -58,6 +64,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import coil.compose.AsyncImage
 import com.example.data.model.CatalogItem
 import com.example.data.model.CatalogType
 import com.example.data.model.CountrySetting
@@ -86,12 +93,21 @@ internal fun ProviderOverviewSection(
     onSyncCatalog: () -> Unit,
     onEditSetup: () -> Unit,
     onInspectLivePosCatalog: (() -> Unit)? = null,
+    merchantItems: List<CatalogItem> = emptyList(),
+    groupDescriptions: Map<String, String> = emptyMap(),
 ) {
     val semanticColors = LocalMudeefColors.current
     val posMeta = remember(tenant.posProvider) { PosProviderCatalog.getMeta(tenant.posProvider) }
     val summary = remember(dashboardState.financialDocs) {
         FinancialLedgerCalculator.computeFinancialSummary(dashboardState.financialDocs)
     }
+    val categoryGroups = remember(merchantItems) {
+        merchantItems
+            .groupBy { it.category.trim().ifBlank { if (preferArabic) "عام" else "General" } }
+            .mapValues { it.value.size }
+    }
+    val activeCount = remember(merchantItems) { merchantItems.count { it.isAvailable } }
+    val withImagesCount = remember(merchantItems) { merchantItems.count { !it.imageUrl.isNullOrBlank() } }
 
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val isCompact = maxWidth < 560.dp
@@ -345,6 +361,84 @@ internal fun ProviderOverviewSection(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
+                            if (posTestResult.groupSummary.isNotBlank()) {
+                                Text(
+                                    text = if (preferArabic) {
+                                        "وصف المجموعات: ${posTestResult.groupSummary}"
+                                    } else {
+                                        "Groups: ${posTestResult.groupSummary}"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Catalog & Offers Sync Summary Box
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.background,
+                    border = BorderStroke(1.dp, semanticColors.hairline),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("provider_catalog_sync_summary_card"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = if (preferArabic) "ملخص المنتجات والعروض والمجموعات المتزامنة" else "Synced Products, Offers & Groups Summary",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            TerminalInfoBadge(
+                                title = if (preferArabic) "الأصناف المسجلة" else "Items",
+                                value = "$productCount",
+                            )
+                            TerminalInfoBadge(
+                                title = if (preferArabic) "العروض الخاصة" else "Offers",
+                                value = "$offerCount",
+                            )
+                            TerminalInfoBadge(
+                                title = if (preferArabic) "المجموعات / التصنيفات" else "Groups / Categories",
+                                value = "${maxOf(categoryGroups.size, posTestResult?.categoryCount ?: 0)}",
+                            )
+                            if (merchantItems.isNotEmpty()) {
+                                TerminalInfoBadge(
+                                    title = if (preferArabic) "متاح / بصورة" else "Active / With Images",
+                                    value = "$activeCount / $withImagesCount",
+                                )
+                            }
+                        }
+                        if (categoryGroups.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                categoryGroups.entries.take(6).forEach { (catName, count) ->
+                                    val gDesc = groupDescriptions[catName]
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(1.dp, semanticColors.hairline),
+                                    ) {
+                                        Text(
+                                            text = if (!gDesc.isNullOrBlank()) "$catName ($count) — $gDesc" else "$catName ($count)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -456,6 +550,7 @@ internal fun ProviderProductsOffersSection(
 
     val availableCount = remember(merchantItems) { merchantItems.count { it.isAvailable } }
     val pausedCount = remember(merchantItems) { merchantItems.count { !it.isAvailable } }
+    val offersCount = remember(merchantItems) { merchantItems.count { it.hasDiscount } }
 
     val filtered = remember(merchantItems, search, statusFilter) {
         val q = search.trim().lowercase()
@@ -574,7 +669,7 @@ internal fun ProviderProductsOffersSection(
                     Triple(MerchantCatalogFilter.ALL, if (preferArabic) "الكل (${merchantItems.size})" else "All (${merchantItems.size})", "provider_filter_all"),
                     Triple(MerchantCatalogFilter.AVAILABLE, if (preferArabic) "متاح للعملاء ($availableCount)" else "Active ($availableCount)", "provider_filter_available"),
                     Triple(MerchantCatalogFilter.PAUSED, if (preferArabic) "موقوف / نفد ($pausedCount)" else "Paused / Out ($pausedCount)", "provider_filter_paused"),
-                    Triple(MerchantCatalogFilter.OFFERS, if (preferArabic) "العروض الخاصة" else "Offers Only", "provider_filter_offers"),
+                    Triple(MerchantCatalogFilter.OFFERS, if (preferArabic) "العروض الخاصة ($offersCount)" else "Offers Only ($offersCount)", "provider_filter_offers"),
                 )
                 filterChips.forEach { (chipFilter, chipLabel, chipTag) ->
                     val selected = statusFilter == chipFilter
@@ -629,6 +724,19 @@ internal fun ProviderProductsOffersSection(
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     filtered.forEach { item ->
+                        val typeBadgeLabel = when (item.type) {
+                            CatalogType.PRODUCT -> if (preferArabic) "منتج" else "Product"
+                            CatalogType.SERVICE -> if (preferArabic) "خدمة" else "Service"
+                            CatalogType.MEAL -> if (preferArabic) "وجبة" else "Meal"
+                            CatalogType.STORE -> if (preferArabic) "متجر" else "Store"
+                            CatalogType.RESTAURANT -> if (preferArabic) "مطعم" else "Restaurant"
+                        }
+                        val typeFallbackIcon = when (item.type) {
+                            CatalogType.PRODUCT -> Icons.Outlined.Inventory2
+                            CatalogType.SERVICE -> Icons.Outlined.RoomService
+                            else -> Icons.Outlined.Restaurant
+                        }
+
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surface,
@@ -638,8 +746,38 @@ internal fun ProviderProductsOffersSection(
                             ),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
+                            val thumbBlock: @Composable () -> Unit = {
+                                if (!item.imageUrl.isNullOrBlank()) {
+                                    AsyncImage(
+                                        model = item.imageUrl,
+                                        contentDescription = item.displayName(preferArabic),
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(56.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                                            .testTag("merchant_item_image_${item.id}"),
+                                    )
+                                } else {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(52.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                                    ) {
+                                        Icon(
+                                            imageVector = typeFallbackIcon,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                    }
+                                }
+                            }
+
                             val titleBlock: @Composable (Modifier) -> Unit = { colMod ->
-                                Column(modifier = colMod) {
+                                Column(modifier = colMod, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -650,6 +788,17 @@ internal fun ProviderProductsOffersSection(
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier.weight(1f, fill = false),
                                         )
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = MaterialTheme.colorScheme.surfaceVariant,
+                                        ) {
+                                            Text(
+                                                text = typeBadgeLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                            )
+                                        }
                                         if (item.hasDiscount) {
                                             Surface(
                                                 shape = RoundedCornerShape(50),
@@ -678,10 +827,9 @@ internal fun ProviderProductsOffersSection(
                                         }
                                     }
                                     val subLine = buildList {
-                                        add(item.category.ifBlank { item.type.code })
+                                        add(item.category.ifBlank { typeBadgeLabel })
                                         if (item.externalSku.isNotBlank()) add("SKU: ${item.externalSku}")
                                         if (item.stockLabel.isNotBlank()) add(item.stockLabel)
-                                        if (item.description.isNotBlank()) add(item.description)
                                     }.joinToString(" · ")
                                     Text(
                                         text = subLine,
@@ -690,6 +838,15 @@ internal fun ProviderProductsOffersSection(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    if (item.description.isNotBlank()) {
+                                        Text(
+                                            text = item.description,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
 
@@ -742,7 +899,14 @@ internal fun ProviderProductsOffersSection(
                                         .padding(horizontal = 14.dp, vertical = 10.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    titleBlock(Modifier.fillMaxWidth())
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.Top,
+                                    ) {
+                                        thumbBlock()
+                                        titleBlock(Modifier.weight(1f))
+                                    }
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -760,6 +924,7 @@ internal fun ProviderProductsOffersSection(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
+                                    thumbBlock()
                                     titleBlock(Modifier.weight(1f))
                                     priceBlock(Alignment.End)
                                     switchRow()
@@ -805,6 +970,7 @@ private fun CreateProductOfferDialog(
     var priceText by remember { mutableStateOf("") }
     var offerPriceText by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
+    var imageUrl by remember { mutableStateOf("") }
     var isService by remember { mutableStateOf(false) }
     var isAvailable by remember { mutableStateOf(true) }
 
@@ -945,6 +1111,13 @@ private fun CreateProductOfferDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                OutlinedTextField(
+                    value = imageUrl,
+                    onValueChange = { imageUrl = it },
+                    label = { Text(if (preferArabic) "رابط الصورة (اختياري)" else "Image URL (Optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -995,6 +1168,7 @@ private fun CreateProductOfferDialog(
                                     externalSku = skuText.trim(),
                                     stockQty = parsedStock,
                                     isAvailable = isAvailable && (parsedStock == null || parsedStock > 0),
+                                    imageUrl = imageUrl.trim(),
                                 ),
                             )
                         },

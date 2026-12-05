@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -33,6 +34,9 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Inventory2
+import androidx.compose.material.icons.outlined.Restaurant
+import androidx.compose.material.icons.outlined.RoomService
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -58,6 +62,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
@@ -68,10 +74,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
 import com.example.data.model.CatalogImportCandidate
 import com.example.data.model.CatalogImportParseResult
 import com.example.data.model.CatalogImportSource
 import com.example.data.model.CatalogItem
+import com.example.data.model.CatalogType
 import com.example.data.model.CountrySetting
 import com.example.data.model.DuplicateResolution
 import com.example.data.model.TenantRecord
@@ -599,6 +607,11 @@ private fun ImportReviewResultsSection(
     val newCount = candidates.count { !it.isDuplicate && !it.duplicateWithinBatch }
     val dupCount = candidates.count { it.isDuplicate || it.duplicateWithinBatch }
     val pausedCount = candidates.count { !it.draft.isAvailable }
+    val offerCount = candidates.count { it.draft.discountedPrice != null && it.draft.discountedPrice < it.draft.price }
+    val categoryCount = maxOf(
+        parseResult.categoryCount,
+        candidates.mapNotNull { it.draft.category.trim().takeIf(String::isNotBlank)?.lowercase() }.distinct().size,
+    )
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         HorizontalDivider(color = semanticColors.hairline)
@@ -630,10 +643,10 @@ private fun ImportReviewResultsSection(
                     Text(
                         text = if (preferArabic) {
                             "نتيجة الفحص (${parseResult.detectedFormat.ifBlank { "Live" }}${parseResult.httpCode?.let { " · HTTP $it" }.orEmpty()}): " +
-                                "$totalParsed منتج · $newCount جديد · $dupCount مكرر · $pausedCount موقوف/نفد"
+                                "$totalParsed صنف · $offerCount عرض · $categoryCount تصنيف · $newCount جديد · $dupCount مكرر · $pausedCount موقوف"
                         } else {
                             "Verified (${parseResult.detectedFormat.ifBlank { "Live" }}${parseResult.httpCode?.let { " · HTTP $it" }.orEmpty()}): " +
-                                "$totalParsed items · $newCount new · $dupCount duplicate · $pausedCount paused"
+                                "$totalParsed items · $offerCount offers · $categoryCount categories · $newCount new · $dupCount duplicate · $pausedCount paused"
                         },
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
@@ -697,6 +710,21 @@ private fun ImportReviewResultsSection(
             // Preview rows
             candidates.forEachIndexed { idx, cand ->
                 val d = cand.draft
+                val resolvedType = when {
+                    d.isService -> CatalogType.SERVICE
+                    d.itemType != null -> d.itemType
+                    else -> CatalogType.PRODUCT
+                }
+                val typeLabel = when (resolvedType) {
+                    CatalogType.SERVICE -> if (preferArabic) "خدمة" else "Service"
+                    CatalogType.MEAL -> if (preferArabic) "وجبة" else "Meal"
+                    else -> if (preferArabic) "منتج" else "Product"
+                }
+                val fallbackIcon = when (resolvedType) {
+                    CatalogType.SERVICE -> Icons.Outlined.RoomService
+                    CatalogType.MEAL -> Icons.Outlined.Restaurant
+                    else -> Icons.Outlined.Inventory2
+                }
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surface,
@@ -719,6 +747,33 @@ private fun ImportReviewResultsSection(
                             onCheckedChange = { onToggleSelect(cand.id, it) },
                             modifier = Modifier.testTag("import_candidate_select_$idx"),
                         )
+                        if (d.imageUrl.isNotBlank()) {
+                            AsyncImage(
+                                model = d.imageUrl,
+                                contentDescription = if (preferArabic) d.nameAr.ifBlank { d.nameEn } else d.nameEn.ifBlank { d.nameAr },
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .testTag("import_candidate_image_$idx"),
+                            )
+                        } else {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                            ) {
+                                Icon(
+                                    imageVector = fallbackIcon,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -732,6 +787,17 @@ private fun ImportReviewResultsSection(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false),
                                 )
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                ) {
+                                    Text(
+                                        text = typeLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
                                 val badgeText = when {
                                     cand.duplicateWithinBatch -> if (preferArabic) "مكرر بالملف" else "Dup in batch"
                                     cand.isDuplicate -> if (preferArabic) "موجود مسبقاً" else "Duplicate"
@@ -766,6 +832,15 @@ private fun ImportReviewResultsSection(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (d.description.isNotBlank()) {
+                                Text(
+                                    text = d.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }

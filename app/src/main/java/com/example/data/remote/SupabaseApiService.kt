@@ -186,16 +186,30 @@ object SupabaseRecordMapper {
         val nameAr = firstString(row, "name_ar", "title_ar").orEmpty()
         if (nameEn.isBlank() && nameAr.isBlank()) return null
 
-        val rawType = firstString(row, "type", "item_type", "offering_kind").orEmpty().lowercase()
-        val mappedType = when (rawType) {
-            "service" -> CatalogType.SERVICE
-            "restaurant" -> CatalogType.RESTAURANT
-            "store" -> CatalogType.STORE
-            else -> CatalogType.MEAL
-        }
-
         val storeId = firstString(row, "store_id").orEmpty()
         val categoryId = firstString(row, "category_id").orEmpty()
+        val rawType = firstString(row, "type", "item_type", "offering_kind").orEmpty().lowercase()
+        val rawCategory = categoryId.takeIf { it.isNotBlank() }?.let { categoryNameById[it] }
+            ?: firstString(row, "category", "category_name", "tag").orEmpty()
+        val mappedType = when (rawType) {
+            "service", "services" -> CatalogType.SERVICE
+            "restaurant" -> CatalogType.RESTAURANT
+            "store" -> CatalogType.STORE
+            "product", "products", "retail", "merchandise", "stationery", "goods", "book", "books", "library", "supplies" -> CatalogType.PRODUCT
+            "meal", "food", "dish", "drink", "beverage" -> CatalogType.MEAL
+            else -> {
+                val catLower = rawCategory.lowercase()
+                if (catLower.contains("مكتب") || catLower.contains("قرطاس") || catLower.contains("كتب") ||
+                    catLower.contains("stationery") || catLower.contains("office") || catLower.contains("book") ||
+                    catLower.contains("supplies")
+                ) {
+                    CatalogType.PRODUCT
+                } else {
+                    CatalogType.MEAL
+                }
+            }
+        }
+
         val status = firstString(row, "status").orEmpty().lowercase()
         val inStock = firstBoolean(row, "in_stock", "is_available", "available", "is_active")
         val isAvailable = when {
@@ -204,17 +218,25 @@ object SupabaseRecordMapper {
             else -> true
         }
 
-        val price = firstDouble(row, "price", "cost", "amount")
-        val discounted = firstDouble(row, "discounted_price", "promo_price")
-            ?.takeIf { price == null || it < price }
+        val rawPrice = firstDouble(row, "price", "unit_price", "cost", "amount")
+        val oldPrice = firstDouble(row, "old_price", "original_price", "compare_at_price", "regular_price")
+        val explicitDiscounted = firstDouble(row, "discounted_price", "promo_price", "offer_price", "sale_price")
+        val price: Double?
+        val discounted: Double?
+        if (oldPrice != null && rawPrice != null && oldPrice > rawPrice && rawPrice > 0.0) {
+            price = oldPrice
+            discounted = explicitDiscounted?.takeIf { it > 0.0 && it < oldPrice } ?: rawPrice
+        } else {
+            price = rawPrice ?: oldPrice
+            discounted = explicitDiscounted?.takeIf { price == null || (it > 0.0 && it < price) }
+        }
 
         return CatalogItem(
             id = "item:$rawId",
             type = mappedType,
             name = nameEn.ifBlank { nameAr },
             nameAr = nameAr,
-            category = categoryId.takeIf { it.isNotBlank() }?.let { categoryNameById[it] }
-                ?: firstString(row, "category", "category_name", "tag").orEmpty(),
+            category = rawCategory,
             categoryId = categoryId,
             description = firstString(row, "description_ar", "description_en", "description", "desc", "details").orEmpty(),
             price = price,
@@ -222,7 +244,7 @@ object SupabaseRecordMapper {
             countryCode = firstString(row, "country_code").orEmpty().uppercase().ifBlank { "KW" },
             currency = firstString(row, "currency", "currency_code").orEmpty().ifBlank { "KWD" },
             rating = firstDouble(row, "rating", "stars"),
-            imageUrl = firstString(row, "image_url", "image", "photo_url"),
+            imageUrl = firstString(row, "image_url", "image", "photo_url", "thumbnail", "thumbnail_url", "cover_url"),
             location = firstString(row, "area_en", "area_ar", "location").orEmpty(),
             parentName = storeNameById[storeId]
                 ?: firstString(row, "store_name", "restaurant_name").orEmpty(),

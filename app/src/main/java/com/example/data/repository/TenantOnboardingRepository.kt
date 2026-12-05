@@ -481,9 +481,14 @@ class TenantOnboardingRepository(
         )
         val total = parsed.candidates.size
         val available = parsed.candidates.count { it.draft.isAvailable }
+        val offerCount = parsed.offerCount
+        val categoryCount = parsed.categoryCount
         val dupCount = parsed.candidates.count { it.isDuplicate || it.duplicateWithinBatch }
         val sampleNames = parsed.candidates.take(3).joinToString(" · ") {
             if (preferArabic) it.draft.nameAr.ifBlank { it.draft.nameEn } else it.draft.nameEn.ifBlank { it.draft.nameAr }
+        }
+        val groupSummary = parsed.groupDescriptions.entries.take(3).joinToString(" · ") { (k, v) ->
+            "$k: $v"
         }
 
         val testResult = when {
@@ -504,13 +509,15 @@ class TenantOnboardingRepository(
                     httpCode = parsed.httpCode,
                     itemCount = 0,
                     availableCount = 0,
+                    offerCount = 0,
+                    categoryCount = 0,
                 )
             }
             else -> {
                 val msg = if (preferArabic) {
-                    "تم فحص الرابط بنجاح ✓ · $total منتج ($available متاح، $dupCount مكرر)"
+                    "تم فحص الرابط بنجاح ✓ · $total صنف ($available متاح، $offerCount عرض، $categoryCount تصنيف، $dupCount مكرر)"
                 } else {
-                    "Verified live library ✓ · $total products ($available available, $dupCount duplicates)"
+                    "Verified live library ✓ · $total items ($available available, $offerCount offers, $categoryCount categories, $dupCount duplicates)"
                 }
                 PosConnectionTestResult(
                     ok = true,
@@ -519,6 +526,9 @@ class TenantOnboardingRepository(
                     itemCount = total,
                     availableCount = available,
                     previewSummary = sampleNames,
+                    offerCount = offerCount,
+                    categoryCount = categoryCount,
+                    groupSummary = groupSummary,
                 )
             }
         }

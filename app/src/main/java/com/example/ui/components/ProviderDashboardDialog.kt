@@ -141,13 +141,15 @@ fun ProviderDashboardDialog(
     }
 
     val merchantItems = remember(catalog, dashboardState.localProducts, tenant) {
+        val localIds = dashboardState.localProducts.map { it.id }.toSet()
         val merged = (dashboardState.localProducts + catalog).distinctBy { it.id }
         val storeScope = tenant.posStoreId.ifBlank { tenant.id }
         val scoped = merged.filter { item ->
             item.type != CatalogType.RESTAURANT &&
                 item.type != CatalogType.STORE &&
                 (
-                    (storeScope.isNotBlank() && item.storeId == storeScope) ||
+                    item.id in localIds ||
+                        (storeScope.isNotBlank() && item.storeId == storeScope) ||
                         (tenant.businessName.isNotBlank() && item.parentName.contains(tenant.businessName, ignoreCase = true))
                     )
         }
@@ -423,6 +425,9 @@ fun ProviderDashboardDialog(
                                     importDialogInitialSource = CatalogImportSource.POS_URL
                                     onInspectPosCatalog(tenant.posProvider, tenant.posEndpointUrl, tenant.posStoreId, "")
                                 },
+                                merchantItems = merchantItems,
+                                groupDescriptions = (dashboardState.livePosCatalogPreview ?: tenantState.posCatalogPreview)
+                                    ?.groupDescriptions.orEmpty(),
                             )
 
                             ProviderDashboardTab.PRODUCTS_OFFERS -> ProviderProductsOffersSection(

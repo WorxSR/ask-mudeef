@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import com.example.data.model.BatchCatalogPublishSummary
+import com.example.data.model.BusinessType
 import com.example.data.model.CatalogImportCandidate
 import com.example.data.model.CatalogItem
 import com.example.data.model.CatalogType
@@ -255,7 +256,15 @@ class TenantDashboardRepository(
             ?.takeIf { it.isNotBlank() }
 
         val id = rawExistingId ?: UUID.randomUUID().toString()
-        val mappedType = if (draft.isService) CatalogType.SERVICE else CatalogType.MEAL
+        val mappedType = when {
+            draft.isService -> CatalogType.SERVICE
+            draft.itemType != null -> draft.itemType
+            else -> when (tenant.businessType) {
+                BusinessType.STORE -> CatalogType.PRODUCT
+                BusinessType.SERVICE -> CatalogType.SERVICE
+                BusinessType.RESTAURANT, BusinessType.CAFE -> CatalogType.MEAL
+            }
+        }
         val currency = when (tenant.countryCode.uppercase()) {
             "SA" -> "SAR"
             "AE" -> "AED"
@@ -274,17 +283,24 @@ class TenantDashboardRepository(
             else -> matchedExisting?.stockLabel.orEmpty()
         }
         val resolvedSku = draft.externalSku.trim().ifBlank { matchedExisting?.externalSku.orEmpty() }
+        val resolvedImageUrl = draft.imageUrl.trim()
+            .ifBlank { matchedExisting?.imageUrl.orEmpty() }
+            .ifBlank { null }
+        val resolvedDescription = draft.description.ifBlank {
+            draft.groupDescription.ifBlank { matchedExisting?.description.orEmpty() }
+        }
         val localItem = CatalogItem(
             id = "item:$id",
             type = mappedType,
             name = draft.nameEn.ifBlank { draft.nameAr },
             nameAr = draft.nameAr.ifBlank { draft.nameEn },
             category = draft.category.ifBlank { matchedExisting?.category.orEmpty() },
-            description = draft.description.ifBlank { matchedExisting?.description.orEmpty() },
+            description = resolvedDescription,
             price = draft.price,
             discountedPrice = draft.discountedPrice?.takeIf { it > 0.0 && it < draft.price },
             countryCode = tenant.countryCode,
             currency = currency,
+            imageUrl = resolvedImageUrl,
             parentName = tenant.businessName,
             storeId = tenant.posStoreId.ifBlank { tenant.id },
             externalSku = resolvedSku,
@@ -298,7 +314,7 @@ class TenantDashboardRepository(
             withContext(Dispatchers.IO) {
                 val api = apiServiceFactory(creds)
                 val bearer = user.accessToken.takeIf { it.isNotBlank() }?.let { "Bearer $it" }
-                val basePayload = buildMap<String, Any?> {
+                val minimalPayload = buildMap<String, Any?> {
                     if (rawExistingId != null) put("id", rawExistingId)
                     put("name_en", localItem.name)
                     put("name_ar", localItem.nameAr)
@@ -314,6 +330,10 @@ class TenantDashboardRepository(
                     if (localItem.storeId.isNotBlank()) put("store_id", localItem.storeId)
                     put("is_available", effectiveAvailable)
                     put("status", if (effectiveAvailable) "active" else "unavailable")
+                }
+                val basePayload = buildMap<String, Any?> {
+                    putAll(minimalPayload)
+                    if (!resolvedImageUrl.isNullOrBlank()) put("image_url", resolvedImageUrl)
                 }
                 val fullPayload = buildMap<String, Any?> {
                     putAll(basePayload)
@@ -332,6 +352,19 @@ class TenantDashboardRepository(
                     res = api.upsertRow(
                         tableName = "items",
                         payload = basePayload,
+                        authorization = bearer,
+                        onConflict = conflictCol,
+                    )
+                }
+                if (!res.isSuccessful && res.code() == 400) {
+                    val safePayload = if (mappedType == CatalogType.PRODUCT) {
+                        minimalPayload + ("type" to CatalogType.SERVICE.code)
+                    } else {
+                        minimalPayload
+                    }
+                    res = api.upsertRow(
+                        tableName = "items",
+                        payload = safePayload,
                         authorization = bearer,
                         onConflict = conflictCol,
                     )

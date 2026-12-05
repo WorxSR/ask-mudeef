@@ -12,6 +12,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
+import com.example.data.model.BusinessType
 import com.example.data.model.CatalogImportCandidate
 import com.example.data.model.CatalogImportSource
 import com.example.data.model.CatalogItem
@@ -26,7 +27,9 @@ import com.example.data.repository.PlaceholderSmartChatRepository
 import com.example.data.repository.TenantDashboardRepository
 import com.example.data.repository.TenantOnboardingRepository
 import com.example.data.util.CatalogImportParser
+import com.example.ui.ProviderDashboardUiState
 import com.example.ui.components.CatalogImportReviewDialog
+import com.example.ui.components.ProviderOverviewSection
 import com.example.ui.components.ProviderProductsOffersSection
 import com.example.ui.theme.MudeefTheme
 import kotlinx.coroutines.runBlocking
@@ -431,6 +434,203 @@ class MudeefCatalogImportAndStockTest {
         composeRule.onNodeWithTag("merchant_item_avail_switch_item:p2").performScrollTo().performClick()
         assertEquals("item:p2", toggledItemId)
         assertEquals(true, toggledTarget)
+    }
+
+    @Test
+    fun `grouped stationery json preserves group descriptions image urls offers and non-meal type`() = runBlocking {
+        val libraryJson = """
+            {
+              "store": { "name_ar": "مكتبة المعرفة", "business_type": "store" },
+              "groups": [
+                {
+                  "name_ar": "أدوات مكتبية",
+                  "name_en": "Office Stationery",
+                  "description": "مستلزمات المكتب والدراسة عالية الجودة",
+                  "items": [
+                    {
+                      "sku": "STN-01",
+                      "name_ar": "دفتر سلك فاخر A4",
+                      "name_en": "A4 Spiral Notebook",
+                      "price": 2.500,
+                      "old_price": 3.250,
+                      "image": { "url": "/images/notebook.png" },
+                      "stock": 25
+                    },
+                    {
+                      "sku": "STN-02",
+                      "name_ar": "طقم أقلام حبر جاف",
+                      "name_en": "Ballpoint Pen Set",
+                      "price": 1.800,
+                      "image_url": "https://cdn.library.example/pens.jpg",
+                      "description": "عبوة 12 قلم أزرق",
+                      "stock": 12
+                    }
+                  ]
+                }
+              ],
+              "offers": [
+                {
+                  "sku": "OFF-01",
+                  "name_ar": "حقيبة مدرسية كاملة",
+                  "name_en": "School Backpack Bundle",
+                  "category": "حقائب ومستلزمات",
+                  "price": 12.000,
+                  "discounted_price": 8.500,
+                  "images": ["https://cdn.library.example/bag.jpg"],
+                  "stock": 5
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val onboardingRepo = TenantOnboardingRepository(
+            credentialsProvider = { SupabaseCredentials("https://example.supabase.co", "anon") },
+            posBodyFetcher = { _, _, _, _ -> Triple(200, "OK", libraryJson) },
+        )
+
+        val (testResult, parseResult) = onboardingRepo.inspectPosLibraryCatalog(
+            provider = "Custom REST API",
+            baseUrl = "https://library.example.com/api/catalog.json",
+            branchId = "main",
+            apiKey = null,
+            preferArabic = true,
+        )
+
+        assertTrue(testResult.ok)
+        assertEquals(3, testResult.itemCount)
+        assertEquals(2, testResult.offerCount)
+        assertEquals(2, testResult.categoryCount)
+        assertTrue(testResult.groupSummary.contains("مستلزمات المكتب والدراسة"))
+
+        assertEquals(3, parseResult.candidates.size)
+        val first = parseResult.candidates[0].draft
+        assertEquals("أدوات مكتبية", first.category)
+        assertEquals("مستلزمات المكتب والدراسة عالية الجودة", first.groupDescription)
+        assertTrue(first.description.contains("مستلزمات المكتب والدراسة"))
+        assertEquals("https://library.example.com/images/notebook.png", first.imageUrl)
+        assertEquals(3.250, first.price, 0.001)
+        assertEquals(2.500, first.discountedPrice ?: 0.0, 0.001)
+        assertEquals(CatalogType.PRODUCT, first.itemType)
+        assertFalse(first.isService)
+
+        val second = parseResult.candidates[1].draft
+        assertEquals("https://cdn.library.example/pens.jpg", second.imageUrl)
+        assertTrue(second.description.contains("عبوة 12 قلم أزرق"))
+        assertTrue(second.description.contains("مستلزمات المكتب والدراسة"))
+        assertEquals(CatalogType.PRODUCT, second.itemType)
+
+        val third = parseResult.candidates[2].draft
+        assertEquals("https://cdn.library.example/bag.jpg", third.imageUrl)
+        assertEquals(8.500, third.discountedPrice ?: 0.0, 0.001)
+        assertEquals(CatalogType.PRODUCT, third.itemType)
+
+        // Publish into TenantDashboardRepository and verify image_url and PRODUCT type persist
+        val capturedPayloads = mutableListOf<Map<String, Any?>>()
+        val fakeApi = object : SupabaseApiService {
+            override suspend fun fetchTable(tableName: String, select: String, limit: Int) =
+                Response.success(emptyList<Map<String, Any?>>())
+            override suspend fun callRpc(functionName: String, payload: Map<String, Any?>, authorization: String?) =
+                Response.success<Any?>(null)
+            override suspend fun queryTable(tableName: String, select: String, limit: Int, filters: Map<String, String>, authorization: String?) =
+                Response.success(emptyList<Map<String, Any?>>())
+            override suspend fun createOrder(payload: Map<String, Any?>, authorization: String?) =
+                Response.success(emptyList<Map<String, Any?>>())
+            override suspend fun upsertRow(tableName: String, payload: Map<String, Any?>, authorization: String?, onConflict: String?): Response<List<Map<String, Any?>>> {
+                capturedPayloads += payload
+                return Response.success(listOf(payload + ("id" to "item-lib-${capturedPayloads.size}")))
+            }
+        }
+        val dashRepo = TenantDashboardRepository(
+            credentialsProvider = { SupabaseCredentials("https://example.supabase.co", "anon") },
+            apiServiceFactory = { fakeApi },
+        )
+        val storeTenant = TenantRecord(
+            id = "tenant-lib",
+            posStoreId = "store-lib",
+            businessType = BusinessType.STORE,
+            businessName = "مكتبة المعرفة",
+            countryCode = "KW",
+        )
+        val batch = dashRepo.upsertMerchantItemsBatch(
+            tenant = storeTenant,
+            candidates = parseResult.candidates,
+            duplicateResolution = DuplicateResolution.UPDATE_EXISTING,
+            user = UserSession(userId = "u-lib", email = "lib@mudeef.kw", accessToken = "jwt"),
+            existingItems = emptyList(),
+            preferArabic = true,
+        )
+        assertEquals(3, batch.publishedItems.size)
+        assertTrue(batch.publishedItems.all { it.type == CatalogType.PRODUCT })
+        assertEquals("https://library.example.com/images/notebook.png", batch.publishedItems[0].imageUrl)
+        assertEquals("https://library.example.com/images/notebook.png", capturedPayloads[0]["image_url"])
+        assertEquals("product", capturedPayloads[0]["type"])
+    }
+
+    @Test
+    fun `stationery provider overview and products ui show summary images group description and product badge instead of meal`() {
+        val tenant = TenantRecord(
+            id = "t-lib",
+            posStoreId = "s-lib",
+            businessType = BusinessType.STORE,
+            businessName = "مكتبة المعرفة",
+            posEndpointUrl = "https://library.example.com/catalog.json",
+            countryCode = "KW",
+        )
+        val items = listOf(
+            CatalogItem(
+                id = "item:stn-1",
+                type = CatalogType.PRODUCT,
+                name = "A4 Notebook",
+                nameAr = "دفتر سلك A4",
+                category = "أدوات مكتبية",
+                description = "مستلزمات المكتب والدراسة",
+                price = 3.000,
+                discountedPrice = 2.250,
+                currency = "KWD",
+                imageUrl = "https://cdn.library.example/notebook.jpg",
+                storeId = "s-lib",
+                isAvailable = true,
+            ),
+        )
+
+        composeRule.setContent {
+            MudeefTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    ProviderOverviewSection(
+                        tenant = tenant,
+                        activeCountry = CountrySetting.kuwaitDefault(),
+                        preferArabic = true,
+                        dashboardState = ProviderDashboardUiState(),
+                        productCount = items.size,
+                        offerCount = items.count { it.hasDiscount },
+                        isTestingPos = false,
+                        posTestResult = null,
+                        onTestPosConnection = {},
+                        onSyncCatalog = {},
+                        onEditSetup = {},
+                        merchantItems = items,
+                        groupDescriptions = mapOf("أدوات مكتبية" to "مستلزمات المكتب والدراسة"),
+                    )
+                    ProviderProductsOffersSection(
+                        tenant = tenant,
+                        activeCountry = CountrySetting.kuwaitDefault(),
+                        preferArabic = true,
+                        merchantItems = items,
+                        isSavingItem = false,
+                        onAddProductOrOffer = {},
+                        onToggleAvailability = { _, _ -> },
+                        onOpenBulkImport = {},
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("provider_catalog_sync_summary_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("العروض الخاصة (1)").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("merchant_item_image_item:stn-1").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("منتج").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("مستلزمات المكتب والدراسة").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("وجبة").assertDoesNotExist()
     }
 
     private fun buildMinimalXlsx(

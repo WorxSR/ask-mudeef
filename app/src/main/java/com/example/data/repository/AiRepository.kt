@@ -1258,9 +1258,9 @@ class PlaceholderSmartChatRepository(
 
             val typeMatches = !anyTypeFilter ||
                 (wantsRestaurant && item.type == CatalogType.RESTAURANT) ||
-                (wantsStore && (item.type == CatalogType.STORE || item.type == CatalogType.SERVICE)) ||
+                (wantsStore && (item.type == CatalogType.STORE || item.type == CatalogType.SERVICE || item.type == CatalogType.PRODUCT)) ||
                 (wantsMeal && item.type == CatalogType.MEAL) ||
-                (wantsService && (item.type == CatalogType.SERVICE || item.type == CatalogType.STORE))
+                (wantsService && (item.type == CatalogType.SERVICE || item.type == CatalogType.STORE || item.type == CatalogType.PRODUCT))
 
             if (!typeMatches) return@mapNotNull null
 

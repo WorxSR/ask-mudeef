@@ -72,11 +72,12 @@ fun ItemDetailSheet(
     val isIkeaProduct = item.id.startsWith("ikea_")
     val isOrderable = item.id.startsWith("item:") ||
         isIkeaProduct ||
+        item.type == CatalogType.PRODUCT ||
         item.type == CatalogType.MEAL ||
         item.type == CatalogType.SERVICE
 
     val typeLabel = when {
-        isIkeaProduct -> stringResource(R.string.badge_product)
+        item.type == CatalogType.PRODUCT || isIkeaProduct -> stringResource(R.string.badge_product)
         item.type == CatalogType.RESTAURANT -> stringResource(R.string.badge_restaurant)
         item.type == CatalogType.STORE -> stringResource(R.string.badge_store)
         item.type == CatalogType.MEAL -> stringResource(R.string.badge_meal)

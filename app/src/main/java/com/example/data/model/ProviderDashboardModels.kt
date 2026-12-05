@@ -161,6 +161,9 @@ data class TenantProductDraft(
     val externalSku: String = "",
     val stockQty: Int? = null,
     val isAvailable: Boolean = true,
+    val imageUrl: String = "",
+    val itemType: CatalogType? = null,
+    val groupDescription: String = "",
 )
 
 enum class CatalogImportSource {
@@ -194,6 +197,10 @@ data class CatalogImportParseResult(
     val detectedFormat: String = "",
     val httpCode: Int? = null,
     val httpError: String? = null,
+    val categoryCount: Int = 0,
+    val offerCount: Int = 0,
+    val groupDescriptions: Map<String, String> = emptyMap(),
+    val detectedBusinessType: String? = null,
 )
 
 data class BatchCatalogPublishSummary(

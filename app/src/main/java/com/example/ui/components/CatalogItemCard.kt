@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.LocalFireDepartment
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Restaurant
@@ -68,11 +69,12 @@ fun CatalogItemCard(
     val isIkeaProduct = item.id.startsWith("ikea_")
     val isOrderableItem = item.id.startsWith("item:") ||
         isIkeaProduct ||
+        item.type == CatalogType.PRODUCT ||
         item.type == CatalogType.MEAL ||
         item.type == CatalogType.SERVICE
 
     val typeLabel = when {
-        isIkeaProduct -> stringResource(R.string.badge_product)
+        item.type == CatalogType.PRODUCT || isIkeaProduct -> stringResource(R.string.badge_product)
         item.type == CatalogType.RESTAURANT -> stringResource(R.string.badge_restaurant)
         item.type == CatalogType.STORE -> stringResource(R.string.badge_store)
         item.type == CatalogType.MEAL -> stringResource(R.string.badge_meal)
@@ -81,6 +83,7 @@ fun CatalogItemCard(
     val typeIcon = when (item.type) {
         CatalogType.RESTAURANT -> Icons.Outlined.Storefront
         CatalogType.STORE -> Icons.Outlined.Storefront
+        CatalogType.PRODUCT -> Icons.Outlined.Inventory2
         CatalogType.MEAL -> Icons.Outlined.Restaurant
         CatalogType.SERVICE -> Icons.Outlined.RoomService
     }

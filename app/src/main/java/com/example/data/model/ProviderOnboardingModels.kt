@@ -445,4 +445,7 @@ data class PosConnectionTestResult(
     val itemCount: Int? = null,
     val availableCount: Int? = null,
     val previewSummary: String = "",
+    val offerCount: Int? = null,
+    val categoryCount: Int? = null,
+    val groupSummary: String = "",
 )

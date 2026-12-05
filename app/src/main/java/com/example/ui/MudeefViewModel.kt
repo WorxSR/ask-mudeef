@@ -434,7 +434,7 @@ class MudeefViewModel(
                 CatalogFilter.ALL -> true
                 CatalogFilter.RESTAURANTS -> item.type == CatalogType.RESTAURANT
                 CatalogFilter.MEALS -> item.type == CatalogType.MEAL
-                CatalogFilter.SERVICES -> item.type == CatalogType.SERVICE || item.type == CatalogType.STORE
+                CatalogFilter.SERVICES -> item.type == CatalogType.SERVICE || item.type == CatalogType.STORE || item.type == CatalogType.PRODUCT
             }
             val matchesAvail = item.isAvailable && (!params.availableOnly || item.isAvailable)
             val matchesQuery = if (q.isEmpty()) {
@@ -894,16 +894,100 @@ class MudeefViewModel(
 
     fun syncProviderCatalog() {
         val arabic = isArabic.value
+        val tenant = tenantOnboardingState.value.existingTenant
+        val user = authRepository.currentUser.value
         viewModelScope.launch {
-            providerDashboardState.value = providerDashboardState.value.copy(isSyncingCatalog = true)
-            val res = repository.syncFromSupabase()
             providerDashboardState.value = providerDashboardState.value.copy(
-                isSyncingCatalog = false,
-                actionMessage = if (res.isSuccess) {
-                    if (arabic) "تمت مزامنة المنتجات والعروض والبيانات الحية ✓" else "Products, offers & catalog synced ✓"
+                isSyncingCatalog = true,
+                actionMessage = null,
+            )
+            val res = repository.syncFromSupabase()
+
+            val endpointUrl = tenant?.posEndpointUrl?.trim().orEmpty()
+            val isDefaultPlaceholderUrl = endpointUrl.contains("your-pos.com", ignoreCase = true) ||
+                endpointUrl.contains("your-store.com", ignoreCase = true) ||
+                endpointUrl.contains("api.foodics.dev", ignoreCase = true) ||
+                endpointUrl.contains("connect.squareup.com", ignoreCase = true) ||
+                endpointUrl.contains("api.lightspeedapp.com", ignoreCase = true) ||
+                endpointUrl.contains("api.odoo.com", ignoreCase = true) ||
+                endpointUrl.contains("shopify.com/admin", ignoreCase = true)
+            val shouldPullPosUrl = tenant != null &&
+                (endpointUrl.startsWith("http://", ignoreCase = true) ||
+                    endpointUrl.startsWith("https://", ignoreCase = true)) &&
+                !isDefaultPlaceholderUrl
+
+            var finalActionMessage: String? = null
+            if (shouldPullPosUrl && tenant != null) {
+                val existingItems = currentMerchantCatalogItems(tenant)
+                val (testRes, parseRes) = tenantRepository.inspectPosLibraryCatalog(
+                    provider = tenant.posProvider,
+                    baseUrl = endpointUrl,
+                    branchId = tenant.posStoreId,
+                    apiKey = null,
+                    existingItems = existingItems,
+                    duplicateResolution = DuplicateResolution.UPDATE_EXISTING,
+                    preferArabic = arabic,
+                )
+                tenantOnboardingState.value = tenantOnboardingState.value.copy(
+                    posTestResult = testRes,
+                    posCatalogPreview = parseRes,
+                )
+                if (parseRes.candidates.isNotEmpty()) {
+                    val publishCandidates = parseRes.candidates.map { cand ->
+                        if (cand.duplicateWithinBatch) cand else cand.copy(selected = true)
+                    }
+                    val batchSummary = dashboardRepository.upsertMerchantItemsBatch(
+                        tenant = tenant,
+                        candidates = publishCandidates,
+                        duplicateResolution = DuplicateResolution.UPDATE_EXISTING,
+                        user = user,
+                        existingItems = existingItems,
+                        preferArabic = arabic,
+                    )
+                    if (batchSummary.publishedItems.isNotEmpty()) {
+                        repository.upsertExternalCatalogItems(batchSummary.publishedItems)
+                    }
+                    val publishedIds = batchSummary.publishedItems.map { it.id }.toSet()
+                    val nextLocal = batchSummary.publishedItems +
+                        providerDashboardState.value.localProducts.filterNot { it.id in publishedIds }
+                    val syncedOffers = batchSummary.publishedItems.count { it.hasDiscount }
+                    val syncedCategories = batchSummary.publishedItems.mapNotNull {
+                        it.category.trim().takeIf { c -> c.isNotBlank() }?.lowercase()
+                    }.distinct().size
+                    providerDashboardState.value = providerDashboardState.value.copy(
+                        localProducts = nextLocal,
+                        livePosCatalogPreview = parseRes,
+                    )
+                    finalActionMessage = if (arabic) {
+                        "تمت مزامنة رابط المكتبة ✓ · ${batchSummary.publishedItems.size} صنف ($syncedOffers عرض، $syncedCategories تصنيف)"
+                    } else {
+                        "Library URL synced ✓ · ${batchSummary.publishedItems.size} items ($syncedOffers offers, $syncedCategories categories)"
+                    }
+                } else {
+                    providerDashboardState.value = providerDashboardState.value.copy(
+                        livePosCatalogPreview = parseRes,
+                    )
+                    finalActionMessage = testRes.message
+                }
+            }
+
+            if (finalActionMessage == null) {
+                finalActionMessage = if (res.isSuccess) {
+                    val currentCount = currentMerchantCatalogItems(tenant).size
+                    val offerCount = currentMerchantCatalogItems(tenant).count { it.hasDiscount }
+                    if (arabic) {
+                        "تمت مزامنة المنتجات والعروض والبيانات الحية ✓ ($currentCount صنف · $offerCount عرض)"
+                    } else {
+                        "Products, offers & catalog synced ✓ ($currentCount items · $offerCount offers)"
+                    }
                 } else {
                     if (arabic) "تعذر إتمام المزامنة حالياً" else "Unable to complete sync right now"
-                },
+                }
+            }
+
+            providerDashboardState.value = providerDashboardState.value.copy(
+                isSyncingCatalog = false,
+                actionMessage = finalActionMessage,
             )
         }
     }
@@ -983,14 +1067,17 @@ class MudeefViewModel(
     }
 
     private fun currentMerchantCatalogItems(tenant: TenantRecord?): List<CatalogItem> {
-        val merged = (providerDashboardState.value.localProducts + uiState.value.catalog).distinctBy { it.id }
+        val localItems = providerDashboardState.value.localProducts
+        val localIds = localItems.map { it.id }.toSet()
+        val merged = (localItems + uiState.value.catalog).distinctBy { it.id }
         if (tenant == null) return merged.filter { it.type != CatalogType.RESTAURANT && it.type != CatalogType.STORE }
         val storeScope = tenant.posStoreId.ifBlank { tenant.id }
         return merged.filter { item ->
             item.type != CatalogType.RESTAURANT &&
                 item.type != CatalogType.STORE &&
                 (
-                    (storeScope.isNotBlank() && item.storeId == storeScope) ||
+                    item.id in localIds ||
+                        (storeScope.isNotBlank() && item.storeId == storeScope) ||
                         (tenant.businessName.isNotBlank() && item.parentName.contains(tenant.businessName, ignoreCase = true))
                     )
         }

@@ -4,6 +4,7 @@ import com.example.data.model.CatalogImportCandidate
 import com.example.data.model.CatalogImportParseResult
 import com.example.data.model.CatalogImportSource
 import com.example.data.model.CatalogItem
+import com.example.data.model.CatalogType
 import com.example.data.model.DuplicateResolution
 import com.example.data.model.TenantProductDraft
 import org.json.JSONArray
@@ -11,11 +12,13 @@ import org.json.JSONObject
 import org.w3c.dom.Element
 import org.w3c.dom.Node
 import java.io.ByteArrayInputStream
+import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.UUID
 import java.util.zip.ZipInputStream
 import javax.xml.parsers.DocumentBuilderFactory
+import kotlin.math.roundToLong
 
 object CatalogImportParser {
 
@@ -144,17 +147,17 @@ object CatalogImportParser {
         preferArabic: Boolean = true,
     ): CatalogImportParseResult {
         val raw = jsonText.removePrefix("\uFEFF").trim()
-        val array = extractJsonArray(raw)
-        if (array == null) {
+        val extraction = extractJsonRecords(raw)
+        if (extraction == null) {
             return CatalogImportParseResult(
                 source = source,
                 sourceLabel = sourceLabel,
                 detectedFormat = "JSON",
                 errors = listOf(
                     if (preferArabic) {
-                        "تعذر قراءة JSON كمصفوفة منتجات (تأكد من وجود [...] أو items / products / data)."
+                        "تعذر قراءة JSON كمصفوفة منتجات أو مجموعات (تأكد من وجود [...] أو groups / categories / items / products / offers)."
                     } else {
-                        "Could not find a product array in JSON (expected [...] or items / products / data)."
+                        "Could not find products or groups in JSON (expected [...] or groups / categories / items / products / offers)."
                     },
                 ),
             )
@@ -163,17 +166,17 @@ object CatalogImportParser {
         val parsedDrafts = mutableListOf<Pair<Int, TenantProductDraft>>()
         val errors = mutableListOf<String>()
 
-        for (i in 0 until array.length()) {
-            val obj = array.optJSONObject(i)
-            if (obj == null) {
-                errors += if (preferArabic) "صف #${i + 1}: ليس كائن JSON صالح." else "Row #${i + 1}: not a JSON object."
-                continue
-            }
-            val map = jsonObjectToMap(obj)
-            val result = mapRecordToDraft(map, rowNumber = i + 1, preferArabic = preferArabic)
+        extraction.records.forEachIndexed { idx, map ->
+            val result = mapRecordToDraft(
+                map = map,
+                rowNumber = idx + 1,
+                preferArabic = preferArabic,
+                sourceLabel = sourceLabel,
+                defaultBusinessTypeHint = extraction.detectedBusinessType,
+            )
             result.fold(
-                onSuccess = { parsedDrafts += (i + 1) to it },
-                onFailure = { err -> errors += err.message ?: "Row #${i + 1} error" },
+                onSuccess = { parsedDrafts += (idx + 1) to it },
+                onFailure = { err -> errors += err.message ?: "Row #${idx + 1} error" },
             )
         }
 
@@ -182,14 +185,25 @@ object CatalogImportParser {
             existingItems = existingItems,
             duplicateResolution = duplicateResolution,
         )
+        val distinctCategories = candidates.mapNotNull { cand ->
+            cand.draft.category.trim().takeIf { it.isNotBlank() }?.let(::normalizeKey)
+        }.distinct().size
+        val offerCount = candidates.count {
+            val disc = it.draft.discountedPrice
+            disc != null && disc > 0.0 && disc < it.draft.price
+        }
 
         return CatalogImportParseResult(
             source = source,
             sourceLabel = sourceLabel,
             candidates = candidates,
             errors = errors,
-            totalRowsRead = array.length(),
+            totalRowsRead = extraction.records.size,
             detectedFormat = "JSON",
+            categoryCount = maxOf(distinctCategories, extraction.groupDescriptions.size),
+            offerCount = offerCount,
+            groupDescriptions = extraction.groupDescriptions,
+            detectedBusinessType = extraction.detectedBusinessType,
         )
     }
 
@@ -488,7 +502,7 @@ object CatalogImportParser {
                     }
                 }
             } else {
-                // Positional fallback: name, price, category, sku, offer_price, stock, description
+                // Positional fallback: name, price, category, sku, offer_price, stock, description, image_url
                 buildMap<String, Any?> {
                     cells.getOrNull(0)?.trim()?.takeIf { it.isNotBlank() }?.let { first ->
                         if (first.any { ch -> ch in '\u0600'..'\u06FF' }) put("name_ar", first) else put("name_en", first)
@@ -499,10 +513,16 @@ object CatalogImportParser {
                     cells.getOrNull(4)?.trim()?.takeIf { it.isNotBlank() }?.let { put("discounted_price", it) }
                     cells.getOrNull(5)?.trim()?.takeIf { it.isNotBlank() }?.let { put("stock", it) }
                     cells.getOrNull(6)?.trim()?.takeIf { it.isNotBlank() }?.let { put("description", it) }
+                    cells.getOrNull(7)?.trim()?.takeIf { it.isNotBlank() }?.let { put("image_url", it) }
                 }
             }
 
-            mapRecordToDraft(rowMap, rowNumber = idx + startRowNum, preferArabic = preferArabic).fold(
+            mapRecordToDraft(
+                map = rowMap,
+                rowNumber = idx + startRowNum,
+                preferArabic = preferArabic,
+                sourceLabel = sourceLabel,
+            ).fold(
                 onSuccess = { parsedDrafts += (idx + startRowNum) to it },
                 onFailure = { err -> errors += err.message ?: "Row #${idx + startRowNum} error" },
             )
@@ -513,6 +533,13 @@ object CatalogImportParser {
             existingItems = existingItems,
             duplicateResolution = duplicateResolution,
         )
+        val distinctCategories = candidates.mapNotNull { cand ->
+            cand.draft.category.trim().takeIf { it.isNotBlank() }?.let(::normalizeKey)
+        }.distinct().size
+        val offerCount = candidates.count {
+            val disc = it.draft.discountedPrice
+            disc != null && disc > 0.0 && disc < it.draft.price
+        }
 
         return CatalogImportParseResult(
             source = source,
@@ -521,6 +548,8 @@ object CatalogImportParser {
             errors = errors,
             totalRowsRead = dataRows.size,
             detectedFormat = detectedFormat,
+            categoryCount = distinctCategories,
+            offerCount = offerCount,
         )
     }
 
@@ -534,14 +563,18 @@ object CatalogImportParser {
             "name en", "title en", "english name", "الاسم بالانجليزيه", "الاسم انجليزي", "name", "title", "product", "product name", "item", "item name", "الاسم", "اسم المنتج", "اسم الصنف", "الصنف", "المنتج" -> {
                 if (h in setOf("الاسم", "اسم المنتج", "اسم الصنف", "الصنف", "المنتج")) "name_auto_ar" else "name_en"
             }
-            "category", "category name", "category ar", "group", "section", "التصنيف", "القسم", "الفئه" -> "category"
+            "category", "category name", "category ar", "group", "group name", "section", "التصنيف", "القسم", "الفئه", "المجموعه" -> "category"
+            "group description", "category description", "وصف المجموعه", "وصف التصنيف" -> "group_description"
             "price", "unit price", "regular price", "cost", "amount", "السعر", "سعر البيع" -> "price"
-            "discounted price", "offer price", "sale price", "promo price", "discount price", "سعر العرض", "سعر الخصم", "العرض" -> "discounted_price"
+            "old price", "original price", "compare at price", "before price", "السعر الاصلي", "السعر قبل الخصم" -> "old_price"
+            "discounted price", "offer price", "sale price", "promo price", "discount price", "special price", "سعر العرض", "سعر الخصم", "العرض" -> "discounted_price"
+            "discount percent", "discount percentage", "discount", "نسبه الخصم" -> "discount_percent"
             "sku", "external sku", "barcode", "code", "item code", "product code", "الباركود", "رمز الصنف", "الكود" -> "external_sku"
             "stock", "stock qty", "qty", "quantity", "inventory", "الكميه", "المخزون", "الرصيد" -> "stock"
             "available", "is available", "in stock", "is active", "active", "enabled", "status", "متاح", "متوفر", "الحاله", "تفعيل" -> "is_available"
             "description", "description ar", "description en", "desc", "details", "الوصف", "التفاصيل" -> "description"
-            "type", "item type", "offering kind", "is service", "النوع", "نوع الصنف" -> "type"
+            "image", "image url", "imageurl", "img", "photo", "photo url", "thumbnail", "picture", "cover", "cover url", "الصوره", "صوره", "رابط الصوره" -> "image_url"
+            "type", "item type", "offering kind", "kind", "is service", "النوع", "نوع الصنف" -> "type"
             else -> null
         }
     }
@@ -550,12 +583,14 @@ object CatalogImportParser {
         map: Map<String, Any?>,
         rowNumber: Int,
         preferArabic: Boolean,
+        sourceLabel: String = "",
+        defaultBusinessTypeHint: String? = null,
     ): Result<TenantProductDraft> {
         val lowered = map.entries.associate { (k, v) -> normalizeKey(k).replace(' ', '_') to v }
 
         val rawNameAr = firstNonBlank(
             lowered,
-            "name_ar", "title_ar", "arabic_name", "name_auto_ar", "الاسم_بالعربيه", "الاسم_عربي", "اسم_الصنف", "الاسم",
+            "name_ar", "title_ar", "arabic_name", "name_auto_ar", "الاسم_بالعربيه", "الاسم_عربي", "اسم_الصنف", "اسم_المنتج", "الاسم",
         )
         val rawNameEn = firstNonBlank(
             lowered,
@@ -574,8 +609,58 @@ object CatalogImportParser {
             )
         }
 
-        val price = parseDouble(lowered, "price", "unit_price", "regular_price", "cost", "amount", "السعر")
-        if (price == null || price <= 0.0) {
+        val currentPrice = parseDouble(
+            lowered,
+            "price", "unit_price", "amount", "cost", "السعر", "سعر_البيع",
+        )
+        val oldOrRegularPrice = parseDouble(
+            lowered,
+            "old_price", "original_price", "compare_at_price", "regular_price", "before_price",
+            "السعر_الاصلي", "السعر_قبل_الخصم",
+        )
+        val explicitOfferRaw = parseDouble(
+            lowered,
+            "discounted_price", "offer_price", "sale_price", "promo_price", "discount_price",
+            "special_price", "سعر_العرض", "سعر_الخصم", "بعد_الخصم",
+        )
+        val discountPercent = parseDouble(
+            lowered,
+            "discount_percent", "discount_percentage", "discount", "offer_discount", "نسبه_الخصم",
+        )?.takeIf { it > 0.0 && it < 100.0 }
+
+        val resolvedBasePrice: Double?
+        val resolvedOfferPrice: Double?
+        when {
+            oldOrRegularPrice != null && oldOrRegularPrice > 0.0 &&
+                currentPrice != null && currentPrice > 0.0 && currentPrice < oldOrRegularPrice -> {
+                resolvedBasePrice = oldOrRegularPrice
+                resolvedOfferPrice = explicitOfferRaw?.takeIf { it > 0.0 && it < oldOrRegularPrice } ?: currentPrice
+            }
+            currentPrice != null && currentPrice > 0.0 -> {
+                resolvedBasePrice = currentPrice
+                val pctOffer = discountPercent?.let { pct ->
+                    ((currentPrice * (1.0 - pct / 100.0)) * 1000.0).roundToLong() / 1000.0
+                }
+                resolvedOfferPrice = (explicitOfferRaw ?: pctOffer)?.takeIf { it > 0.0 && it < currentPrice }
+            }
+            oldOrRegularPrice != null && oldOrRegularPrice > 0.0 -> {
+                resolvedBasePrice = oldOrRegularPrice
+                val pctOffer = discountPercent?.let { pct ->
+                    ((oldOrRegularPrice * (1.0 - pct / 100.0)) * 1000.0).roundToLong() / 1000.0
+                }
+                resolvedOfferPrice = (explicitOfferRaw ?: pctOffer)?.takeIf { it > 0.0 && it < oldOrRegularPrice }
+            }
+            explicitOfferRaw != null && explicitOfferRaw > 0.0 -> {
+                resolvedBasePrice = explicitOfferRaw
+                resolvedOfferPrice = null
+            }
+            else -> {
+                resolvedBasePrice = null
+                resolvedOfferPrice = null
+            }
+        }
+
+        if (resolvedBasePrice == null || resolvedBasePrice <= 0.0) {
             return Result.failure(
                 IllegalArgumentException(
                     if (preferArabic) "سطر #$rowNumber ($nameEn): السعر غير صالح أو غير موجود." else "Row #$rowNumber ($nameEn): invalid or missing price.",
@@ -583,13 +668,51 @@ object CatalogImportParser {
             )
         }
 
-        val offerRaw = parseDouble(
+        val groupNameAr = firstNonBlank(lowered, "__group_name_ar", "group_name_ar", "category_ar")
+        val groupNameEn = firstNonBlank(lowered, "__group_name_en", "group_name_en", "category_en")
+        val fallbackGroupName = firstNonBlank(lowered, "__group_name", "group_name", "group", "section")
+        val itemCategory = firstNonBlank(
             lowered,
-            "discounted_price", "offer_price", "sale_price", "promo_price", "discount_price", "سعر_العرض",
+            "category", "category_name", "category_ar", "group", "section", "التصنيف", "القسم", "المجموعه",
         )
-        val offerPrice = offerRaw?.takeIf { it > 0.0 && it < price }
-        val category = firstNonBlank(lowered, "category", "category_name", "category_ar", "group", "section", "التصنيف")
-        val description = firstNonBlank(lowered, "description", "description_ar", "description_en", "desc", "details", "الوصف")
+        val category = itemCategory.ifBlank {
+            if (preferArabic) {
+                groupNameAr.ifBlank { fallbackGroupName.ifBlank { groupNameEn } }
+            } else {
+                groupNameEn.ifBlank { fallbackGroupName.ifBlank { groupNameAr } }
+            }
+        }
+
+        val groupDescription = firstNonBlank(
+            lowered,
+            "__group_description", "group_description", "category_description", "وصف_المجموعه", "وصف_التصنيف",
+        )
+        val itemDescription = firstNonBlank(
+            lowered,
+            "description_ar", "description_en", "description", "desc", "details", "summary", "الوصف", "التفاصيل",
+        )
+        val mergedDescription = when {
+            itemDescription.isNotBlank() && groupDescription.isNotBlank() &&
+                !itemDescription.contains(groupDescription, ignoreCase = true) ->
+                "$itemDescription · $groupDescription"
+            itemDescription.isNotBlank() -> itemDescription
+            else -> groupDescription
+        }
+
+        val rawImageUrl = firstNonBlank(
+            lowered,
+            "image_url", "imageurl", "image", "img", "img_url",
+            "photo", "photo_url", "photourl",
+            "thumbnail", "thumbnail_url", "thumb",
+            "picture", "picture_url",
+            "cover", "cover_url", "cover_image",
+            "icon", "icon_url",
+            "media", "media_url",
+            "__first_image_from_array",
+            "الصوره", "صوره", "رابط_الصوره", "صوره_المنتج",
+        )
+        val imageUrl = resolveImageUrl(rawImageUrl, sourceLabel)
+
         val sku = firstNonBlank(lowered, "external_sku", "sku", "barcode", "code", "item_code", "product_code", "id", "الباركود")
         val stockQty = parseInt(lowered, "stock", "stock_qty", "qty", "quantity", "inventory", "الكميه", "المخزون")
         val statusText = firstNonBlank(lowered, "status", "الحاله").lowercase(Locale.US)
@@ -606,42 +729,320 @@ object CatalogImportParser {
             else -> true
         }
 
-        val rawType = firstNonBlank(lowered, "type", "item_type", "offering_kind", "النوع").lowercase(Locale.US)
-        val isServiceFlag = parseBoolean(lowered, "is_service") == true ||
-            rawType == "service" || rawType == "خدمة" || rawType == "خدمه"
+        val rawType = firstNonBlank(
+            lowered,
+            "type", "item_type", "offering_kind", "kind", "__group_type", "النوع", "نوع_الصنف",
+        ).lowercase(Locale.US)
+        val isServiceFlag = parseBoolean(lowered, "is_service") == true
+        val inferredType = inferCatalogType(
+            rawType = rawType,
+            isServiceFlag = isServiceFlag,
+            combinedContext = listOf(category, groupDescription, mergedDescription, nameAr, nameEn)
+                .filter { it.isNotBlank() }
+                .joinToString(" "),
+            businessTypeHint = defaultBusinessTypeHint,
+        )
 
         return Result.success(
             TenantProductDraft(
                 nameAr = nameAr.ifBlank { nameEn },
                 nameEn = nameEn.ifBlank { nameAr },
                 category = category,
-                price = price,
-                discountedPrice = offerPrice,
-                description = description,
-                isService = isServiceFlag,
+                price = resolvedBasePrice,
+                discountedPrice = resolvedOfferPrice,
+                description = mergedDescription,
+                isService = isServiceFlag || inferredType == CatalogType.SERVICE,
                 externalSku = sku,
                 stockQty = stockQty,
                 isAvailable = isAvailable,
+                imageUrl = imageUrl,
+                itemType = inferredType,
+                groupDescription = groupDescription,
             ),
         )
     }
 
-    private fun extractJsonArray(raw: String): JSONArray? {
-        if (raw.startsWith("[")) {
-            return runCatching { JSONArray(raw) }.getOrNull()
-        }
-        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return null
-        val keys = listOf("items", "products", "data", "catalog", "menu", "offers", "rows", "records", "result")
-        for (k in keys) {
-            val arr = root.optJSONArray(k)
-            if (arr != null) return arr
-            val nested = root.optJSONObject(k)
-            if (nested != null) {
-                for (nk in keys) {
-                    val nestedArr = nested.optJSONArray(nk)
-                    if (nestedArr != null) return nestedArr
+    private data class JsonExtractionResult(
+        val records: List<Map<String, Any?>>,
+        val groupDescriptions: Map<String, String>,
+        val detectedBusinessType: String?,
+    )
+
+    private fun extractJsonRecords(raw: String): JsonExtractionResult? {
+        val groupDescMap = linkedMapOf<String, String>()
+        val collected = mutableListOf<Map<String, Any?>>()
+        var businessTypeHint: String? = null
+
+        val groupArrayKeys = listOf(
+            "groups", "categories", "sections", "collections", "departments",
+            "classifications", "المجموعات", "التصنيفات", "الاقسام",
+        )
+        val itemArrayKeys = listOf(
+            "items", "products", "catalog", "menu", "rows", "records", "result", "data",
+            "goods", "books", "supplies", "entries", "المنتجات", "الاصناف",
+        )
+        val offerArrayKeys = listOf(
+            "offers", "promotions", "discounts", "deals", "special_offers", "العروض",
+        )
+
+        fun collectGroupArray(arr: JSONArray) {
+            for (i in 0 until arr.length()) {
+                val gObj = arr.optJSONObject(i) ?: continue
+                val gNameAr = firstJsonString(
+                    gObj,
+                    "name_ar", "title_ar", "group_name_ar", "category_ar", "اسم_المجموعه", "اسم_التصنيف",
+                )
+                val gNameEn = firstJsonString(
+                    gObj,
+                    "name_en", "title_en", "group_name_en", "category_en",
+                )
+                val gName = firstJsonString(
+                    gObj,
+                    "name", "title", "group_name", "category", "label", "الاسم",
+                ).ifBlank { gNameAr.ifBlank { gNameEn } }
+                val gDesc = firstJsonString(
+                    gObj,
+                    "description_ar", "description_en", "description", "desc", "details", "summary",
+                    "group_description", "الوصف", "وصف_المجموعه",
+                )
+                val gType = firstJsonString(gObj, "type", "item_type", "kind", "offering_kind", "category_type", "النوع")
+                if (gName.isNotBlank() && gDesc.isNotBlank()) {
+                    groupDescMap[gName] = gDesc
+                }
+
+                var foundChildren = false
+                for (childKey in itemArrayKeys + offerArrayKeys) {
+                    val childArr = gObj.optJSONArray(childKey) ?: continue
+                    foundChildren = true
+                    for (j in 0 until childArr.length()) {
+                        val itemObj = childArr.optJSONObject(j) ?: continue
+                        val map = jsonObjectToMap(itemObj).toMutableMap()
+                        if (gName.isNotBlank()) map.putIfAbsent("__group_name", gName)
+                        if (gNameAr.isNotBlank()) map.putIfAbsent("__group_name_ar", gNameAr)
+                        if (gNameEn.isNotBlank()) map.putIfAbsent("__group_name_en", gNameEn)
+                        if (gDesc.isNotBlank()) map.putIfAbsent("__group_description", gDesc)
+                        if (gType.isNotBlank()) map.putIfAbsent("__group_type", gType)
+                        if (childKey in offerArrayKeys) map["__from_offers_array"] = true
+                        collected += map
+                    }
+                }
+
+                // Support nested sub-groups (e.g. category -> subcategories -> items)
+                for (subKey in groupArrayKeys) {
+                    val subArr = gObj.optJSONArray(subKey) ?: continue
+                    foundChildren = true
+                    collectGroupArray(subArr)
+                }
+
+                // Fallback: if array element wasn't a group wrapper, treat it directly as an item
+                if (!foundChildren && !gObj.has("items") && !gObj.has("products")) {
+                    collected += jsonObjectToMap(gObj)
                 }
             }
+        }
+
+        fun collectFlatArray(arr: JSONArray, fromOffersArray: Boolean = false) {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val hasNestedGroupItems = (itemArrayKeys + offerArrayKeys).any { key ->
+                    obj.optJSONArray(key) != null
+                } && !obj.has("price") && !obj.has("unit_price") && !obj.has("السعر")
+                if (hasNestedGroupItems) {
+                    collectGroupArray(JSONArray().put(obj))
+                } else {
+                    val map = jsonObjectToMap(obj).toMutableMap()
+                    if (fromOffersArray) map["__from_offers_array"] = true
+                    collected += map
+                }
+            }
+        }
+
+        fun extractFromContainer(obj: JSONObject) {
+            if (businessTypeHint.isNullOrBlank()) {
+                businessTypeHint = firstJsonString(
+                    obj,
+                    "business_type", "store_type", "kind", "type", "sector", "industry",
+                ).ifBlank {
+                    obj.optJSONObject("store")?.let {
+                        firstJsonString(it, "business_type", "store_type", "type", "category")
+                    }.orEmpty()
+                }.ifBlank {
+                    obj.optJSONObject("library")?.let {
+                        firstJsonString(it, "business_type", "type", "category")
+                    }.orEmpty()
+                }.ifBlank { null }
+            }
+
+            // 1) Collect explicit group arrays
+            for (gKey in groupArrayKeys) {
+                val gArr = obj.optJSONArray(gKey)
+                if (gArr != null) {
+                    collectGroupArray(gArr)
+                } else {
+                    val gDict = obj.optJSONObject(gKey)
+                    if (gDict != null) {
+                        val iter = gDict.keys()
+                        while (iter.hasNext()) {
+                            val groupNameKey = iter.next()
+                            val sub = gDict.optJSONObject(groupNameKey)
+                            if (sub != null) {
+                                val enriched = JSONObject(sub.toString())
+                                if (!enriched.has("name") && !enriched.has("name_ar")) {
+                                    enriched.put("name", groupNameKey)
+                                }
+                                collectGroupArray(JSONArray().put(enriched))
+                            } else {
+                                val subArr = gDict.optJSONArray(groupNameKey)
+                                if (subArr != null) {
+                                    val synthetic = JSONObject().apply {
+                                        put("name", groupNameKey)
+                                        put("items", subArr)
+                                    }
+                                    collectGroupArray(JSONArray().put(synthetic))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2) Collect flat item arrays (unless key is also an object wrapper)
+            for (iKey in itemArrayKeys) {
+                val arr = obj.optJSONArray(iKey)
+                if (arr != null) {
+                    collectFlatArray(arr, fromOffersArray = false)
+                }
+            }
+
+            // 3) Collect sibling offers arrays
+            for (oKey in offerArrayKeys) {
+                val arr = obj.optJSONArray(oKey)
+                if (arr != null) {
+                    collectFlatArray(arr, fromOffersArray = true)
+                }
+            }
+        }
+
+        if (raw.startsWith("[")) {
+            val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return null
+            collectFlatArray(arr)
+            return JsonExtractionResult(collected, groupDescMap, businessTypeHint)
+        }
+
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        extractFromContainer(root)
+
+        if (collected.isEmpty()) {
+            val wrapperKeys = listOf("data", "catalog", "result", "store", "library", "payload", "response")
+            for (wk in wrapperKeys) {
+                val nested = root.optJSONObject(wk) ?: continue
+                extractFromContainer(nested)
+                if (collected.isNotEmpty()) break
+            }
+        }
+
+        if (collected.isEmpty()) return null
+        return JsonExtractionResult(collected, groupDescMap, businessTypeHint)
+    }
+
+    private fun firstJsonString(obj: JSONObject, vararg keys: String): String {
+        for (k in keys) {
+            val v = obj.opt(k)
+            if (v != null && v !== JSONObject.NULL) {
+                val str = when (v) {
+                    is JSONObject -> v.optString("ar").ifBlank {
+                        v.optString("name_ar").ifBlank { v.optString("name").ifBlank { v.optString("en") } }
+                    }
+                    else -> v.toString()
+                }.trim()
+                if (str.isNotBlank() && !str.equals("null", ignoreCase = true)) return str
+            }
+        }
+        return ""
+    }
+
+    private fun resolveImageUrl(rawUrl: String, sourceLabel: String): String {
+        val clean = rawUrl.trim()
+        if (clean.isBlank() || clean.equals("null", ignoreCase = true) || clean.equals("n/a", ignoreCase = true)) {
+            return ""
+        }
+        if (clean.startsWith("http://", ignoreCase = true) ||
+            clean.startsWith("https://", ignoreCase = true) ||
+            clean.startsWith("data:", ignoreCase = true) ||
+            clean.startsWith("content://", ignoreCase = true) ||
+            clean.startsWith("file://", ignoreCase = true)
+        ) {
+            return clean
+        }
+        if (clean.startsWith("//")) {
+            return "https:$clean"
+        }
+        if (sourceLabel.startsWith("http://", ignoreCase = true) ||
+            sourceLabel.startsWith("https://", ignoreCase = true)
+        ) {
+            return runCatching { URI(sourceLabel).resolve(clean).toString() }.getOrDefault(clean)
+        }
+        return clean
+    }
+
+    private fun inferCatalogType(
+        rawType: String,
+        isServiceFlag: Boolean,
+        combinedContext: String,
+        businessTypeHint: String?,
+    ): CatalogType? {
+        if (isServiceFlag) return CatalogType.SERVICE
+        val t = normalizeKey(rawType)
+        when {
+            t in setOf("service", "services", "خدمه", "خدمات", "حجز", "صيانه") -> return CatalogType.SERVICE
+            t in setOf("meal", "meals", "food", "dish", "drink", "drinks", "beverage", "وجبه", "وجبات", "طعام") -> return CatalogType.MEAL
+            t in setOf(
+                "product", "products", "retail", "stationery", "book", "books", "library",
+                "office", "school", "supplies", "goods", "merchandise", "store", "shop",
+                "منتج", "منتجات", "متجر", "مكتبه", "قرطاسيه", "ادوات مكتبيه", "كتب", "سلعه",
+            ) -> return CatalogType.PRODUCT
+        }
+
+        val ctx = normalizeKey(combinedContext)
+        val nonFoodKeywords = listOf(
+            "stationery", "office", "book", "books", "library", "notebook", "pen", "pencil", "paper",
+            "marker", "folder", "binder", "school", "backpack", "calculator", "stapler", "supplies",
+            "electronics", "accessory", "accessories", "cosmetic", "perfume", "gift", "toy", "furniture",
+            "ادوات مكتبيه", "قرطاسيه", "مكتبه", "مكتب", "دفتر", "دفاتر", "كراسه", "كراسات", "قلم", "اقلام",
+            "ورق", "كتب", "كتاب", "ادوات مدرسيه", "حقيبه", "شنطه", "ملف", "مستلزمات", "هدايا", "اجهزه",
+            "اكسسوارات", "عطور", "تجميل", "ادوات",
+        )
+        if (nonFoodKeywords.any { ctx.contains(it) }) {
+            return CatalogType.PRODUCT
+        }
+
+        val serviceKeywords = listOf(
+            "service", "maintenance", "repair", "cleaning", "booking", "consultation", "catering",
+            "صيانه", "تنظيف", "تصليح", "استشاره", "حجز", "توصيل",
+        )
+        if (serviceKeywords.any { ctx.contains(it) }) {
+            return CatalogType.SERVICE
+        }
+
+        val foodKeywords = listOf(
+            "meal", "dish", "burger", "pizza", "shawarma", "kebab", "salad", "sandwich", "grill",
+            "coffee", "latte", "espresso", "juice", "tea", "dessert", "cake", "breakfast", "lunch", "dinner",
+            "وجبه", "طبق", "برجر", "بيتزا", "شاورما", "كباب", "مشويات", "مقبلات", "سلطه", "ساندويتش",
+            "قهوه", "لاتيه", "عصير", "شاي", "حلويات", "فطور", "غداء", "عشاء", "مجبوس", "لبن",
+        )
+        if (foodKeywords.any { ctx.contains(it) }) {
+            return CatalogType.MEAL
+        }
+
+        val hint = normalizeKey(businessTypeHint)
+        if (hint in setOf("store", "retail", "library", "bookstore", "stationery", "متجر", "مكتبه", "قرطاسيه")) {
+            return CatalogType.PRODUCT
+        }
+        if (hint in setOf("service", "services", "خدمه", "خدمات")) {
+            return CatalogType.SERVICE
+        }
+        if (hint in setOf("restaurant", "cafe", "food", "مطعم", "كافيه")) {
+            return CatalogType.MEAL
         }
         return null
     }
@@ -652,10 +1053,39 @@ object CatalogImportParser {
         while (iter.hasNext()) {
             val k = iter.next()
             val v = obj.opt(k)
-            map[k] = when {
-                v == null || v === JSONObject.NULL -> null
-                v is JSONObject -> v.optString("name").ifBlank { v.optString("name_en").ifBlank { v.optString("name_ar") } }
-                else -> v
+            when {
+                v == null || v === JSONObject.NULL -> map[k] = null
+                v is JSONObject -> {
+                    val urlVal = listOf("url", "src", "href", "image_url", "imageUrl", "secure_url", "path", "uri", "link")
+                        .firstNotNullOfOrNull { key -> v.optString(key).trim().takeIf { it.isNotBlank() && !it.equals("null", true) } }
+                    val labelVal = listOf("name_ar", "title_ar", "name", "title", "name_en", "title_en", "label")
+                        .firstNotNullOfOrNull { key -> v.optString(key).trim().takeIf { it.isNotBlank() && !it.equals("null", true) } }
+                    map[k] = urlVal ?: labelVal.orEmpty()
+                }
+                v is JSONArray -> {
+                    val keyNorm = normalizeKey(k)
+                    if (keyNorm in setOf("images", "photos", "gallery", "media", "thumbnails", "pictures", "صور", "الصور")) {
+                        var firstImg = ""
+                        for (idx in 0 until v.length()) {
+                            val elem = v.opt(idx)
+                            val candidateUrl = when (elem) {
+                                is String -> elem.trim()
+                                is JSONObject -> listOf("url", "src", "image_url", "imageUrl", "path", "link")
+                                    .firstNotNullOfOrNull { key -> elem.optString(key).trim().takeIf { it.isNotBlank() } }
+                                else -> null
+                            }
+                            if (!candidateUrl.isNullOrBlank()) {
+                                firstImg = candidateUrl
+                                break
+                            }
+                        }
+                        if (firstImg.isNotBlank()) {
+                            map["__first_image_from_array"] = firstImg
+                        }
+                    }
+                    map[k] = v
+                }
+                else -> map[k] = v
             }
         }
         return map
